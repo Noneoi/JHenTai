@@ -1,6 +1,12 @@
 import '../database/database.dart';
 import '../service/gallery_download/gallery_download_service.dart';
 
+/// The display URL also determines the reader's disk-cache key.
+String galleryImageDisplayUrl(String url) {
+  final uri = Uri.parse(url);
+  return uri.host == 's.exhentai.org' ? uri.replace(host: 'ehgt.org').toString() : url;
+}
+
 class GalleryImage {
   String url;
   double? height;

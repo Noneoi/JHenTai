@@ -48,6 +48,8 @@ import 'gallery_download/gallery_download_service.dart';
 import 'jh_service.dart';
 import 'log.dart';
 
+part 'archive_cover_resolver.dart';
+
 ArchiveDownloadService archiveDownloadService = ArchiveDownloadService();
 
 class ArchiveDownloadService extends GetxController with GridBasePageServiceMixin, JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
@@ -65,6 +67,10 @@ class ArchiveDownloadService extends GetxController with GridBasePageServiceMixi
   List<String> allGroups = [];
   List<ArchiveDownloadedData> archives = <ArchiveDownloadedData>[];
   Map<int, ArchiveDownloadInfo> archiveDownloadInfos = {};
+
+  final _ArchiveCoverResolver _coverResolver = _ArchiveCoverResolver();
+  final Set<int> _deletingArchiveGids = {};
+  Worker? _downloadPathListener;
 
   List<ArchiveDownloadedData> archivesWithGroup(String group) => archives.where((g) => archiveDownloadInfos[g.gid]!.group == group).toList();
 
@@ -94,6 +100,7 @@ class ArchiveDownloadService extends GetxController with GridBasePageServiceMixi
     isolateCountListener = ever(downloadSetting.archiveDownloadIsolateCount, (_) => _onIsolateCountChange());
     proxyConfigListener = everAll([networkSetting.proxyAddress, networkSetting.proxyUsername, networkSetting.proxyPassword], (_) => _onProxyConfigChange());
     timeoutListener = everAll([networkSetting.connectTimeout, networkSetting.receiveTimeout], (_) => _onTimeoutChange());
+    _downloadPathListener = ever(downloadSetting.downloadPath, _coverResolver.updateDownloadRoot);
 
     if (downloadSetting.restoreTasksAutomatically.isTrue) {
       await restoreTasks();
@@ -110,6 +117,8 @@ class ArchiveDownloadService extends GetxController with GridBasePageServiceMixi
     isolateCountListener.dispose();
     proxyConfigListener.dispose();
     timeoutListener.dispose();
+    _downloadPathListener?.dispose();
+    _coverResolver.clear();
   }
 
   bool containArchive(int gid) {
@@ -153,8 +162,14 @@ class ArchiveDownloadService extends GetxController with GridBasePageServiceMixi
   }
 
   Future<void> deleteArchive(int gid) async {
-    ArchiveDownloadedData? archive = archives.firstWhereOrNull((archive) => archive.gid == gid);
-    if (archive != null) {
+    final ArchiveDownloadedData? archive = archives.firstWhereOrNull((archive) => archive.gid == gid);
+    if (archive == null || !_deletingArchiveGids.add(gid)) {
+      return;
+    }
+
+    _coverResolver.invalidate(gid);
+    update(['$archiveStatusId::$gid']);
+    try {
       log.info('Delete archive: ${archive.title}, original: ${archive.isOriginal}');
 
       await pauseDownloadArchive(gid);
@@ -166,8 +181,9 @@ class ArchiveDownloadService extends GetxController with GridBasePageServiceMixi
       await _deleteArchiveInDisk(archive);
 
       _deleteArchiveInMemory(gid);
-
-      update(['$archiveStatusId::${archive.gid}']);
+    } finally {
+      _deletingArchiveGids.remove(gid);
+      update(['$archiveStatusId::$gid']);
     }
   }
 
@@ -533,6 +549,9 @@ class ArchiveDownloadService extends GetxController with GridBasePageServiceMixi
     if (index >= 0) {
       archives[index] = repaired;
     }
+    archiveDownloadInfos[gid]?._archivePathData = repaired;
+    _coverResolver.invalidate(gid);
+    update(['$archiveStatusId::$gid']);
 
     await ArchiveDao.updateArchive(
       ArchiveDownloadedCompanion(
@@ -548,15 +567,38 @@ class ArchiveDownloadService extends GetxController with GridBasePageServiceMixi
     }
   }
 
+  /// The first page of a completed archive, using the reader's file order.
+  /// A null future means the task cannot be opened. A null result means the
+  /// original cover should be used. Requests for the same task share a future.
+  Future<File?>? getLocalArchiveCover(int gid) {
+    final String downloadRoot = downloadSetting.downloadPath.value;
+    _coverResolver.updateDownloadRoot(downloadRoot);
+
+    final ArchiveDownloadInfo? info = archiveDownloadInfos[gid];
+    if (info == null || info.archiveStatus != ArchiveStatus.completed || _deletingArchiveGids.contains(gid)) {
+      return null;
+    }
+
+    final ArchiveDownloadedData? archive = info._archivePathData ??= archives.firstWhereOrNull((a) => a.gid == gid);
+    if (archive == null) {
+      return null;
+    }
+    final String directoryName = _archiveUnpackingDirectoryName(archive);
+    if (basename(directoryName) != directoryName) {
+      return null;
+    }
+    return _coverResolver.lookup(gid, join(downloadRoot, directoryName));
+  }
+
+  /// Remember a file read or decode failure for the lookup that yielded it.
+  /// A late callback from an older lookup cannot invalidate a new result.
+  void reportLocalArchiveCoverFailure(int gid, Future<File?> lookup) {
+    _coverResolver.reportReadFailure(gid, lookup);
+  }
+
   Future<List<GalleryImage>> getUnpackedImages(int gid, {bool computeHash = false}) async {
     ArchiveDownloadedData archive = archives.firstWhere((a) => a.gid == gid);
-    Directory directory = Directory(computeArchiveUnpackingPath(archive));
-
-    return directory.list().toList().then((files) {
-      List<File> imageFiles = files.whereType<File>().where((file) => FileUtil.isImageExtension(file.path)).toList();
-      imageFiles.sort(FileUtil.naturalCompareFile);
-      return imageFiles;
-    }).then((imageFiles) {
+    return _listSortedUnpackedImageFiles(Directory(computeArchiveUnpackingPath(archive))).then((imageFiles) {
       return imageFiles
           .map(
             (file) => GalleryImage(
@@ -637,9 +679,10 @@ class ArchiveDownloadService extends GetxController with GridBasePageServiceMixi
   }
 
   String computeArchiveUnpackingPath(ArchiveDownloadedData archive) {
-    /// Directory name format: 'Archive - {gid} - {title}'
-    return join(downloadSetting.downloadPath.value, 'Archive - ${archive.gid} - ${archive.sanitizedTitle}');
+    return join(downloadSetting.downloadPath.value, _archiveUnpackingDirectoryName(archive));
   }
+
+  String _archiveUnpackingDirectoryName(ArchiveDownloadedData archive) => 'Archive - ${archive.gid} - ${archive.sanitizedTitle}';
 
   void _sortArchives() {
     archives.sort((a, b) {
@@ -801,6 +844,9 @@ class ArchiveDownloadService extends GetxController with GridBasePageServiceMixi
     ArchiveDownloadInfo archiveDownloadInfo = archiveDownloadInfos[gid]!;
 
     if (archiveDownloadInfo.archiveStatus != archiveStatus) {
+      if (archiveDownloadInfo.archiveStatus == ArchiveStatus.completed || archiveStatus == ArchiveStatus.completed) {
+        _coverResolver.invalidate(gid);
+      }
       archiveDownloadInfo.archiveStatus = archiveStatus;
       await _updateArchiveInDatabase(gid);
       update(['$archiveStatusId::$gid']);
@@ -1288,7 +1334,7 @@ class ArchiveDownloadService extends GetxController with GridBasePageServiceMixi
       ),
       sortOrder: archive.sortOrder,
       group: archive.groupName,
-    );
+    ).._archivePathData = archive;
 
     if (archive.downloadUrl != null) {
       JDownloadTask downloadTask = archiveDownloadInfos[archive.gid]!.downloadTask = _generateDownloadTask(archive.downloadUrl!, archive);
@@ -1365,6 +1411,10 @@ class ArchiveDownloadService extends GetxController with GridBasePageServiceMixi
 }
 
 class ArchiveDownloadInfo {
+  /// The current directory name is frozen in the download task or repaired
+  /// on restore. Keep its record here for lookup by gid without a list scan.
+  ArchiveDownloadedData? _archivePathData;
+
   /// Archive true size is different from which displayed in detail page
   int size;
 

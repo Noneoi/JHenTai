@@ -93,9 +93,10 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
 
   bool get isImageQuery => _imageQuery;
 
-  bool get _isGalleryQuery => !_imageQuery && state.redirectUrl == null && state.searchConfig.searchType == SearchType.gallery;
+  @override
+  bool get isGalleryQuery => !_imageQuery && super.isGalleryQuery;
 
-  bool get canChoosePublishDateOrder => usesMacosSearchWorkspace && state.hasSearched && _isGalleryQuery;
+  bool get canChoosePublishDateOrder => usesMacosSearchWorkspace && state.hasSearched && isGalleryQuery;
 
   @override
   bool get acceptsGalleryPage => super.acceptsGalleryPage && _activeRevision == _queryRevision;
@@ -291,7 +292,7 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
     _imageQuery = false;
     state.redirectUrl = null;
     if (!orderOnly) {
-      _galleryQueryUrl = _isGalleryQuery ? state.searchConfig.toPath() : null;
+      _galleryQueryUrl = isGalleryQuery ? state.searchConfig.toPath() : null;
       _galleryLastGid = null;
     }
     return _afterCurrentRequest(() => refreshSearchResults(recordHistory: !orderOnly), clearResults: true);
@@ -312,7 +313,7 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
 
     await state.searchConfigInitCompleter.future;
     checkActive();
-    if (!_isGalleryQuery) {
+    if (!isGalleryQuery) {
       return super.getGalleryPage(prevGid: prevGid, nextGid: nextGid, seek: seek);
     }
 
@@ -339,7 +340,7 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
 
   @override
   Future<List<Gallery>> postHandleNewGalleries(List<Gallery> galleries, {bool cleanDuplicate = true}) {
-    if (usesMacosSearchWorkspace && _isGalleryQuery && cleanDuplicate) {
+    if (usesMacosSearchWorkspace && isGalleryQuery && cleanDuplicate) {
       // Adjacent pages can overlap as the site's results change between requests.
       final seen = state.galleries.map((gallery) => gallery.galleryUrl.url).toSet();
       final unique = galleries.where((gallery) => seen.add(gallery.galleryUrl.url)).toList();

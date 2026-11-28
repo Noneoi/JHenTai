@@ -31,6 +31,7 @@ import 'package:jhentai/src/pages/search/desktop/desktop_search_page.dart';
 import 'package:jhentai/src/pages/search/desktop/desktop_search_page_logic.dart';
 import 'package:jhentai/src/pages/search/quick_search/quick_search_page.dart';
 import 'package:jhentai/src/routes/routes.dart';
+import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
 import 'package:jhentai/src/service/local_block_rule_service.dart';
 import 'package:jhentai/src/service/local_config_service.dart';
 import 'package:jhentai/src/service/log.dart';
@@ -89,6 +90,108 @@ void main() {
       advancedSetting.inNoImageMode.value = noImages;
     });
   });
+
+  for (final mode in [ListMode.listWithTags, ListMode.waterfallFlowBig]) {
+    testWidgets('a desktop ${mode.name} search card reports each queue result and accepts a retry', (tester) async {
+      final previousService = galleryDownloadService;
+      final previousMode = styleSetting.listMode.value;
+      final queue = _ControlledGalleryQueue();
+      galleryDownloadService = queue;
+      styleSetting.listMode.value = mode;
+      addTearDown(() {
+        galleryDownloadService = previousService;
+        styleSetting.listMode.value = previousMode;
+      });
+
+      await _pumpWorkspace(tester, width: 960);
+      await tester.enterText(_control('input'), 'atlas');
+      await _tap(tester, 'submit');
+      final button = find.byKey(const ValueKey('macos-search-download-1'), skipOffstage: false).hitTestable();
+      expect(button, findsOneWidget);
+      final bounds = tester.getRect(button);
+      expect(bounds.left, greaterThanOrEqualTo(0));
+      expect(bounds.right, lessThanOrEqualTo(960));
+
+      queue.response = Completer<GalleryEnqueueResult>();
+      await tester.tap(button);
+      await tester.pump();
+      expect(tester.widget<IconButton>(button).tooltip, contains('addingToDownloads'.tr));
+      queue.response.complete(GalleryEnqueueResult.cancelled);
+      await _renderFrames(tester);
+      expect(find.byType(SnackBar), findsNothing);
+      expect(tester.widget<IconButton>(button).tooltip, contains('downloadToDefaultGroup'.tr));
+      for (final (result, message) in [
+        (GalleryEnqueueResult.failed, 'addToDownloadsFailed'),
+        (GalleryEnqueueResult.queued, 'addedToDownloads'),
+        (GalleryEnqueueResult.alreadyExists, 'alreadyInDownloads'),
+      ]) {
+        final previousCalls = queue.requests.length;
+        queue.response = Completer<GalleryEnqueueResult>();
+        await tester.tap(button);
+        await tester.pump();
+        await tester.tap(button);
+        expect(queue.requests.length, previousCalls + 1);
+        expect(queue.requests.last.gid, 1);
+        queue.response.complete(result);
+        await _renderFrames(tester);
+        final feedback = find.descendant(of: find.byType(SnackBar), matching: find.textContaining(message.tr));
+        expect(feedback, findsOneWidget);
+        expect(tester.widget<Text>(feedback).data, contains('atlas 1'));
+        await tester.pump(const Duration(seconds: 5));
+        await _renderFrames(tester);
+      }
+      expect(requests.pages, hasLength(1));
+      expect(tester.takeException(), isNull);
+    }, variant: macOS);
+  }
+
+  for (final (layout, width, mode, platform) in [
+    (LayoutMode.mobileV2, 320.0, ListMode.listWithTags, TargetPlatform.macOS),
+    (LayoutMode.mobileV2, 320.0, ListMode.waterfallFlowBig, TargetPlatform.macOS),
+    (LayoutMode.tabletV2, 800.0, ListMode.waterfallFlowBig, TargetPlatform.macOS),
+    (LayoutMode.mobileV2, 320.0, ListMode.listWithTags, TargetPlatform.android),
+  ]) {
+    testWidgets('the ${layout.name} ${mode.name} gallery search on ${platform.name} at ${width.toInt()}px', (tester) async {
+      final oldMode = styleSetting.listMode.value;
+      final oldService = galleryDownloadService;
+      final queue = _ControlledGalleryQueue();
+      galleryDownloadService = queue;
+      styleSetting.actualLayout = layout;
+      styleSetting.listMode.value = mode;
+      addTearDown(() {
+        galleryDownloadService = oldService;
+        styleSetting.listMode.value = oldMode;
+      });
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(width, 720);
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(GetMaterialApp(
+        locale: const Locale('en', 'US'),
+        translations: LocaleText(),
+        home: Builder(builder: (_) => Routes.pages.firstWhere((page) => page.name == Routes.mobileV2Search).page()),
+      ));
+      await _renderFrames(tester);
+      await tester.enterText(find.byType(TextField).first, 'ink');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await _renderFrames(tester);
+      expect(requests.keywords, ['ink']);
+      final button = find.byKey(const ValueKey('macos-search-download-1'), skipOffstage: false);
+      if (platform == TargetPlatform.macOS) {
+        expect(button.hitTestable(), findsOneWidget);
+        queue.response = Completer<GalleryEnqueueResult>();
+        await tester.tap(button);
+        await tester.pump();
+        await tester.tap(button);
+        expect(queue.requests.map((g) => g.gid), [1]);
+        queue.response.complete(GalleryEnqueueResult.queued);
+        await _renderFrames(tester);
+        expect(find.textContaining('addedToDownloads'.tr), findsOneWidget);
+      } else {
+        expect(button, findsNothing);
+      }
+      expect(tester.takeException(), isNull);
+    }, variant: TargetPlatformVariant.only(platform));
+  }
 
   test('a saved search owns its keywords and tags after the caller edits the original', () async {
     final config = SearchConfig(keyword: 'ink', tags: [const TagData(namespace: 'artist', key: 'river')], pageAtLeast: 20);
@@ -988,6 +1091,17 @@ String _datedPage(_GalleryRequest page) => datedResultsPage(
       next: page.nextGid,
       seek: page.seek,
     );
+
+class _ControlledGalleryQueue extends GalleryDownloadService {
+  final requests = <Gallery>[];
+  late Completer<GalleryEnqueueResult> response;
+
+  @override
+  Future<GalleryEnqueueResult> enqueueGalleryWithDefaults(Gallery gallery) {
+    requests.add(gallery);
+    return response.future;
+  }
+}
 
 class _GalleryRequests extends EHRequest {
   final pages = <_GalleryRequest>[];

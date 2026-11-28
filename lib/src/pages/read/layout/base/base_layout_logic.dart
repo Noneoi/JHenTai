@@ -44,9 +44,11 @@ import '../../../../utils/route_util.dart';
 import '../../../../utils/screen_size_util.dart';
 import '../../read_page_logic.dart';
 import '../../read_page_state.dart';
+import 'single_image_save.dart';
 
 abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStateMixin {
   static const String pageId = 'pageId';
+  static const _singleImageSaveAs = MethodChannel('jhentai/single_image_save_as');
 
   final ReadPageLogic readPageLogic = Get.find<ReadPageLogic>();
   final ReadPageState readPageState = Get.find<ReadPageLogic>().state;
@@ -156,8 +158,11 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
         PopupMenuItem(value: 'copyImage', child: Text('copyImage'.tr)),
         PopupMenuItem(value: 'copy_eh_page_url', child: Text('copyEHPageUrl'.tr)),
         PopupMenuItem(value: 'save', child: Text('${'save'.tr}(${'resampleImage'.tr})')),
-        if (readPageState.images[index]!.originalImageUrl != null && userSetting.hasLoggedIn())
+        if (Platform.isMacOS) PopupMenuItem(value: 'saveImageAs', child: Text('saveImageAs'.tr)),
+        if (readPageState.images[index]!.originalImageUrl != null && userSetting.hasLoggedIn()) ...[
           PopupMenuItem(value: 'save_original', child: Text('${'save'.tr}(${'originalImage'.tr})')),
+          if (Platform.isMacOS) PopupMenuItem(value: 'saveOriginalImageAs', child: Text('saveOriginalImageAs'.tr)),
+        ],
         PopupMenuItem(value: 'open_read_setting', child: Text('setting'.tr)),
       ],
     );
@@ -177,6 +182,12 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
         break;
       case 'save_original':
         await saveOriginalOnlineImage(index);
+        break;
+      case 'saveImageAs':
+        await saveImageAs(index);
+        break;
+      case 'saveOriginalImageAs':
+        await saveImageAs(index, original: true);
         break;
       case 'open_read_setting':
         readPageLogic.openReadSetting(context);
@@ -225,7 +236,8 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
               saveOnlineImage(index);
             },
           ),
-          if (readPageState.images[index]!.originalImageUrl != null && userSetting.hasLoggedIn())
+          if (Platform.isMacOS) _saveImageAsSheetAction(index),
+          if (readPageState.images[index]!.originalImageUrl != null && userSetting.hasLoggedIn()) ...[
             CupertinoActionSheetAction(
               child: ehActionSheetText('${'save'.tr}(${'originalImage'.tr})'),
               onPressed: () async {
@@ -233,6 +245,8 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
                 saveOriginalOnlineImage(index);
               },
             ),
+            if (Platform.isMacOS) _saveImageAsSheetAction(index, original: true),
+          ],
         ],
         cancelButton: CupertinoActionSheetAction(child: ehActionSheetText('cancel'.tr), onPressed: backRoute),
       ),
@@ -314,6 +328,7 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
               saveDownloadedImageFile(index);
             },
           ),
+          if (Platform.isMacOS) _saveImageAsSheetAction(index),
           CupertinoActionSheetAction(
             child: ehActionSheetText('reDownload'.tr),
             onPressed: () {
@@ -358,6 +373,7 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
               saveArchiveImageFile(index);
             },
           ),
+          if (Platform.isMacOS) _saveImageAsSheetAction(index),
         ],
         cancelButton: CupertinoActionSheetAction(child: ehActionSheetText('cancel'.tr), onPressed: backRoute),
       ),
@@ -382,6 +398,7 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
         PopupMenuItem(value: 'copyImage', child: Text('copyImage'.tr)),
         PopupMenuItem(value: 'copy_eh_page_url', child: Text('copyEHPageUrl'.tr)),
         PopupMenuItem(value: 'save', child: Text('save'.tr)),
+        if (Platform.isMacOS) PopupMenuItem(value: 'saveImageAs', child: Text('saveImageAs'.tr)),
         PopupMenuItem(value: 'redownload', child: Text('reDownload'.tr)),
         PopupMenuItem(value: 'open_read_setting', child: Text('setting'.tr)),
       ],
@@ -396,6 +413,9 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
         break;
       case 'save':
         saveDownloadedImageFile(index);
+        break;
+      case 'saveImageAs':
+        await saveImageAs(index);
         break;
       case 'redownload':
         galleryDownloadService.reDownloadImage(readPageState.readPageInfo.gid!, index);
@@ -423,6 +443,7 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
       items: [
         PopupMenuItem(value: 'copyImage', child: Text('copyImage'.tr)),
         PopupMenuItem(value: 'save', child: Text('save'.tr)),
+        if (Platform.isMacOS) PopupMenuItem(value: 'saveImageAs', child: Text('saveImageAs'.tr)),
         PopupMenuItem(value: 'open_read_setting', child: Text('setting'.tr)),
       ],
     );
@@ -434,9 +455,47 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
       case 'save':
         saveArchiveImageFile(index);
         break;
+      case 'saveImageAs':
+        await saveImageAs(index);
+        break;
       case 'open_read_setting':
         readPageLogic.openReadSetting(context);
         break;
+    }
+  }
+
+  CupertinoActionSheetAction _saveImageAsSheetAction(int index, {bool original = false}) {
+    return CupertinoActionSheetAction(
+      child: ehActionSheetText((original ? 'saveOriginalImageAs' : 'saveImageAs').tr),
+      onPressed: () {
+        backRoute();
+        saveImageAs(index, original: original);
+      },
+    );
+  }
+
+  Future<void> saveImageAs(int index, {bool original = false}) async {
+    if (original) {
+      toast('downloading'.tr);
+    }
+    try {
+      final saved = await withPreparedSingleImageSave(index, (image) async {
+        if (isClosed) {
+          return false;
+        }
+        return _singleImageSaveAs.invokeMethod<bool>('save', {
+          'fileName': image.fileName,
+          'sourcePath': image.sourcePath,
+        });
+      }, original: original);
+      if (saved == true) {
+        toast('saveSuccess'.tr);
+      }
+    } on EHImageException catch (error) {
+      toast(error.message, isShort: false);
+    } catch (error, stack) {
+      log.error('Save image as failed', error, stack);
+      toast('saveFailed'.tr);
     }
   }
 
@@ -687,6 +746,51 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
       image.copy(join(downloadSetting.singleImageSavePath.value, fileName)).then((_) => toast('success'.tr));
     } else {
       _saveFile2Album(filePath, fileName).then((_) => toast('success'.tr));
+    }
+  }
+
+  Future<T> withPreparedSingleImageSave<T>(
+    int index,
+    Future<T> Function(PreparedSingleImageSave image) use, {
+    bool original = false,
+  }) async {
+    final info = readPageState.readPageInfo;
+    final image = readPageState.images[index];
+    if (image == null) {
+      throw StateError('No image available to save');
+    }
+
+    final fileNameStem = info.gid != null && info.token != null ? '${info.gid}_${info.token}_$index' : null;
+    switch (info.mode) {
+      case ReadMode.online:
+        final url = original ? image.originalImageUrl : image.url;
+        if (url == null || fileNameStem == null || (original && !userSetting.hasLoggedIn())) {
+          throw StateError('No online image available to save');
+        }
+        return withPreparedOnlineSingleImageSave(
+          url: url,
+          fileNameStem: original ? '${fileNameStem}_original' : fileNameStem,
+          use: use,
+          refreshOriginalUrl: original
+              ? () async {
+                  if (isClosed || !identical(readPageState.images[index], image) || !userSetting.hasLoggedIn()) {
+                    return null;
+                  }
+                  final refreshed = await readPageLogic.requestImage(index, true, null);
+                  return refreshed.originalImageUrl;
+                }
+              : null,
+        );
+      case ReadMode.downloaded:
+      case ReadMode.archive:
+        if (image.path == null) {
+          throw StateError('No local image file available to save');
+        }
+        final path = info.mode == ReadMode.downloaded ? _getDownloadedImageAbsolutePath(index) : _getArchiveImageAbsolutePath(index);
+        final prepared = await prepareLocalSingleImageSave(File(path), fileNameStem: fileNameStem);
+        return use(prepared);
+      case ReadMode.local:
+        throw StateError('No save action for this reader mode');
     }
   }
 

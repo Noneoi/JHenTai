@@ -17,6 +17,7 @@ import '../../../../routes/routes.dart';
 import '../../../../service/archive_download_service.dart';
 import '../../../../utils/byte_util.dart';
 import '../../../../utils/route_util.dart';
+import '../../../../widget/eh_archive_cover.dart';
 import '../../mixin/basic/multi_select/multi_select_download_page_mixin.dart';
 import '../mixin/grid_download_page_mixin.dart';
 import 'archive_grid_download_page_logic.dart';
@@ -134,7 +135,7 @@ class ArchiveGridDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
             (archive) => GetBuilder<ArchiveDownloadService>(
               id: '${ArchiveDownloadService.archiveStatusId}::${archive.gid}',
               builder: (_) {
-                Widget cover = buildGroupInnerImage(GalleryImage(url: archive.coverUrl));
+                Widget cover = EHArchiveCover(gid: archive.gid, fallback: buildGroupInnerImage(GalleryImage(url: archive.coverUrl)));
 
                 if (archiveDownloadService.archiveDownloadInfos[archive.gid]?.archiveStatus == ArchiveStatus.completed) {
                   return cover;
@@ -172,7 +173,7 @@ class ArchiveGridDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
           return GetBuilder<ArchiveDownloadService>(
             id: '${ArchiveDownloadService.archiveStatusId}::${archive.gid}',
             builder: (_) {
-              Widget cover = buildGalleryImage(GalleryImage(url: archive.coverUrl));
+              Widget cover = EHArchiveCover(gid: archive.gid, fallback: buildGalleryImage(GalleryImage(url: archive.coverUrl)));
 
               if (archiveDownloadService.archiveDownloadInfos[archive.gid]?.archiveStatus == ArchiveStatus.completed) {
                 if (state.selectedGids.contains(archive.gid)) {

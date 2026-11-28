@@ -110,6 +110,11 @@ class pt_BR {
 
       /// gallery card
       'filtered': 'Filtered',
+      'downloadToDefaultGroup': 'Baixar para o grupo padrão',
+      'addingToDownloads': 'Adicionando à lista de downloads…',
+      'addedToDownloads': 'Download adicionado',
+      'alreadyInDownloads': 'Já está na lista de downloads',
+      'addToDownloadsFailed': 'Não foi possível adicionar à lista de downloads. Tente novamente.',
 
       /// gallery page
       'getGalleriesFailed': "Falha ao obter galerias",
@@ -248,6 +253,8 @@ class pt_BR {
       'share': 'Compartilhar',
       'copyImage': 'Copiar imagem',
       'save': 'Salvar em imagens',
+      'saveImageAs': 'Salvar como…',
+      'saveOriginalImageAs': 'Salvar imagem original como…',
       'copyEHPageUrl': 'Copiar URL da página E-hentai',
 
       /// setting page
@@ -433,7 +440,7 @@ class pt_BR {
       'proxyAddress': 'Endereço de proxy',
       'proxyAddressHint': 'Se você usa servidor proxy, certifique-se de configurá-lo corretamente',
       'saveSuccess': 'Salvo com sucesso',
-      'saveFailed': 'Save failed',
+      'saveFailed': 'Falha ao salvar',
       'updateSuccess': 'Atualizado com sucesso',
       'connectTimeout': 'Tempo limite de conexão',
       'receiveTimeout': 'Tempo limite de recebimento de dados',

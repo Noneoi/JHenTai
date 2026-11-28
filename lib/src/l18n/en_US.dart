@@ -109,6 +109,11 @@ class en_US {
 
       /// gallery card
       'filtered': 'Filtered',
+      'downloadToDefaultGroup': 'Download to default group',
+      'addingToDownloads': 'Adding to downloads…',
+      'addedToDownloads': 'Added to downloads',
+      'alreadyInDownloads': 'Already in downloads',
+      'addToDownloadsFailed': 'Couldn’t add to downloads. Try again.',
 
       /// gallery page
       'getGalleriesFailed': "Get Galleries Failed",
@@ -247,6 +252,8 @@ class en_US {
       'share': 'Share',
       'copyImage': 'Copy Image',
       'save': 'Save to Pictures',
+      'saveImageAs': 'Save As…',
+      'saveOriginalImageAs': 'Save Original Image As…',
       'copyEHPageUrl': 'Copy E-Hentai Page URL',
 
       /// setting page

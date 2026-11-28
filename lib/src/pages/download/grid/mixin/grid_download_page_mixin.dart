@@ -190,7 +190,7 @@ mixin GridBasePage on StatelessWidget implements Scroll2TopPageMixin {
 
   GridGallery galleryBuilder(BuildContext context, covariant Object gallery, bool inEditMode);
 
-  Widget buildGroupInnerImage(GalleryImage image) {
+  EHImage buildGroupInnerImage(GalleryImage image) {
     return EHImage.autoLayout(
       galleryImage: image,
       fit: BoxFit.cover,
@@ -199,7 +199,7 @@ mixin GridBasePage on StatelessWidget implements Scroll2TopPageMixin {
     );
   }
 
-  Widget buildGalleryImage(GalleryImage image) {
+  EHImage buildGalleryImage(GalleryImage image) {
     return EHImage.autoLayout(
       galleryImage: image,
       fit: BoxFit.cover,

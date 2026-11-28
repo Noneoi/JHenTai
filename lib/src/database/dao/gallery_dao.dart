@@ -7,6 +7,14 @@ class GalleryDao {
     return appDb.select(appDb.galleryDownloaded).get();
   }
 
+  static Future<bool> containsGallery(int gid) async {
+    final table = appDb.galleryDownloaded;
+    final query = appDb.selectOnly(table)
+      ..addColumns([table.gid])
+      ..where(table.gid.equals(gid));
+    return await query.getSingleOrNull() != null;
+  }
+
   static Future<List<GalleryDownloadedData>> selectGalleriesForTagRefresh(int pageNo, int pageSize) {
     return (appDb.select(appDb.galleryDownloaded)
           ..orderBy([(gallery) => OrderingTerm(expression: gallery.tagRefreshTime)])
@@ -16,6 +24,11 @@ class GalleryDao {
 
   static Future<int> insertGallery(GalleryDownloadedCompanion gallery) {
     return appDb.into(appDb.galleryDownloaded).insert(gallery);
+  }
+
+  static Future<bool> insertGalleryIfAbsent(GalleryDownloadedData gallery) async {
+    final table = appDb.galleryDownloaded;
+    return await appDb.into(table).insertReturningOrNull(gallery, onConflict: DoNothing(target: [table.gid])) != null;
   }
 
   /// Update a single gallery row. When [fromStatusIndex] is provided, the

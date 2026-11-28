@@ -47,6 +47,7 @@ import '../../exception/cancel_exception.dart';
 import '../../exception/eh_site_exception.dart';
 import '../../model/comic_info.dart';
 import '../../model/detail_page_info.dart';
+import '../../model/gallery.dart';
 import '../../model/gallery_detail.dart';
 import '../../model/gallery_image.dart';
 import '../../network/eh_request.dart';
@@ -77,6 +78,8 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
 
   List<String> allGroups = [];
   Map<int, GalleryDownloadInfo> galleryDownloadInfos = {};
+  final Map<int, Completer<GalleryEnqueueResult>> _defaultEnqueues = {};
+  final Map<int, Future<void>> _queueMutations = {};
 
   /// Cached sorted snapshot of [galleryDownloadInfos]. Invalidated on any
   /// mutation that affects order (add / delete / group rename / group change
@@ -170,33 +173,203 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
 
   bool containGallery(int gid) => galleryDownloadInfos.containsKey(gid);
 
+  /// Enqueues a regular gallery download from its card using the current defaults.
+  Future<GalleryEnqueueResult> enqueueGalleryWithDefaults(Gallery gallery) async {
+    final GalleryUrl galleryUrl = gallery.galleryUrl;
+    final int gid = galleryUrl.gid;
+    if (containGallery(gid)) {
+      return GalleryEnqueueResult.alreadyExists;
+    }
+
+    // Share the card's lookup while keeping the regular download entry point available.
+    final pending = _defaultEnqueues[gid];
+    if (pending != null) {
+      final result = await pending.future;
+      return result == GalleryEnqueueResult.queued ? GalleryEnqueueResult.alreadyExists : result;
+    }
+
+    final enqueue = Completer<GalleryEnqueueResult>();
+    _defaultEnqueues[gid] = enqueue;
+    unawaited(_enqueueGalleryWithDefaults(gallery, galleryUrl, enqueue).then((result) {
+      if (identical(_defaultEnqueues[gid], enqueue)) {
+        _defaultEnqueues.remove(gid);
+        enqueue.complete(result);
+      }
+    }));
+    return enqueue.future;
+  }
+
+  Future<GalleryEnqueueResult> _enqueueGalleryWithDefaults(
+    Gallery gallery,
+    GalleryUrl galleryUrl,
+    Completer<GalleryEnqueueResult> enqueue,
+  ) async {
+    try {
+      if (!_completer.isCompleted) {
+        throw StateError('Gallery download service is not ready');
+      }
+
+      int pageCount = gallery.pageCount ?? 0;
+      String title = gallery.title;
+      String category = gallery.category;
+      String publishTime = gallery.publishTime;
+      GalleryDetail? detail;
+      if (pageCount <= 0 || title.trim().isEmpty || category.trim().isEmpty || publishTime.trim().isEmpty) {
+        if (await GalleryDao.containsGallery(galleryUrl.gid)) {
+          return GalleryEnqueueResult.alreadyExists;
+        }
+        if (enqueue.isCompleted) {
+          return GalleryEnqueueResult.cancelled;
+        }
+
+        try {
+          final page = await ehRequest.requestDetailPage(
+            galleryUrl: galleryUrl.url,
+            useCacheIfAvailable: false,
+            parser: EHSpiderParser.detailPage2GalleryAndDetailAndApikey,
+          );
+          if (enqueue.isCompleted) {
+            return GalleryEnqueueResult.cancelled;
+          }
+          detail = page.galleryDetails;
+          if (detail.galleryUrl.gid != galleryUrl.gid) {
+            throw StateError('Gallery details have a different GID');
+          }
+
+          pageCount = pageCount > 0 ? pageCount : detail.pageCount;
+          final titles = SiteSetting.preferJapaneseTitle.isTrue
+              ? [title, detail.japaneseTitle, detail.rawTitle]
+              : [title, detail.rawTitle, detail.japaneseTitle];
+          title = titles.nonNulls.firstWhereOrNull((candidate) => candidate.trim().isNotEmpty) ?? '';
+          category = category.trim().isEmpty ? detail.category : category;
+          publishTime = publishTime.trim().isEmpty ? detail.publishTime : publishTime;
+          if (pageCount <= 0 || title.trim().isEmpty || category.trim().isEmpty || publishTime.trim().isEmpty) {
+            throw StateError('Missing required gallery download metadata');
+          }
+        } catch (_) {
+          if (!enqueue.isCompleted && (containGallery(galleryUrl.gid) || await GalleryDao.containsGallery(galleryUrl.gid))) {
+            return GalleryEnqueueResult.alreadyExists;
+          }
+          rethrow;
+        }
+      }
+
+      return await _enqueueGallery(
+        GalleryDownloadRequest(
+          gid: galleryUrl.gid,
+          token: galleryUrl.token,
+          galleryUrl: galleryUrl.url,
+          title: title,
+          category: category,
+          pageCount: pageCount,
+          publishTime: publishTime,
+          uploader: detail?.uploader ?? gallery.uploader,
+          downloadOriginalImage: downloadSetting.downloadOriginalImageByDefault.value,
+          group: downloadSetting.defaultGalleryGroup.value ?? 'default'.tr,
+          tags: tagMap2TagString(detail?.tags ?? gallery.tags),
+          tagRefreshTime: DateTime.now().toString(),
+        ),
+        detail: detail,
+        defaultEnqueue: enqueue,
+      );
+    } catch (e, stackTrace) {
+      if (enqueue.isCompleted) {
+        return GalleryEnqueueResult.cancelled;
+      }
+      log.error('Could not enqueue gallery ${galleryUrl.gid}', e, stackTrace);
+      return GalleryEnqueueResult.failed;
+    }
+  }
+
   Future<void> downloadGallery(GalleryDownloadRequest request) async {
     if (containGallery(request.gid)) {
       return;
     }
-
-    _ensureDownloadDirExists();
-
-    GalleryDownloadedData gallery = _toGalleryDownloadedData(request, DownloadStatus.downloading);
-
-    if (!await _initGalleryInfo(gallery)) {
-      return;
+    try {
+      await _enqueueGallery(request);
+    } on io.FileSystemException catch (e) {
+      toast('brokenDownloadPathHint'.tr);
+      log.error(e);
+      log.uploadError(
+        e,
+        extraInfos: {
+          'defaultDownloadPath': downloadSetting.defaultDownloadPath,
+          'downloadPath': downloadSetting.downloadPath.value,
+          'exists': pathService.getVisibleDir().existsSync(),
+        },
+      );
     }
+  }
 
-    _generateComicInfoInDisk(galleryDownloadInfos[gallery.gid]!);
+  // Serialize SQLite writes and their corresponding in-memory changes for one GID.
+  // Card metadata lookups run before entering this queue.
+  Future<T> _mutateQueue<T>(int gid, Future<T> Function() mutate) async {
+    final previous = _queueMutations[gid];
+    final done = Completer<void>();
+    _queueMutations[gid] = done.future;
+    try {
+      if (previous != null) {
+        await previous;
+      }
+      return await mutate();
+    } finally {
+      if (identical(_queueMutations[gid], done.future)) {
+        _queueMutations.remove(gid);
+      }
+      done.complete();
+    }
+  }
 
-    await _startDownloadTask(galleryDownloadInfos[gallery.gid]!);
+  Future<GalleryEnqueueResult> _enqueueGallery(
+    GalleryDownloadRequest request, {
+    GalleryDetail? detail,
+    Completer<GalleryEnqueueResult>? defaultEnqueue,
+  }) {
+    return _mutateQueue(request.gid, () async {
+      // A delete may have retired this card's request while it waited to write.
+      if (defaultEnqueue?.isCompleted ?? false) {
+        return GalleryEnqueueResult.cancelled;
+      }
+      if (containGallery(request.gid)) {
+        return GalleryEnqueueResult.alreadyExists;
+      }
 
-    log.info('Begin to download gallery: ${gallery.title}, original: ${gallery.downloadOriginalImage}');
+      final GalleryDownloadedData gallery = _toGalleryDownloadedData(request, DownloadStatus.downloading);
+      final GalleryDownloadInfo? info = await appDb.transaction(() async {
+        if (!await _insertGalleryAndGroup(gallery)) {
+          return null;
+        }
+
+        // Finish local preparation before committing an entry the user can see.
+        io.Directory(downloadSetting.downloadPath.value).createSync(recursive: true);
+        final GalleryDownloadInfo info = _createGalleryInfo(gallery);
+        await info.ensureImagesLoaded();
+        return info;
+      });
+
+      if (info == null) {
+        return GalleryEnqueueResult.alreadyExists;
+      }
+
+      _registerGalleryInfo(info);
+      _submitGalleryDownloadTask(info);
+      _saveGalleryMetadataInDisk(info);
+      unawaited(_generateComicInfoInDisk(info, detail: detail));
+
+      log.info('Begin to download gallery: ${gallery.title}, original: ${gallery.downloadOriginalImage}');
+      return GalleryEnqueueResult.queued;
+    });
   }
 
   Future<void> _startDownloadTask(GalleryDownloadInfo info) async {
-    info.speedComputer.start();
-
     /// Pre-load full images so synchronous reads during download (e.g.
     /// `_downloadImageTask` reading `image.url`) work without per-call awaits.
     await info.ensureImagesLoaded();
+    _submitGalleryDownloadTask(info);
+  }
 
+  void _submitGalleryDownloadTask(GalleryDownloadInfo info) {
+    info.speedComputer.start();
     _submitTask(
       gid: info.gid,
       priority: _computeGalleryTaskPriority(info),
@@ -492,18 +665,28 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
     }
   }
 
-  Future<void> deleteGallery(GalleryDownloadInfo gallery, {bool deleteImages = true}) async {
-    await pauseDownloadGallery(gallery);
+  Future<void> deleteGallery(GalleryDownloadInfo gallery, {bool deleteImages = true}) {
+    return _mutateQueue(gallery.gid, () async {
+      if (!identical(_findGalleryByGid(gallery.gid), gallery)) {
+        return;
+      }
+      await pauseDownloadGallery(gallery);
 
-    log.info('Delete download gallery: ${gallery.title}, deleteImages:$deleteImages');
+      log.info('Delete download gallery: ${gallery.title}, deleteImages:$deleteImages');
 
-    await superResolutionService.deleteSuperResolve(gallery.gid, SuperResolutionType.gallery);
+      await superResolutionService.deleteSuperResolve(gallery.gid, SuperResolutionType.gallery);
 
-    await _clearGalleryDownloadInfoInDatabase(gallery.gid);
-    if (deleteImages) {
-      _clearDownloadedImageInDisk(gallery);
-    }
-    _clearGalleryInfoInMemory(gallery);
+      await _clearGalleryDownloadInfoInDatabase(gallery.gid);
+      try {
+        if (deleteImages) {
+          _clearDownloadedImageInDisk(gallery);
+        }
+      } finally {
+        // Deletion has committed. Release the card even if its lookup is still running.
+        _defaultEnqueues.remove(gallery.gid)?.complete(GalleryEnqueueResult.cancelled);
+        _clearGalleryInfoInMemory(gallery);
+      }
+    });
   }
 
   /// Update local downloaded gallery if there's a new version.
@@ -855,9 +1038,12 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
         _clearGalleryInfoInMemory(existingGallery);
       }
 
-      if (!await _restoreInfoInDatabase(gallery, images)) {
-        log.error('Restore download failed. Gallery: ${gallery.title}');
-        _clearGalleryDownloadInfoInDatabase(gallery.gid);
+      try {
+        if (!await _restoreInfoInDatabase(gallery, images)) {
+          continue;
+        }
+      } catch (e, stackTrace) {
+        log.error('Restore download failed. Gallery: ${gallery.title}', e, stackTrace);
         continue;
       }
 
@@ -1007,18 +1193,20 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
     }
   }
 
-  Future<void> _generateComicInfoInDisk(GalleryDownloadInfo gallery) async {
-    GalleryDetail galleryDetail;
-    try {
-      ({GalleryDetail galleryDetails, String apikey}) detailPageInfo = await retry(
-        () => ehRequest.requestDetailPage(galleryUrl: gallery.galleryUrl, parser: EHSpiderParser.detailPage2GalleryAndDetailAndApikey),
-        retryIf: (e) => e is DioException,
-        maxAttempts: _maxRetryTimes,
-      );
-      galleryDetail = detailPageInfo.galleryDetails;
-    } catch (e) {
-      log.error('Generate comic info failed due to network error, gallery: ${gallery.gid}', e);
-      return;
+  Future<void> _generateComicInfoInDisk(GalleryDownloadInfo gallery, {GalleryDetail? detail}) async {
+    GalleryDetail? galleryDetail = detail;
+    if (galleryDetail == null) {
+      try {
+        final page = await retry(
+          () => ehRequest.requestDetailPage(galleryUrl: gallery.galleryUrl, parser: EHSpiderParser.detailPage2GalleryAndDetailAndApikey),
+          retryIf: (e) => e is DioException,
+          maxAttempts: _maxRetryTimes,
+        );
+        galleryDetail = page.galleryDetails;
+      } catch (e) {
+        log.error('Generate comic info failed due to network error, gallery: ${gallery.gid}', e);
+        return;
+      }
     }
 
     if (_taskHasBeenRemoved(gallery)) {
@@ -1256,18 +1444,6 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
     }
   }
 
-  Future<bool> _initGalleryInfo(GalleryDownloadedData gallery) async {
-    if (!await _saveGalleryInfoAndGroupInDB(gallery)) {
-      return false;
-    }
-
-    _initGalleryInfoInMemory(gallery);
-
-    _saveGalleryMetadataInDisk(galleryDownloadInfos[gallery.gid]!);
-
-    return true;
-  }
-
   Future<bool> _updateGalleryDownloadStatus(
     GalleryDownloadInfo gallery,
     DownloadStatus downloadStatus, {
@@ -1344,7 +1520,7 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
   /// separately by the caller (e.g. from [GalleryImageDao.selectCoverImages]);
   /// curCount and hasDownloaded default to zero / all-false.
   void _initGalleryInfoInMemory(GalleryDownloadedData gallery) {
-    _buildGalleryInfoInMemory(gallery, images: null);
+    _registerGalleryInfo(_createGalleryInfo(gallery));
   }
 
   /// Initialize in-memory state for a gallery with **already-known images**
@@ -1352,14 +1528,11 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
   /// existing image files. curCount and hasDownloaded are derived from the
   /// images list.
   void _initGalleryInfoInMemoryWithImages(GalleryDownloadedData gallery, List<GalleryImage?> images) {
-    _buildGalleryInfoInMemory(gallery, images: images);
+    _registerGalleryInfo(_createGalleryInfo(gallery, images: images));
   }
 
-  void _buildGalleryInfoInMemory(GalleryDownloadedData gallery, {required List<GalleryImage?>? images}) {
-    if (!allGroups.contains(gallery.groupName)) {
-      allGroups.add(gallery.groupName);
-    }
-    galleryDownloadInfos[gallery.gid] = GalleryDownloadInfo(
+  GalleryDownloadInfo _createGalleryInfo(GalleryDownloadedData gallery, {List<GalleryImage?>? images}) {
+    return GalleryDownloadInfo(
       gid: gallery.gid,
       token: gallery.token,
       galleryUrl: gallery.galleryUrl,
@@ -1390,6 +1563,13 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
       images: images,
       onSpeedUpdate: () => update(['$galleryDownloadSpeedComputerId::${gallery.gid}']),
     );
+  }
+
+  void _registerGalleryInfo(GalleryDownloadInfo gallery) {
+    if (!allGroups.contains(gallery.group)) {
+      allGroups.add(gallery.group);
+    }
+    galleryDownloadInfos[gallery.gid] = gallery;
 
     _invalidateGalleriesCache();
     update([galleryCountChangedId, '$galleryDownloadProgressId::${gallery.gid}']);
@@ -1406,34 +1586,13 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
 
   // DB
 
-  Future<bool> _saveGalleryInfoAndGroupInDB(GalleryDownloadedData gallery) async {
-    return appDb.transaction(() async {
-      await GalleryGroupDao.insertGalleryGroup(GalleryGroupData(groupName: gallery.groupName, sortOrder: 0));
-
-      return await GalleryDao.insertGallery(
-            GalleryDownloadedCompanion.insert(
-              gid: Value(gallery.gid),
-              token: gallery.token,
-              title: gallery.title,
-              category: gallery.category,
-              pageCount: gallery.pageCount,
-              galleryUrl: gallery.galleryUrl,
-              oldVersionGalleryUrl: Value(gallery.oldVersionGalleryUrl),
-              uploader: Value(gallery.uploader),
-              publishTime: gallery.publishTime,
-              downloadStatusIndex: gallery.downloadStatusIndex,
-              insertTime: gallery.insertTime,
-              downloadOriginalImage: Value(gallery.downloadOriginalImage),
-              priority: gallery.priority,
-              sortOrder: Value(gallery.sortOrder),
-              groupName: gallery.groupName,
-              tags: Value(gallery.tags),
-              tagRefreshTime: Value(gallery.tagRefreshTime),
-              sanitizedTitle: Value(gallery.sanitizedTitle),
-            ),
-          ) >
-          0;
-    });
+  /// Called inside the caller's transaction so a losing insert cannot leave a group.
+  Future<bool> _insertGalleryAndGroup(GalleryDownloadedData gallery) async {
+    if (!await GalleryDao.insertGalleryIfAbsent(gallery)) {
+      return false;
+    }
+    await GalleryGroupDao.insertGalleryGroup(GalleryGroupData(groupName: gallery.groupName, sortOrder: 0));
+    return true;
   }
 
   Future<bool> _saveNewImageInfoInDatabase(GalleryImage image, int serialNo, int gid) async {
@@ -1470,11 +1629,11 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
   /// is responsible for status fix-ups (e.g. demoting `downloading` →
   /// `paused`); this method only does DB writes.
   Future<bool> _restoreInfoInDatabase(GalleryDownloadedData gallery, List<GalleryImage?> images) async {
-    if (!await _saveGalleryInfoAndGroupInDB(gallery)) {
-      return false;
-    }
+    return appDb.transaction(() async {
+      if (!await _insertGalleryAndGroup(gallery)) {
+        return false;
+      }
 
-    return await appDb.transaction(() async {
       final List<ImageData> imageRows = <ImageData>[];
       for (int serialNo = 0; serialNo < images.length && serialNo < gallery.pageCount; serialNo++) {
         final GalleryImage? image = images[serialNo];
@@ -1493,10 +1652,6 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
       }
       await GalleryImageDao.batchInsertImages(imageRows);
       return true;
-    }).catchError((e) {
-      log.error('Restore images into database error', e);
-      log.uploadError(e);
-      return false;
     });
   }
 
@@ -1533,23 +1688,15 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
       log.uploadError(e);
     }
   }
+}
 
-  void _ensureDownloadDirExists() {
-    try {
-      io.Directory(downloadSetting.downloadPath.value).createSync(recursive: true);
-    } on Exception catch (e) {
-      toast('brokenDownloadPathHint'.tr);
-      log.error(e);
-      log.uploadError(
-        e,
-        extraInfos: {
-          'defaultDownloadPath': downloadSetting.defaultDownloadPath,
-          'downloadPath': downloadSetting.downloadPath.value,
-          'exists': pathService.getVisibleDir().existsSync(),
-        },
-      );
-    }
-  }
+enum GalleryEnqueueResult {
+  queued,
+  alreadyExists,
+  failed,
+
+  /// A deletion superseded the card's pending action.
+  cancelled,
 }
 
 enum DownloadStatus {
