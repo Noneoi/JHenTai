@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:extended_image/extended_image.dart' show ExtendedResizeImage;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
@@ -18,6 +19,10 @@ class EHArchiveCover extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.macOS) {
+      return fallback;
+    }
+
     return GetBuilder<ArchiveDownloadService>(
       id: '${ArchiveDownloadService.archiveStatusId}::$gid',
       builder: (service) => Obx(() {
