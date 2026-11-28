@@ -51,6 +51,9 @@ class _GalleryMetadataStore {
   /// Drain the dirty flag for [gid] and write the current in-memory state.
   /// Called by the periodic timer.
   void _flushPendingWrite(int gid) {
+    if (_service._batchRemovingGids.contains(gid)) {
+      return;
+    }
     if (!_dirty.remove(gid)) {
       /// No changes since the last write — stop the timer so the gallery
       /// doesn't keep getting polled.

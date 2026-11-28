@@ -246,8 +246,7 @@ class SuperResolutionService extends GetxController with JHLifeCircleBeanErrorCa
 
     log.info('delete super resolution: $gid');
 
-    superResolutionInfo.currentProcess?.kill();
-    superResolutionInfoTable.remove(gid, type);
+    _clearSuperResolutionInfo(gid, type, superResolutionInfo);
     await SuperResolutionInfoDao.deleteSuperResolutionInfo(gid, type.index);
 
     String dirPath;
@@ -271,6 +270,21 @@ class SuperResolutionService extends GetxController with JHLifeCircleBeanErrorCa
     }
 
     updateSafely(['$superResolutionId::$gid']);
+  }
+
+  /// The gallery batch already removed the record and took ownership of the
+  /// old directory. Cancel only the local process and release its state.
+  void forgetDeletedGallery(int gid) {
+    final info = get(gid, SuperResolutionType.gallery);
+    if (info != null) {
+      _clearSuperResolutionInfo(gid, SuperResolutionType.gallery, info);
+      updateSafely(['$superResolutionId::$gid']);
+    }
+  }
+
+  void _clearSuperResolutionInfo(int gid, SuperResolutionType type, SuperResolutionInfo info) {
+    info.currentProcess?.kill();
+    superResolutionInfoTable.remove(gid, type);
   }
 
   Future<void> _doSuperResolve(int gid, SuperResolutionType type) async {

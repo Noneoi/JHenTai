@@ -287,7 +287,7 @@ class _GalleryDownloadTaskRunner {
       String path = DownloadPathResolver.computeImageDownloadAbsolutePath(gallery.toGalleryDownloadedData(), downloadUrl, serialNo);
 
       await tryLoadFromCacheInsteadDownload(image, downloadUrl, serialNo, path);
-      if (image.downloadStatus == DownloadStatus.downloaded) {
+      if (image.downloadStatus == DownloadStatus.downloaded || _service._taskHasBeenPausedOrRemoved(gallery)) {
         return;
       }
 
@@ -299,6 +299,8 @@ class _GalleryDownloadTaskRunner {
             path: path,
             receiveTimeout: 3 * 60 * 1000,
             cancelToken: galleryDownloadInfo.cancelToken,
+            // A late cancellation must not unlink a replacement task's page.
+            deleteOnError: !io.Platform.isMacOS,
             onReceiveProgress: (int count, int total) => galleryDownloadInfo.speedComputer.updateProgress(count, total, serialNo),
           ),
           maxAttempts: _maxRetryTimes,
@@ -316,6 +318,9 @@ class _GalleryDownloadTaskRunner {
           },
         );
       } on DioException catch (e) {
+        if (io.Platform.isMacOS && galleryDownloadInfo.speedComputer.getImageDownloadedBytes(serialNo) > 0) {
+          await _service._discardFailedGalleryImage(gallery, path);
+        }
         if (e.type == DioExceptionType.cancel) {
           return;
         }

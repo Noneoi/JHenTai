@@ -66,11 +66,15 @@ class AppDb extends _$AppDb {
   AppDb() : super(_openConnection());
 
   @override
-  int get schemaVersion => 25;
+  int get schemaVersion => 26;
 
   @override
   MigrationStrategy get migration {
     return MigrationStrategy(
+      onCreate: (Migrator m) async {
+        await m.createAll();
+        await _createGalleryQueueIdentity();
+      },
       beforeOpen: (OpeningDetails details) async {
         log.info('Database version before: ${details.versionBefore}, now: ${details.versionNow}');
       },
@@ -185,6 +189,9 @@ class AppDb extends _$AppDb {
                 }
               }
             }
+            if (from < 26) {
+              await _createGalleryQueueIdentity();
+            }
           });
         } on Exception catch (e) {
           log.error(e);
@@ -193,6 +200,47 @@ class AppDb extends _$AppDb {
         }
       },
     );
+  }
+
+  /// Keep queue identity out of the portable download metadata. A restored
+  /// row gets a fresh ID even if its GID and all of its saved fields match.
+  Future<void> _createGalleryQueueIdentity() async {
+    await customStatement('''
+      CREATE TABLE IF NOT EXISTS gallery_queue_identity (
+        gid INTEGER PRIMARY KEY,
+        task_id TEXT NOT NULL,
+        scope_revision INTEGER NOT NULL DEFAULT 0
+      )
+    ''');
+    await customStatement('''
+      INSERT OR IGNORE INTO gallery_queue_identity (gid, task_id)
+      SELECT gid, hex(randomblob(16)) FROM gallery_downloaded_v2
+    ''');
+    await customStatement('''
+      CREATE TRIGGER IF NOT EXISTS gallery_queue_insert
+      AFTER INSERT ON gallery_downloaded_v2 BEGIN
+        INSERT INTO gallery_queue_identity (gid, task_id)
+        VALUES (new.gid, hex(randomblob(16)))
+        ON CONFLICT(gid) DO UPDATE SET task_id = excluded.task_id, scope_revision = 0;
+      END
+    ''');
+    await customStatement('''
+      CREATE TRIGGER IF NOT EXISTS gallery_queue_delete
+      AFTER DELETE ON gallery_downloaded_v2 BEGIN
+        DELETE FROM gallery_queue_identity WHERE gid = old.gid;
+      END
+    ''');
+    await customStatement('''
+      CREATE TRIGGER IF NOT EXISTS gallery_queue_update
+      AFTER UPDATE OF group_name, download_status_index ON gallery_downloaded_v2
+      WHEN old.group_name IS NOT new.group_name OR old.download_status_index IS NOT new.download_status_index
+      BEGIN
+        UPDATE gallery_queue_identity SET scope_revision = scope_revision
+          + (old.group_name IS NOT new.group_name)
+          + (old.download_status_index IS NOT new.download_status_index)
+        WHERE gid = new.gid;
+      END
+    ''');
   }
 
   Future<void> _updateArchive(Migrator m) async {

@@ -11,22 +11,25 @@ enum GalleryBatchResult { applied, stale }
 class GalleryBatchSnapshot {
   final GalleryBatchAction action;
   final String group;
+  final GalleryBatchDiskScope? diskScope;
   final bool hasUpdatingDependent;
   final GalleryDownloadSelection _owner;
   final int _selectionRevision;
-  final List<_GalleryBatchTarget> _selection;
-  final List<GalleryDownloadInfo> _targets;
+  final List<GalleryBatchTarget> _selection;
+  final List<GalleryBatchTarget> _targets;
 
   int get count => _targets.length;
 
-  GalleryBatchSnapshot._(this.action, this.group, this.hasUpdatingDependent, this._owner, this._selectionRevision, this._selection, this._targets);
-}
-
-class _GalleryBatchTarget {
-  final GalleryDownloadInfo gallery;
-  final int revision;
-
-  _GalleryBatchTarget(this.gallery) : revision = gallery.queueRevision;
+  GalleryBatchSnapshot._(
+    this.action,
+    this.group,
+    this.diskScope,
+    this.hasUpdatingDependent,
+    this._owner,
+    this._selectionRevision,
+    this._selection,
+    this._targets,
+  );
 }
 
 /// Selection belongs to one controller. Widgets only read immutable gid sets.
@@ -70,24 +73,32 @@ class GalleryDownloadSelection {
   GalleryBatchSnapshot? capture(
     GalleryBatchAction action,
     String group,
+    String downloadRoot,
+    int downloadPathRevision,
     bool Function(Iterable<GalleryDownloadInfo>) hasUpdatingDependent,
   ) {
-    final List<GalleryDownloadInfo> targets = List.unmodifiable(_galleries.values.where(action.accepts));
+    final selection = _galleries.values.map(GalleryBatchTarget.new).toList();
+    final targets = selection.where((target) => action.accepts(target.gallery)).toList();
     if (targets.isEmpty) {
+      return null;
+    }
+    final diskScope = action.removesFiles ? GalleryBatchDiskScope.capture(downloadRoot, downloadPathRevision, targets) : null;
+    if (action.removesFiles && diskScope == null) {
       return null;
     }
     return GalleryBatchSnapshot._(
       action,
       group,
-      action == GalleryBatchAction.delete && hasUpdatingDependent(targets),
+      diskScope,
+      action == GalleryBatchAction.delete && hasUpdatingDependent(targets.map((target) => target.gallery)),
       this,
       _revision,
-      List.unmodifiable(_galleries.values.map(_GalleryBatchTarget.new)),
-      targets,
+      List.unmodifiable(selection),
+      List.unmodifiable(targets),
     );
   }
 
-  List<GalleryDownloadInfo>? validate(
+  List<GalleryBatchTarget>? validate(
     GalleryBatchSnapshot snapshot,
     String? group,
     bool Function(GalleryDownloadInfo) isVisible,
@@ -96,10 +107,11 @@ class GalleryDownloadSelection {
     if (!identical(snapshot._owner, this) || snapshot._selectionRevision != _revision || snapshot.group != group) {
       return null;
     }
-    if (snapshot._selection.any((target) => !isVisible(target.gallery) || target.revision != target.gallery.queueRevision)) {
+    if (snapshot._selection.any((target) => !isVisible(target.gallery) || !target.isUnchanged)) {
       return null;
     }
-    if (snapshot.action == GalleryBatchAction.delete && snapshot.hasUpdatingDependent != hasUpdatingDependent(snapshot._targets)) {
+    if (snapshot.action == GalleryBatchAction.delete &&
+        snapshot.hasUpdatingDependent != hasUpdatingDependent(snapshot._targets.map((target) => target.gallery))) {
       return null;
     }
     return snapshot._targets;

@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/database/dao/gallery_dao.dart';
 import 'package:jhentai/src/database/dao/gallery_group_dao.dart';
+import 'package:jhentai/src/database/dao/gallery_image_dao.dart';
 import 'package:jhentai/src/database/database.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
 import 'package:jhentai/src/pages/download/grid/gallery/gallery_grid_download_page_logic.dart';
@@ -21,6 +22,7 @@ import 'package:jhentai/src/service/path_service.dart';
 import 'package:jhentai/src/setting/download_setting.dart';
 import 'package:jhentai/src/utils/eh_executor.dart';
 import 'package:path/path.dart' as path;
+import 'package:sqlite3/sqlite3.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -33,6 +35,27 @@ void main() {
   GalleryDownloadInfo task(int gid) => service.galleryDownloadInfos[gid]!;
 
   File localPage(int gid) => File(path.join(DownloadPathResolver.computeGalleryDownloadAbsolutePath(task(gid).toGalleryDownloadedData()), '0.jpg'));
+
+  File writePage(int gid, List<int> bytes) => localPage(gid)
+    ..createSync(recursive: true)
+    ..writeAsBytesSync(bytes);
+
+  Future<void> withSecondQueue(Future<void> Function(GalleryDownloadService) mutate) async {
+    await service.pauseDownloadGallery(task(21));
+    final firstDb = appDb;
+    final secondDb = appDb = AppDb();
+    final secondQueue = GalleryDownloadService();
+    try {
+      await secondQueue.doInitBean();
+      secondQueue.executor = _OfflineExecutor();
+      await mutate(secondQueue);
+    } finally {
+      secondQueue.galleryDownloadInfos.clear();
+      secondQueue.onClose();
+      appDb = firstDb;
+      await secondDb.close();
+    }
+  }
 
   setUp(() async {
     final previousPlatform = debugDefaultTargetPlatformOverride;
@@ -273,6 +296,166 @@ void main() {
     expect(service.containGallery(12), isTrue);
   });
 
+  for (final destination in [groupA, groupB]) {
+    test('a second connection restoring gid 11 into $destination invalidates the whole batch', () async {
+      final logic = Get.put(GalleryGridDownloadPageLogic())..enterGroup(groupA);
+      logic.enterSelectMode();
+      logic.toggleSelectItem(12); // An unchanged target comes first.
+      logic.toggleSelectItem(11);
+      final unchanged = writePage(12, [12]);
+      final replaced = writePage(11, [11]);
+      final snapshot = logic.captureBatchAction(GalleryBatchAction.delete)!;
+      expect(snapshot.count, 2);
+      final original = await GalleryDao.selectGallery(11);
+
+      await withSecondQueue((queue) async {
+        await queue.deleteGallery(queue.galleryDownloadInfos[11]!, deleteImages: false);
+        expect(replaced.readAsBytesSync(), [11]);
+        final saved = original!.copyWith(groupName: destination);
+        File(path.join(replaced.parent.path, GalleryDownloadService.metadataFileName))
+            .writeAsStringSync(jsonEncode({'gallery': saved.toJson(), 'images': '[null]', 'tagRefreshTime': saved.tagRefreshTime}));
+        expect(await queue.restoreTasks(), 1);
+        replaced.writeAsBytesSync([111]);
+      });
+
+      expect(await logic.applyBatchAction(snapshot), GalleryBatchResult.stale);
+      expect(await GalleryDao.selectGallery(11), original!.copyWith(groupName: destination));
+      expect(await GalleryDao.selectGallery(12), isNotNull);
+      expect(replaced.readAsBytesSync(), [111]);
+      expect(unchanged.readAsBytesSync(), [12]);
+      expect(logic.state.selectedGids, {11, 12});
+    });
+  }
+
+  test('moving a confirmed target on another connection, even back, makes the confirmation stale', () async {
+    final logic = Get.put(GalleryGridDownloadPageLogic())..enterGroup(groupA);
+    logic.enterSelectMode();
+    logic.toggleSelectItem(11);
+    final page = writePage(11, [11]);
+    final confirmed = logic.captureBatchAction(GalleryBatchAction.delete)!;
+
+    await withSecondQueue((queue) => queue.updateGroup(queue.galleryDownloadInfos[11]!, groupB));
+    expect(await logic.applyBatchAction(confirmed), GalleryBatchResult.stale);
+    expect((await GalleryDao.selectGallery(11))!.groupName, groupB);
+    expect(page.readAsBytesSync(), [11]);
+    await withSecondQueue((queue) => queue.updateGroup(queue.galleryDownloadInfos[11]!, groupA));
+
+    expect(await logic.applyBatchAction(confirmed), GalleryBatchResult.stale);
+    final fresh = logic.captureBatchAction(GalleryBatchAction.delete)!;
+    expect(await logic.applyBatchAction(fresh), GalleryBatchResult.applied);
+    expect(await GalleryDao.selectGallery(11), isNull);
+    expect(page.existsSync(), isFalse);
+  });
+
+  test('page writes on another connection leave a confirmation valid', () async {
+    final logic = Get.put(GalleryGridDownloadPageLogic())..enterGroup(groupA);
+    logic.enterSelectMode();
+    logic.toggleSelectItem(11);
+    final page = writePage(11, [11]);
+    final snapshot = logic.captureBatchAction(GalleryBatchAction.delete)!;
+    await withSecondQueue((_) async {
+      await GalleryImageDao.insertImage(ImageData(
+        gid: 11,
+        url: 'https://example.invalid/01.jpg',
+        serialNo: 0,
+        path: page.path,
+        imageHash: 'changed',
+        downloadStatusIndex: DownloadStatus.downloaded.index,
+      ));
+    });
+    expect(await logic.applyBatchAction(snapshot), GalleryBatchResult.applied);
+    expect(await GalleryImageDao.selectImagesByGalleryId(11), isEmpty);
+    expect(page.existsSync(), isFalse);
+  });
+
+  test('SQLite commit failure restores the staged gallery directories and every row', () async {
+    final logic = Get.put(GalleryGridDownloadPageLogic())..enterGroup(groupA);
+    logic.enterSelectMode();
+    logic.selectAllItem();
+    final first = writePage(11, [11]);
+    final second = writePage(12, [12]);
+    final snapshot = logic.captureBatchAction(GalleryBatchAction.delete)!;
+    await appDb.customStatement('PRAGMA foreign_keys = ON');
+    await appDb.customStatement('''
+      CREATE TABLE late_delete_failure (
+        gid INTEGER REFERENCES gallery_downloaded_v2(gid) DEFERRABLE INITIALLY DEFERRED
+      )
+    ''');
+    await appDb.customStatement('INSERT INTO late_delete_failure VALUES (12)');
+    addTearDown(() => appDb.customStatement('DROP TABLE IF EXISTS late_delete_failure'));
+
+    await expectLater(logic.applyBatchAction(snapshot), throwsA(isA<SqliteException>()));
+    expect(await GalleryDao.selectGallery(11), isNotNull);
+    expect(await GalleryDao.selectGallery(12), isNotNull);
+    expect(first.readAsBytesSync(), [11]);
+    expect(second.readAsBytesSync(), [12]);
+    expect(
+      first.parent.parent.listSync().whereType<Directory>().map((entry) => path.basename(entry.path)),
+      unorderedEquals(['11 - Test gallery 11', '12 - Test gallery 12']),
+    );
+    expect(logic.state.selectedGids, {11, 12});
+  });
+
+  test('successful deletion only cleans the staged path if another connection immediately recreates the original', () async {
+    final logic = Get.put(GalleryGridDownloadPageLogic())..enterGroup(groupA);
+    logic.enterSelectMode();
+    logic.toggleSelectItem(11);
+    final page = writePage(11, [11]);
+    final snapshot = logic.captureBatchAction(GalleryBatchAction.delete)!;
+    final otherDb = sqlite3.open(path.join(root.path, 'db.sqlite'));
+    addTearDown(otherDb.dispose);
+    otherDb.execute('CREATE TEMP TABLE replacement AS SELECT * FROM gallery_downloaded_v2 WHERE gid = 11');
+    bool recreated = false;
+    final removeListener = service.addListenerId(service.galleryQueueChangedId, () {
+      if (service.containGallery(11) || recreated) {
+        return;
+      }
+      expect(page.existsSync(), isFalse);
+      otherDb.execute('INSERT INTO gallery_downloaded_v2 SELECT * FROM replacement');
+      page.createSync(recursive: true);
+      page.writeAsBytesSync([111]);
+      recreated = true;
+    });
+    addTearDown(removeListener);
+
+    expect(await logic.applyBatchAction(snapshot), GalleryBatchResult.applied);
+    expect(recreated, isTrue);
+    expect(await GalleryDao.selectGallery(11), isNotNull);
+    expect(page.readAsBytesSync(), [111]);
+    expect(page.parent.parent.listSync().where((entry) => path.basename(entry.path).startsWith('.jhentai-delete-')), isEmpty);
+  });
+
+  for (final replaceRoot in [false, true]) {
+    test('a replacement ${replaceRoot ? 'download root' : 'gallery directory'} at the confirmed path is stale', () async {
+      final logic = Get.put(GalleryGridDownloadPageLogic())..enterGroup(groupA);
+      logic.enterSelectMode();
+      logic.toggleSelectItem(11);
+      final oldPage = writePage(11, [11]);
+      final snapshot = logic.captureBatchAction(GalleryBatchAction.delete)!;
+      final source = replaceRoot ? oldPage.parent.parent : oldPage.parent;
+      final moved = await source.rename(path.join(root.path, 'original'));
+      final newPage = writePage(11, [111]);
+
+      expect(await logic.applyBatchAction(snapshot), GalleryBatchResult.stale);
+      expect(await GalleryDao.selectGallery(11), isNotNull);
+      expect(newPage.readAsBytesSync(), [111]);
+      expect(moved.listSync(recursive: true).whereType<File>().singleWhere((file) => path.basename(file.path) == '0.jpg').readAsBytesSync(), [11]);
+    }, skip: !Platform.isMacOS);
+  }
+
+  test('a gallery directory first created during confirmation is stale', () async {
+    final logic = Get.put(GalleryGridDownloadPageLogic())..enterGroup(groupA);
+    logic.enterSelectMode();
+    logic.toggleSelectItem(11);
+    writePage(12, [12]); // The root already exists.
+    final snapshot = logic.captureBatchAction(GalleryBatchAction.delete)!;
+    final page = writePage(11, [111]);
+
+    expect(await logic.applyBatchAction(snapshot), GalleryBatchResult.stale);
+    expect(await GalleryDao.selectGallery(11), isNotNull);
+    expect(page.readAsBytesSync(), [111]);
+  });
+
   test('returning to the same status or group still requires fresh confirmation', () async {
     final logic = Get.put(GalleryGridDownloadPageLogic())..enterGroup(groupA);
     logic.enterSelectMode();
@@ -321,6 +504,7 @@ GalleryDownloadedData _gallery(int gid, String group, DownloadStatus status) => 
       sortOrder: gid,
       groupName: group,
       tags: '',
+      tagRefreshTime: '2026-01-01 11:00:00.000',
     );
 
 class _OfflineExecutor implements EHExecutor {

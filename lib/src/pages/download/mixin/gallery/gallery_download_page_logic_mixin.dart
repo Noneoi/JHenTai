@@ -13,6 +13,7 @@ import 'package:jhentai/src/setting/super_resolution_setting.dart';
 import '../../../../routes/routes.dart';
 import '../../../../service/gallery_download/download_path_resolver.dart';
 import '../../../../service/gallery_download/gallery_download_service.dart';
+import '../../../../setting/download_setting.dart';
 import '../../../../setting/read_setting.dart';
 import '../../../../setting/preference_setting.dart';
 import '../../../../utils/process_util.dart';
@@ -209,7 +210,9 @@ mixin GalleryDownloadPageLogicMixin
     }
     final String? group = batchGroup;
     _pruneSelection();
-    return group == null ? null : _selection.capture(action, group, downloadService.hasUpdatingDependent);
+    return group == null
+        ? null
+        : _selection.capture(action, group, downloadSetting.downloadPath.value, downloadService.downloadPathRevision, downloadService.hasUpdatingDependent);
   }
 
   Future<GalleryBatchResult> applyBatchAction(GalleryBatchSnapshot snapshot, {String? newGroup}) async {
@@ -217,22 +220,32 @@ mixin GalleryDownloadPageLogicMixin
       return GalleryBatchResult.stale;
     }
     _pruneSelection();
-    final List<GalleryDownloadInfo>? targets = _selection.validate(snapshot, batchGroup, _isInBatchGroup, downloadService.hasUpdatingDependent);
+    List<GalleryBatchTarget>? currentTargets() => isClosed || !multiSelectDownloadPageState.inMultiSelectMode
+        ? null
+        : _selection.validate(snapshot, batchGroup, _isInBatchGroup, downloadService.hasUpdatingDependent);
+
+    final targets = currentTargets();
     if (targets == null) {
       return GalleryBatchResult.stale;
     }
-    final Future<void>? operation = downloadService.startGalleryBatch(snapshot.action, targets, newGroup: newGroup);
-    if (operation == null) {
+    final committed = await downloadService.applyGalleryBatch(
+      snapshot.action,
+      targets,
+      diskScope: snapshot.diskScope,
+      hasUpdatingDependent: snapshot.hasUpdatingDependent,
+      selectionIsCurrent: () => currentTargets() != null,
+      onCommitted: () {
+        if (currentTargets() != null) {
+          exitSelectMode();
+        }
+      },
+      newGroup: newGroup,
+    );
+    if (!committed) {
       return GalleryBatchResult.stale;
     }
-
-    exitSelectMode();
-    try {
-      await operation;
-    } finally {
-      if (snapshot.action == GalleryBatchAction.delete) {
-        updateGlobalGalleryStatus();
-      }
+    if (snapshot.action == GalleryBatchAction.delete) {
+      updateGlobalGalleryStatus();
     }
     return GalleryBatchResult.applied;
   }

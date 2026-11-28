@@ -191,7 +191,7 @@ class _GalleryRepair {
   Future<_RepairScan> _scan(_RepairScope scope, {_RepairDirectoryId? expected}) async {
     _requireCurrent(scope);
     final gallery = scope.gallery;
-    final row = await GalleryDao.selectGallery(gallery.gid);
+    final row = await GalleryDao.selectGallery(gallery.gid, taskId: gallery._databaseTaskId);
     _requireCurrentRow(scope, row);
     final records = await GalleryImageDao.selectImagesByGalleryId(gallery.gid);
     _requireCurrent(scope);
@@ -383,7 +383,7 @@ class _GalleryRepair {
         imageHash: staged.image.imageHash ?? '',
         downloadStatusIndex: DownloadStatus.downloaded.index,
       );
-      final galleryRow = await GalleryDao.selectGallery(gallery.gid);
+      final galleryRow = await GalleryDao.selectGallery(gallery.gid, taskId: gallery._databaseTaskId);
       _requireCurrentRow(scope, galleryRow);
       final rows = await GalleryImageDao.selectImagesByGalleryId(gallery.gid);
       _requireCurrent(scope);
@@ -408,7 +408,7 @@ class _GalleryRepair {
         }
         try {
           await appDb.transaction(() async {
-            final current = await GalleryDao.selectGallery(gallery.gid);
+            final current = await GalleryDao.selectGallery(gallery.gid, taskId: gallery._databaseTaskId);
             _requireCurrentRow(scope, current);
             if (current != galleryRow) {
               throw const _RepairTaskChanged();
