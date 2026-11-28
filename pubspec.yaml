@@ -39,6 +39,7 @@ dependencies:
   executor: 2.2.2
   retry: 3.1.2
   path: 1.9.1
+  mime: 2.0.0
   drift: 2.21.0
   sqlite3_flutter_libs: 0.5.32
   path_provider: 2.1.4

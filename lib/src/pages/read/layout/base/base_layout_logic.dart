@@ -44,6 +44,7 @@ import '../../../../utils/route_util.dart';
 import '../../../../utils/screen_size_util.dart';
 import '../../read_page_logic.dart';
 import '../../read_page_state.dart';
+import 'single_image_save.dart';
 
 abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStateMixin {
   static const String pageId = 'pageId';
@@ -687,6 +688,51 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
       image.copy(join(downloadSetting.singleImageSavePath.value, fileName)).then((_) => toast('success'.tr));
     } else {
       _saveFile2Album(filePath, fileName).then((_) => toast('success'.tr));
+    }
+  }
+
+  Future<T> withPreparedSingleImageSave<T>(
+    int index,
+    Future<T> Function(PreparedSingleImageSave image) use, {
+    bool original = false,
+  }) async {
+    final info = readPageState.readPageInfo;
+    final image = readPageState.images[index];
+    if (image == null) {
+      throw StateError('No image available to save');
+    }
+
+    final fileNameStem = info.gid != null && info.token != null ? '${info.gid}_${info.token}_$index' : null;
+    switch (info.mode) {
+      case ReadMode.online:
+        final url = original ? image.originalImageUrl : image.url;
+        if (url == null || fileNameStem == null || (original && !userSetting.hasLoggedIn())) {
+          throw StateError('No online image available to save');
+        }
+        return withPreparedOnlineSingleImageSave(
+          url: url,
+          fileNameStem: original ? '${fileNameStem}_original' : fileNameStem,
+          use: use,
+          refreshOriginalUrl: original
+              ? () async {
+                  if (isClosed || !identical(readPageState.images[index], image) || !userSetting.hasLoggedIn()) {
+                    return null;
+                  }
+                  final refreshed = await readPageLogic.requestImage(index, true, null);
+                  return refreshed.originalImageUrl;
+                }
+              : null,
+        );
+      case ReadMode.downloaded:
+      case ReadMode.archive:
+        if (image.path == null) {
+          throw StateError('No local image file available to save');
+        }
+        final path = info.mode == ReadMode.downloaded ? _getDownloadedImageAbsolutePath(index) : _getArchiveImageAbsolutePath(index);
+        final prepared = await prepareLocalSingleImageSave(File(path), fileNameStem: fileNameStem);
+        return use(prepared);
+      case ReadMode.local:
+        throw StateError('No save action for this reader mode');
     }
   }
 

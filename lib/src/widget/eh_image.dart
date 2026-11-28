@@ -203,7 +203,7 @@ class _EHImageState extends State<EHImage> {
   }
 
   Widget buildNetworkImage(BuildContext context) {
-    final String url = _replaceEXUrl(widget.galleryImage.url);
+    final String url = galleryImageDisplayUrl(widget.galleryImage.url);
     final bool useGate = widget.animateOnlyWhenVisible && !widget.disableAnimation;
 
     return ExtendedImage(
@@ -332,18 +332,6 @@ class _EHImageState extends State<EHImage> {
     int? total = extendedImageInfo?.sizeBytes;
     int? compressed = loadingProgress.expectedTotalBytes;
     return cur / (compressed ?? total ?? cur * 100);
-  }
-
-  /// replace image host: exhentai.org -> ehgt.org
-  String _replaceEXUrl(String url) {
-    Uri rawUri = Uri.parse(url);
-    String host = rawUri.host;
-    if (host != 's.exhentai.org') {
-      return url;
-    }
-
-    Uri newUri = rawUri.replace(host: 'ehgt.org');
-    return newUri.toString();
   }
 
   Widget _buildExtendedRawImage(ExtendedImageState state) {
