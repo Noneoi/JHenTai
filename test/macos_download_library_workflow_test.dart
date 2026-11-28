@@ -5,8 +5,10 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:executor/executor.dart';
+import 'package:extended_image/extended_image.dart' show ExtendedRawImage;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart' hide Response;
 import 'package:jhentai/src/database/dao/gallery_dao.dart';
@@ -18,7 +20,7 @@ import 'package:jhentai/src/model/jh_layout.dart';
 import 'package:jhentai/src/network/eh_request.dart';
 import 'package:jhentai/src/l18n/locale_text.dart';
 import 'package:jhentai/src/pages/download/download_base_page.dart';
-import 'package:jhentai/src/pages/download/grid/mixin/grid_download_page_mixin.dart' show GridGallery;
+import 'package:jhentai/src/pages/download/grid/mixin/grid_download_page_mixin.dart' show GridGallery, GridGroup;
 import 'package:jhentai/src/service/gallery_download/download_path_resolver.dart';
 import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
 import 'package:jhentai/src/service/local_config_service.dart';
@@ -343,6 +345,59 @@ void main() {
       }
     }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
   }
+
+  testWidgets('filtered grid folders show their own covers and support keyboard selection and empty navigation', (tester) async {
+    final ui = _Library(tester);
+    final secondCover = File(p.join(root.path, 'download', '22 - Book 22', '0.png'));
+    secondCover.writeAsBytesSync(base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGNIcUsBIgAHaQIde1P5CgAAAABJRU5ErkJggg=='));
+    Finder folder(String group) => find.byWidgetPredicate((w) => w is GridGroup && w.groupName == group);
+    int? coverWidth(String group) => tester
+        .widgetList<ExtendedRawImage>(find.descendant(of: folder(group), matching: find.byType(ExtendedRawImage)))
+        .firstOrNull?.image?.width;
+
+    Future<void> tabTo(Finder target) async {
+      final focus = Focus.of(tester.element(target));
+      for (var step = 0; step < 24 && !focus.hasPrimaryFocus; step++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+      }
+      expect(focus.hasPrimaryFocus, isTrue);
+    }
+
+    try {
+      await ui.open(DownloadPageBodyType.grid);
+      tester.view.physicalSize = const Size(880, 720);
+      await tester.pump();
+      await ui.filter('paused');
+      await ui.until(() => coverWidth(_first) == 1 && coverWidth(_second) == 2);
+      await tabTo(find.text('$_second(1)'));
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      final book = ui.card(DownloadPageBodyType.grid, 22);
+      await ui.until(() => book.evaluate().isNotEmpty);
+      expect(ui.card(DownloadPageBodyType.grid, 11), findsNothing);
+      await ui.menu('multiSelect');
+      await tabTo(book);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await tester.pump();
+      ui.expectSelected(1);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect(ui.button('download-select-all'), findsNothing);
+
+      await ui.tap(find.byIcon(Icons.keyboard_return));
+      await ui.filter('downloaded');
+      expect(find.descendant(of: folder(_second), matching: find.byIcon(Icons.folder)), findsOneWidget);
+      await tabTo(find.text('$_second(0)'));
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await ui.until(() => find.text('noMatchingDownloads'.tr).evaluate().isNotEmpty);
+      expect(find.byType(GridGallery), findsNothing);
+      expect(await ui.rows(), {11: DownloadStatus.paused, 12: DownloadStatus.downloaded, 21: DownloadStatus.downloading, 22: DownloadStatus.paused});
+    } finally {
+      await closeFixture(tester);
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
 }
 
 Future<Map<int, DownloadStatus>> _rows() async => {
