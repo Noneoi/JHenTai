@@ -247,9 +247,10 @@ class GalleryListDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
     return usesMacosDownloadSelection ? GalleryDownloadFocusTarget(onActivate: toggle, child: header) : header;
   }
 
-  Widget _itemBuilder(BuildContext context, GalleryDownloadInfo gallery, {Widget? cover, bool showDetails = true}) {
+  Widget _itemBuilder(BuildContext context, GalleryDownloadInfo gallery, {Widget? cover, bool showDetails = true, bool enableSlide = true}) {
     return Slidable(
       key: Key(gallery.gid.toString()),
+      enabled: enableSlide,
       endActionPane: showDetails ? _buildEndActionPane(context, gallery) : null,
       child: GestureDetector(
         onSecondaryTapDown: (details) => logic.handleLongPressOrSecondaryTapItem(gallery, context, position: details.globalPosition),
@@ -600,6 +601,7 @@ class _MacGalleryListItemState extends State<_MacGalleryListItem> {
   void didUpdateWidget(_MacGalleryListItem oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.isOpen && !widget.isOpen) {
+      // Disabling the drag recognizer stops the old pointer. Also reset the pane it already moved.
       final slidable = Slidable.of(_coverKey.currentContext!);
       if (slidable != null && slidable.actionPaneType.value != ActionPaneType.none) {
         slidable.close(duration: Duration.zero);
@@ -620,7 +622,7 @@ class _MacGalleryListItemState extends State<_MacGalleryListItem> {
       excluding: !widget.isOpen,
       child: GalleryDownloadFocusTarget(
         onActivate: () => widget.page.logic.handleTapItem(widget.gallery),
-        child: widget.page._itemBuilder(context, widget.gallery, cover: cover, showDetails: _hasOpened),
+        child: widget.page._itemBuilder(context, widget.gallery, cover: cover, showDetails: _hasOpened, enableSlide: widget.isOpen),
       ),
     );
   }

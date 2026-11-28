@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:dio/dio.dart';
 import 'package:extended_image/extended_image.dart' show ExtendedRawImage;
@@ -148,6 +149,61 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     expect(cover.mounted, isFalse);
   }, variant: mac);
+
+  for (final kind in [PointerDeviceKind.touch, PointerDeviceKind.mouse]) {
+    for (final reopenBeforeUp in [false, true]) {
+      testWidgets('a held ${kind.name} swipe stays cancelled when the group reopens ${reopenBeforeUp ? 'before' : 'after'} release', (tester) async {
+        await open(tester);
+        final header = find.text('Shelf(2)');
+        await tester.tap(header);
+        await tester.pump();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 160));
+        Focus.of(tester.element(header)).requestFocus();
+        await tester.pump();
+
+        Future<void> toggleGroup() async {
+          await tester.sendKeyEvent(LogicalKeyboardKey.space);
+          await tester.pump();
+          await tester.pump();
+        }
+
+        final title = find.text('Book 1');
+        final delete = find.descendant(of: row(1), matching: find.byIcon(Icons.delete)).hitTestable();
+        final pointer = await tester.startGesture(tester.getCenter(title), kind: kind);
+        await pointer.moveBy(const Offset(-76, 0));
+        await tester.pump(const Duration(milliseconds: 30));
+        await pointer.moveBy(const Offset(-48, 0));
+        await tester.pump(const Duration(milliseconds: 30));
+        expect(Slidable.of(tester.element(title))!.ratio, lessThan(0));
+
+        await toggleGroup();
+        expect(page.state.displayGroups, isNot(contains('Shelf')));
+        await tester.pump(const Duration(milliseconds: 35));
+        await pointer.moveBy(const Offset(-110, 0));
+        if (reopenBeforeUp) {
+          await toggleGroup();
+          await pointer.moveBy(const Offset(-20, 0));
+        }
+        await pointer.up();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        if (!reopenBeforeUp) {
+          await toggleGroup();
+          await tester.pump(const Duration(milliseconds: 160));
+        }
+        expect(title.hitTestable(), findsOneWidget);
+        expect(Slidable.of(tester.element(title))!.ratio, 0);
+        expect(delete, findsNothing);
+
+        await tester.drag(title, const Offset(-260, 0), kind: kind);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(delete, findsOneWidget);
+        await tester.pumpWidget(const SizedBox());
+      }, variant: mac);
+    }
+  }
 
   testWidgets('groups over the animation limit keep their instant row layout', (tester) async {
     final previousLimit = performanceSetting.maxGalleryNum4Animation.value;
