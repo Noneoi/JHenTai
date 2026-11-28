@@ -7,6 +7,7 @@ import 'package:jhentai/src/pages/download/mixin/gallery/gallery_download_page_s
 import '../../../../mixin/scroll_to_top_logic_mixin.dart';
 import '../../../../mixin/scroll_to_top_page_mixin.dart';
 import '../../../../mixin/scroll_to_top_state_mixin.dart';
+import '../../../../service/gallery_download/gallery_download_service.dart';
 import 'gallery_download_controls.dart';
 import 'gallery_download_page_logic_mixin.dart';
 import 'gallery_download_selection.dart';
@@ -15,6 +16,21 @@ mixin GalleryDownloadPageMixin on StatelessWidget implements Scroll2TopPageMixin
   GalleryDownloadPageLogicMixin get galleryDownloadPageLogic;
 
   GalleryDownloadPageStateMixin get galleryDownloadPageState;
+
+  Widget buildGalleryMenuButton(GalleryDownloadInfo gallery) {
+    return Builder(
+      builder: (context) => IconButton.filledTonal(
+        tooltip: 'galleryItemActions'.trParams({'title': gallery.title}),
+        icon: const Icon(Icons.more_horiz, size: 20),
+        style: IconButton.styleFrom(
+          minimumSize: const Size.square(32),
+          padding: EdgeInsets.zero,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        onPressed: () => galleryDownloadPageLogic.handleLongPressOrSecondaryTapItem(gallery, context),
+      ),
+    );
+  }
 
   @override
   Scroll2TopLogicMixin get scroll2TopLogic => galleryDownloadPageLogic;

@@ -242,9 +242,17 @@ class GalleryGridDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
                 return Stack(
                   children: [_buildCover(gallery), _buildSelectedIcon()],
                 );
-              } else {
-                return _buildCover(gallery);
               }
+              if (!inEditMode && !state.inMultiSelectMode && logic.canCheckPageFiles(gallery)) {
+                return Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    _buildCover(gallery),
+                    PositionedDirectional(top: 4, end: 4, child: buildGalleryMenuButton(gallery)),
+                  ],
+                );
+              }
+              return _buildCover(gallery);
             }
 
             GalleryDownloadProgress downloadProgress = logic.downloadService.galleryDownloadInfos[gallery.gid]!.downloadProgress;

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/config/ui_config.dart';
 import 'package:jhentai/src/extension/get_logic_extension.dart';
@@ -21,6 +22,7 @@ import '../../../../utils/toast_util.dart';
 import '../../../../widget/eh_alert_dialog.dart';
 import '../../../../widget/eh_context_menu.dart';
 import '../../../../widget/eh_download_dialog.dart';
+import '../../../../widget/gallery_repair_dialog.dart';
 import '../basic/multi_select/multi_select_download_page_logic_mixin.dart';
 import 'gallery_download_page_state_mixin.dart';
 import 'gallery_download_selection.dart';
@@ -363,7 +365,22 @@ mixin GalleryDownloadPageLogicMixin
     }
   }
 
+  bool _galleryMenuOpen = false;
+
+  bool canCheckPageFiles(GalleryDownloadInfo gallery) =>
+      !kIsWeb &&
+      defaultTargetPlatform == TargetPlatform.macOS &&
+      identical(downloadService.galleryDownloadInfos[gallery.gid], gallery) &&
+      gallery.downloadProgress.downloadStatus == DownloadStatus.downloaded;
+
   void showBottomSheet(GalleryDownloadInfo gallery, BuildContext context, {Offset? position}) {
+    if (_galleryMenuOpen) {
+      return;
+    }
+    final checkable = canCheckPageFiles(gallery);
+    _galleryMenuOpen = checkable;
+    final group = gallery.group;
+    final scopeRevision = galleryScopeRevision;
     showEHContextMenu(
       context,
       position: position,
@@ -404,6 +421,22 @@ mixin GalleryDownloadPageLogicMixin
           text: 'changePriority'.tr,
           onTap: () => showPrioritySheet(gallery, context, position: position),
         ),
+        if (checkable)
+          EHContextMenuAction(
+            text: 'galleryRepairMenu'.tr,
+            onTap: () => showGalleryRepairDialog(
+              context,
+              service: downloadService,
+              gallery: gallery,
+              isInScope: () =>
+                  galleryScopeRevision == scopeRevision &&
+                  gallery.group == group &&
+                  showsGroupForSelection(group) &&
+                  !multiSelectDownloadPageState.inMultiSelectMode &&
+                  canCheckPageFiles(gallery),
+              listenToScope: (listener) => addListenerId(bodyId, listener),
+            ),
+          ),
         EHContextMenuAction(
           text: 'reDownload'.tr,
           onTap: () => handleReDownloadItem(gallery),
@@ -419,7 +452,7 @@ mixin GalleryDownloadPageLogicMixin
           onTap: () => handleRemoveItem(gallery, true, context),
         ),
       ],
-    );
+    ).whenComplete(() => _galleryMenuOpen = false);
   }
 
   void showPrioritySheet(GalleryDownloadInfo gallery, BuildContext context, {Offset? position}) {

@@ -491,6 +491,15 @@ class GalleryListDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
       id: '${logic.downloadService.galleryDownloadProgressId}::${gallery.gid}',
       builder: (_) {
         DownloadStatus downloadStatus = logic.downloadService.galleryDownloadInfos[gallery.gid]!.downloadProgress.downloadStatus;
+        if (!state.inMultiSelectMode && logic.canCheckPageFiles(gallery)) {
+          return Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.done, size: 26, color: UIConfig.resumePauseButtonColor(context)),
+              buildGalleryMenuButton(gallery),
+            ],
+          );
+        }
         return GestureDetector(
           onTap: () {
             if (usesMacosDownloadSelection && state.inMultiSelectMode) {
