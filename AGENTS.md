@@ -6,7 +6,7 @@
 
 - `upstream/master` 跟踪原作者的提交。fork 的 `master` 是它的镜像，只做快进更新。Mac 补丁提交到从 `macos` 切出的工作分支，PR 的目标是 `Noneoi/JHenTai:macos`。
 - [定时同步](.github/workflows/sync-upstream.yml) 设在每日北京时间 08:23（00:23 UTC）。镜像更新和向 `macos` 提交同步 PR 独立运行。同一时间只保留一个从上游 `master` 到 `macos` 的同步 PR，后续上游提交会进入已打开的 PR。
-- 合并前查看上游变更对 Mac 的影响，在最新的合并结果上通过 `macOS arm64` 检查。同步 PR 使用 **Create a merge commit**，保留上游提交的祖先关系，下一次检查就能准确识别新增提交。
+- 合并前查看上游变更对 Mac 的影响，在最新的合并结果上通过 `macOS arm64` 检查。上游升级 Flutter 时，一并核对 macOS 检查固定的 SDK 版本。同步 PR 使用 **Create a merge commit**，保留上游提交的祖先关系，下一次检查就能准确识别新增提交。
 - 遇到冲突，从 `macos` 建一个修复分支，在该分支合并 `upstream/master` 并解决冲突，再向 `macos` 提 PR。若镜像快进被拒绝，先比较两边提交。若是上游修改了工作流而令牌权限不足，可在 fork 的 `master` 上使用 **Sync fork → Update branch** 快进。镜像出现独有提交时，先查明来源并保存补丁。
 
 在本地运行 `git fetch --no-tags upstream`，再用 `git log --oneline macos..upstream/master` 查看还有哪些上游提交等待合入。全新克隆可用 `git remote add -t master --no-tags upstream https://github.com/jiangtian616/JHenTai.git` 添加上游。
@@ -30,6 +30,8 @@ app=build/macos/Build/Products/Release/jhentai.app
 xcrun lipo -verify_arch arm64 "$app/Contents/MacOS/jhentai"
 xcrun lipo -verify_arch arm64 "$app/Contents/Frameworks/App.framework/App"
 ```
+
+macOS 27 SDK 支持的最低部署版本是 macOS 12.0。Runner 和 CocoaPods 已为该 SDK 设置相应下限，直接运行上面的 Flutter 命令即可。其他 SDK 继续使用项目和各依赖原有的部署设置。
 
 ## 首次在 GitHub 启用
 

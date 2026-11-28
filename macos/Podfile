@@ -34,7 +34,22 @@ target 'Runner' do
 end
 
 post_install do |installer|
-  installer.pods_project.targets.each do |target|
+  pods_project = installer.pods_project
+  pods_project.targets.each do |target|
     flutter_additional_macos_build_settings(target)
+  end
+
+  # The macOS 27 SDK supports deployment to macOS 12.0 and newer.
+  sdk_27_target = 'MACOSX_DEPLOYMENT_TARGET[sdk=macosx27*]'
+  minimum_target = Gem::Version.new('12.0')
+  [pods_project, *pods_project.targets].each do |project_or_target|
+    project_or_target.build_configurations.each do |config|
+      settings = config.build_settings
+      deployment_target = settings[sdk_27_target] || settings['MACOSX_DEPLOYMENT_TARGET']
+      next unless deployment_target && Gem::Version.correct?(deployment_target)
+      next if Gem::Version.new(deployment_target) >= minimum_target
+
+      settings[sdk_27_target] = minimum_target.to_s
+    end
   end
 end
