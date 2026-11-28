@@ -14,6 +14,7 @@ import 'package:jhentai/src/config/theme_config.dart';
 import 'package:jhentai/src/config/ui_config.dart';
 import 'package:jhentai/src/database/database.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
+import 'package:jhentai/src/exception/eh_site_exception.dart';
 import 'package:jhentai/src/l18n/locale_text.dart';
 import 'package:jhentai/src/model/eh_raw_tag.dart';
 import 'package:jhentai/src/model/gallery.dart';
@@ -320,6 +321,50 @@ void main() {
     expect(_visibleCardTitles(tester), everyElement(startsWith('second ')));
   }, variant: macOS);
 
+  testWidgets('an image lookup queued behind a search preserves text typed after picking the image', (tester) async {
+    await _pumpWorkspace(tester);
+    requests.firstPage = Completer<void>();
+    await tester.enterText(_control('input'), 'slow');
+    await _tap(tester, 'submit');
+    imagePicker.file = PlatformFile(name: 'sample.png', size: 1, path: '/fixture/sample.png');
+    await _tap(tester, 'more');
+    await _tap(tester, 'image');
+    expect(requests.uploadedNames, isEmpty);
+    await tester.enterText(_control('input'), 'next draft');
+    requests.firstPage!.complete();
+    await _renderFrames(tester);
+    expect(requests.uploadedNames, ['sample.png']);
+    const redirected = 'https://example.invalid/queued-image';
+    requests.lookup.complete(redirected);
+    await _renderFrames(tester);
+    expect(requests.pages.last.url, redirected);
+    expect(_input(tester).controller!.text, 'next draft');
+    expect(_input(tester).focusNode!.hasFocus, isTrue);
+    expect(_control('panel'), findsOneWidget);
+  }, variant: macOS);
+
+  testWidgets('a failed image search cannot replace an unfiltered saved search', (tester) async {
+    quickSearchService.applyBeanConfig(jsonEncode({'Atlas': SearchConfig(keyword: 'atlas'), 'Everything': SearchConfig()}));
+    await _pumpWorkspace(tester);
+    await _tap(tester, 'input');
+    await _tap(tester, 'saved-Atlas');
+    imagePicker.file = PlatformFile(name: 'sample.png', size: 1, path: '/fixture/sample.png');
+    await _tap(tester, 'more');
+    await _tap(tester, 'image');
+    requests.lookup.completeError(EHSiteException(type: EHSiteExceptionType.internalError, message: 'Image lookup failed'));
+    await _renderFrames(tester);
+    expect(find.text('Image lookup failed'), findsOneWidget);
+    expect(requests.keywords, ['atlas']);
+    await _tap(tester, 'input');
+    await _tap(tester, 'saved-Everything');
+    expect(requests.pages, hasLength(2));
+    expect(requests.pages.last.query!.toQueryParameters(), SearchConfig().toQueryParameters());
+    expect(requests.pages.last.url, isNull);
+    await tester.pump(const Duration(seconds: 6)); // Allow the failure snackbar to finish above the new results.
+    await tester.pumpAndSettle();
+    expect(_visibleCardTitles(tester), isNotEmpty);
+  }, variant: macOS);
+
   testWidgets('an equivalent inline query reuses its results and restores the saved structured language', (tester) async {
     final saved = SearchConfig(keyword: 'atlas', language: 'chinese');
     quickSearchService.applyBeanConfig(jsonEncode({'Chinese atlas': saved}));
@@ -488,7 +533,7 @@ Future<void> _pumpWorkspace(WidgetTester tester, {double width = 960, Brightness
     translations: LocaleText(),
     theme: ThemeConfig.theme(brightness == Brightness.light ? UIConfig.defaultLightThemeColor : UIConfig.defaultDarkThemeColor, brightness),
     home: routes == null
-        ? const DesktopSearchPage()
+        ? const Scaffold(body: DesktopSearchPage()) // DesktopLayoutPage owns the outer Scaffold for snack bars.
         : Row(children: [
             const Expanded(child: DesktopSearchPage()),
             Expanded(
@@ -583,6 +628,9 @@ class _NoBlockRules extends LocalBlockRuleService {
 class _QuietLog extends LogService {
   @override
   void info(Object msg, [bool withStack = false]) {}
+
+  @override
+  void error(Object msg, [Object? error, StackTrace? stackTrace]) {}
 }
 
 class _ImagePicker extends FilePicker {
