@@ -90,7 +90,7 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
   bool canReuseFor(SearchConfig config) {
     // A second click can arrive before a newly created saved tab is mounted.
     final query = _initialQueryApplied ? state.searchConfig : _openingConfig;
-    return (loadImmediately || state.hasSearched) &&
+    return (_initialQueryApplied ? state.hasSearched : loadImmediately) &&
         !_atSelectedDate &&
         !_searchingByImage &&
         !_imageQuery &&
@@ -127,20 +127,17 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
   }
 
   Future<void> submitDraft() async {
-    final value = draftController.value;
     if (hasComposingDraft) {
       return;
     }
+    final keyword = draftController.text.trim();
+    setDraft(keyword);
     dismissSuggestions();
     await initialQueryReady;
     if (isClosed) {
       return;
     }
-    final keyword = value.text.trim();
     final config = state.searchConfig.copyWith(keyword: keyword);
-    if (draftController.text == value.text) {
-      setDraft(keyword);
-    }
     if (_resultRequest != null && canReuseFor(config)) {
       return;
     }
@@ -157,7 +154,7 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
 
   Future<void> searchFromLink({String? keyword, SearchConfig? config}) async {
     dismissSuggestions();
-    final previousDraft = draftController.text;
+    final previousDraft = draftController.value;
     await initialQueryReady;
     if (isClosed) {
       return;
@@ -170,7 +167,7 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
       next.enableAllCategories();
     }
     _replaceQuery(next);
-    if (draftController.text == previousDraft) {
+    if (draftController.value == previousDraft) {
       setDraft(next.keyword ?? '');
     }
     await _refreshCommittedSearch();
@@ -307,6 +304,8 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
     if (!usesMacosSearchWorkspace) {
       return super.searchFile(file);
     }
+    // The user can start a new draft while initialization or a previous request finishes.
+    setDraft('');
     await initialQueryReady;
     if (isClosed) {
       return;
@@ -317,7 +316,6 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
       // Image results paginate a lookup URL, which has no SearchConfig filters.
       state.searchConfig = SearchConfig();
       state.redirectUrl = null;
-      setDraft('');
       await _track(super.searchFile(file));
       if (!state.hasSearched) {
         _imageQuery = false;

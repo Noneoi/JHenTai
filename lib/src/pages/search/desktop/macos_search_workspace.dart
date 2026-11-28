@@ -337,7 +337,7 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
     switch (action) {
       case _SearchAction.save:
         await logic.initialQueryReady;
-        if (!mounted || logic.isClosed) {
+        if (!mounted || logic.isClosed || logic.isImageQuery) {
           return;
         }
         final snapshot = logic.state.searchConfig.copyWith(keyword: logic.draftController.text.trim());
