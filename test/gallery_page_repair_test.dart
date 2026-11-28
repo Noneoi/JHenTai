@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
@@ -10,7 +13,10 @@ import 'package:get/get.dart';
 import 'package:jhentai/src/database/dao/gallery_dao.dart';
 import 'package:jhentai/src/database/dao/gallery_image_dao.dart';
 import 'package:jhentai/src/database/database.dart';
+import 'package:jhentai/src/model/gallery_image.dart';
+import 'package:jhentai/src/model/read_page_info.dart';
 import 'package:jhentai/src/network/eh_request.dart';
+import 'package:jhentai/src/pages/read/read_page_state.dart';
 import 'package:jhentai/src/service/gallery_download/download_path_resolver.dart';
 import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
 import 'package:jhentai/src/service/log.dart';
@@ -117,6 +123,124 @@ void main() {
   }
 
   File page(Directory directory, int serial, [String extension = 'jpg']) => File(path.join(directory.path, '$serial.$extension'));
+
+  test('a repaired missing image row survives keep-files deletion and a restarted reader', () async {
+    final row = await insertGallery(pages: 4, oldTitle: 'a' * 120);
+    final directory = await createDirectory(row);
+    final cover = await addRow(directory, 0);
+    final metadataOnly = await addRow(directory, 2);
+    await GalleryImageDao.deleteImage(_gid, 2);
+    final databaseOnly = await addRow(directory, 3);
+    for (final serial in [0, 2, 3]) {
+      await page(directory, serial).writeAsBytes([..._healthy, serial]);
+    }
+    final healthyHashes = {
+      for (final serial in [0, 2, 3]) serial: await _fileHash(page(directory, serial))
+    };
+    final metadata = File(path.join(directory.path, 'metadata'));
+    final oldCover = GalleryImage.fromImageData(cover).copyWith(originalImageUrl: '${network.origin}/outdated.png');
+    await metadata.writeAsString(jsonEncode({
+      'gallery': row.copyWith(downloadOriginalImage: false).toJson(),
+      'images': jsonEncode([oldCover.toJson(), null, GalleryImage.fromImageData(metadataOnly).toJson(), null]),
+    }));
+    final metadataHash = await _fileHash(metadata);
+    // Valid 2 x 2 JPEG, served by the original-image URL.
+    network.imageBytes = base64Decode(
+      '/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYzLjI0LjEwMAD/2wBDAAgEBAQEBAUFBQUFBQY'
+      'GBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABLAA'
+      'EBAAAAAAAAAAAAAAAAAAAABwEBAAAAAAAAAAAAAAAAAAAAABABAAAAAAAAAAAAAAAAAAAAABEBA'
+      'AAAAAAAAAAAAAAAAAAAAP/AABEIAAIAAgMBIgACEQADEQD/2gAMAwEAAhEDEQA/AL+AD//Z',
+    );
+
+    await service.doInitBean();
+    final gallery = service.galleries.single;
+    final check = await service.checkGalleryRepair(gallery);
+    expect(check.issues.map((issue) => issue.pageNumber), [2]);
+    expect(await _fileHash(metadata), metadataHash);
+    expect(network.requests, isEmpty);
+    final repair = await service.repairGalleryPages(check);
+    expect(repair.status, GalleryRepairResultStatus.completed);
+    expect(repair.restoredPageNumbers, [2]);
+    expect(repair.verification?.issues, isEmpty);
+    expect(network.requests, ['/gallery?p=0', '/image/1', '/fullimg.php?page=1']);
+    final repairedHash = sha256.convert(network.imageBytes);
+    expect(await _fileHash(page(directory, 1)), repairedHash);
+
+    await service.deleteGallery(gallery, deleteImages: false);
+    await Get.delete<GalleryDownloadService>(force: true);
+    await appDb.close();
+    appDb = AppDb();
+    service = GalleryDownloadService();
+    await service.doInitBean();
+    expect(service.galleries, isEmpty);
+    expect(await service.restoreTasks(), 1);
+    final restored = service.galleries.single;
+    expect(restored.downloadOriginalImage, isTrue);
+    expect(restored.sanitizedTitle, DownloadPathResolver.computeLegacySanitizedGalleryTitle(row.title));
+    final restoredRows = await GalleryImageDao.selectImagesByGalleryId(_gid);
+    expect(restoredRows.map((row) => row.serialNo), [0, 1, 2, 3]);
+    expect(restoredRows[0], cover);
+    expect(restoredRows[2], metadataOnly);
+    expect(restoredRows[3], databaseOnly);
+
+    final previousService = galleryDownloadService;
+    galleryDownloadService = service;
+    addTearDown(() => galleryDownloadService = previousService);
+    final image = await restored.imageAt(1);
+    expect(image?.originalImageUrl, '${network.origin}/fullimg.php?page=1');
+    final reader = ReadPageState(ReadPageInfo(
+      mode: ReadMode.downloaded,
+      gid: _gid,
+      galleryTitle: row.title,
+      initialIndex: 1,
+      pageCount: row.pageCount,
+      readProgressRecordStorageKey: 'synthetic-reader',
+      useSuperResolution: false,
+    ));
+    addTearDown(reader.focusNode.dispose);
+    expect(reader.images[1], same(image));
+    final readerFile = File(DownloadPathResolver.computeImageDownloadAbsolutePathFromRelativePath(reader.images[1]!.path!));
+    expect(readerFile.path, page(directory, 1).path);
+    expect(await _fileHash(readerFile), repairedHash);
+    final codec = await ui.instantiateImageCodec(await readerFile.readAsBytes());
+    addTearDown(codec.dispose);
+    final frame = await codec.getNextFrame();
+    addTearDown(frame.image.dispose);
+    expect((frame.image.width, frame.image.height), (2, 2));
+    for (final entry in healthyHashes.entries) {
+      expect(await _fileHash(page(directory, entry.key)), entry.value);
+    }
+  }, skip: !Platform.isMacOS);
+
+  test('failure to publish restore metadata rolls back the page and allows retry', () async {
+    final row = await insertGallery(pages: 1);
+    final directory = await createDirectory(row);
+    final oldImage = await addRow(directory, 0);
+    final emptyPage = await page(directory, 0).create();
+    final metadata = File(path.join(directory.path, 'metadata'));
+    await metadata.writeAsString(jsonEncode({'gallery': row.toJson(), 'images': '[null]'}));
+    final oldHash = await _fileHash(metadata);
+    await service.doInitBean();
+    final gallery = service.galleries.single;
+    await _chflags(metadata, 'uchg');
+    try {
+      final check = await service.checkGalleryRepair(gallery);
+      final failure = await service.repairGalleryPages(check);
+      expect(failure.status, GalleryRepairResultStatus.ioError);
+      expect(failure.restoredPageNumbers, isEmpty);
+      expect(failure.failedPageNumbers, [1]);
+      expect(await emptyPage.length(), 0);
+      expect(await _fileHash(metadata), oldHash);
+      expect(await GalleryImageDao.selectImagesByGalleryId(_gid), [oldImage]);
+      expect(directory.listSync().map((entity) => path.basename(entity.path)), unorderedEquals(['0.jpg', 'metadata']));
+    } finally {
+      await _chflags(metadata, 'nouchg');
+    }
+    final retry = await service.checkGalleryRepair(gallery);
+    expect((await service.repairGalleryPages(retry)).restoredPageNumbers, [1]);
+    expect(await _fileHash(emptyPage), sha256.convert(_newImage));
+    expect(await _fileHash(metadata), isNot(oldHash));
+  }, skip: !Platform.isMacOS);
 
   test('checks sparse records and repairs only the confirmed missing or empty pages', () async {
     final originalRow = await insertGallery();
@@ -390,6 +514,13 @@ Future<void> _chmod(FileSystemEntity entity, String mode) async {
   expect(result.exitCode, 0, reason: result.stderr.toString());
 }
 
+Future<void> _chflags(File file, String flags) async {
+  final result = await Process.run('/usr/bin/chflags', [flags, file.path]);
+  expect(result.exitCode, 0, reason: result.stderr.toString());
+}
+
+Future<Digest> _fileHash(File file) async => sha256.convert(await file.readAsBytes());
+
 class _TestLog extends LogService {
   @override
   void debug(Object msg, [bool withStack = false]) {}
@@ -427,6 +558,7 @@ class _LoopbackImages extends EHRequest {
   final Map<String, String?> invalid = {};
   final Map<String, _HeldImage> _held = {};
   int pages = 0;
+  List<int> imageBytes = _newImage;
 
   static Future<_LoopbackImages> start() async => _LoopbackImages(await HttpServer.bind(InternetAddress.loopbackIPv4, 0));
 
@@ -483,7 +615,7 @@ class _LoopbackImages extends EHRequest {
       }
     } else {
       response.headers.contentType = ContentType('image', 'jpeg');
-      response.add(_newImage);
+      response.add(imageBytes);
     }
     await response.close();
   }

@@ -369,7 +369,7 @@ class _GalleryRepair {
   ) async {
     final scope = confirmation.scope;
     final gallery = scope.gallery;
-    final commit = _service._mutateQueue(gallery.gid, () async {
+    Future<bool> write() async {
       _requireCurrent(scope);
       if (cancelToken.isCancelled) {
         return false;
@@ -383,19 +383,36 @@ class _GalleryRepair {
         imageHash: staged.image.imageHash ?? '',
         downloadStatusIndex: DownloadStatus.downloaded.index,
       );
+      final galleryRow = await GalleryDao.selectGallery(gallery.gid);
+      _requireCurrentRow(scope, galleryRow);
+      final rows = await GalleryImageDao.selectImagesByGalleryId(gallery.gid);
+      _requireCurrent(scope);
+
       final directory = _RepairDirectory.open(confirmation.directory.path, expected: confirmation.directory);
       _RepairStage? diskStage;
+      _RepairStage? metadataStage;
+      _RepairStage? metadataBackup;
       _RepairPublication? publication;
+      bool metadataPublished = false;
       try {
         final ready = await _stageRepairFile(directory, staged.file.path);
         diskStage = ready;
+        _requireCurrent(scope);
+        final (expected: previousMetadata, staged: readyMetadata, backup: backup) =
+            await _stageRepairMetadata(directory, staged.file.parent.path, galleryRow!, rows, row);
+        metadataStage = readyMetadata;
+        metadataBackup = backup;
         _requireCurrent(scope);
         if (cancelToken.isCancelled) {
           return false;
         }
         try {
           await appDb.transaction(() async {
-            _requireCurrentRow(scope, await GalleryDao.selectGallery(gallery.gid));
+            final current = await GalleryDao.selectGallery(gallery.gid);
+            _requireCurrentRow(scope, current);
+            if (current != galleryRow) {
+              throw const _RepairTaskChanged();
+            }
             if (cancelToken.isCancelled) {
               throw const _RepairPageAlreadyPresent();
             }
@@ -414,11 +431,22 @@ class _GalleryRepair {
             if (publication == null) {
               throw const _RepairPageAlreadyPresent();
             }
+            directory.replaceMetadata(readyMetadata, previousMetadata);
+            metadataPublished = true;
+            directory.requireCurrent();
           });
         } on _RepairPageAlreadyPresent {
           return false;
         } catch (_) {
-          publication?.rollback();
+          try {
+            if (metadataPublished) {
+              final restore = metadataBackup;
+              metadataBackup = null;
+              directory.replaceMetadata(restore, readyMetadata.file);
+            }
+          } finally {
+            publication?.rollback();
+          }
           rethrow;
         }
         try {
@@ -427,9 +455,9 @@ class _GalleryRepair {
           log.error('Clean published gallery repair staging file', e, st);
         }
       } finally {
-        if (publication == null && diskStage != null) {
+        for (final stage in [if (publication == null) diskStage, metadataStage, metadataBackup].nonNulls) {
           try {
-            directory.discardStage(diskStage);
+            directory.discardStage(stage);
           } catch (e, st) {
             log.error('Clean unpublished gallery repair staging file', e, st);
           }
@@ -451,7 +479,9 @@ class _GalleryRepair {
       }
       _service.update(['${_service.downloadImageId}::${gallery.gid}::$serial', '${_service.downloadImageUrlId}::${gallery.gid}::$serial']);
       return true;
-    });
+    }
+
+    final commit = _service._mutateQueue(gallery.gid, () => _service._metadataStore._withWrite(gallery.gid, write));
     final barrier = commit.then<void>((_) {}, onError: (Object _, StackTrace __) {});
     _commits.add(barrier);
     try {
@@ -492,6 +522,36 @@ class _GalleryRepair {
     }
   }
 }
+
+Future<({_RepairFile? expected, _RepairStage staged, _RepairStage? backup})> _stageRepairMetadata(
+  _RepairDirectory directory,
+  String temporaryPath,
+  GalleryDownloadedData gallery,
+  List<ImageData> rows,
+  ImageData repaired,
+) =>
+    Isolate.run(() {
+      directory.requireCurrent();
+      final previous = directory.readMetadata();
+      final metadata = _GalleryMetadataStore._encodeRepair(gallery, rows, repaired, previous?.bytes);
+      final temporary = io.File(path.join(temporaryPath, 'metadata.part'));
+      _RepairStage? backup;
+      try {
+        if (previous != null) {
+          temporary.writeAsBytesSync(previous.bytes);
+          directory.requireCurrent();
+          backup = directory.stage(temporary.path);
+        }
+        temporary.writeAsStringSync(metadata);
+        directory.requireCurrent();
+        return (expected: previous?.file, staged: directory.stage(temporary.path), backup: backup);
+      } catch (_) {
+        if (backup != null) {
+          directory.discardStage(backup);
+        }
+        rethrow;
+      }
+    });
 
 bool _isPageName(String name, int serial) =>
     name.startsWith('$serial.') && name.length > '$serial.'.length && name == path.basename(name) && !name.contains('\x00');

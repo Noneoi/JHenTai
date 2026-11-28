@@ -206,6 +206,54 @@ class _RepairDirectory {
         }
       });
 
+  ({_RepairFile file, Uint8List bytes})? readMetadata() => using((arena) {
+        final name = _GalleryMetadataStore.metadataFileName.toNativeUtf8(allocator: arena);
+        final fd = _repairPosix.openAt(_fd, name, _Darwin.openPage);
+        if (fd < 0) {
+          if (_repairPosix.errno == _Darwin.noEntry) {
+            return null;
+          }
+          throw _repairPosix.failure('open restore metadata');
+        }
+        try {
+          final file = _repairPosix.file(fd, regular: true);
+          final bytes = arena<ffi.Uint8>(file.size);
+          int offset = 0;
+          while (offset < file.size) {
+            final count = _repairPosix.read(fd, bytes + offset, file.size - offset);
+            if (count < 0) {
+              throw _repairPosix.failure('read restore metadata');
+            }
+            if (count == 0) {
+              throw const _RepairDiskFailure('restore metadata changed while reading');
+            }
+            offset += count;
+          }
+          if (_repairPosix.file(fd, regular: true) != file) {
+            throw const _RepairDiskFailure('restore metadata changed while reading');
+          }
+          return (file: file, bytes: Uint8List.fromList(bytes.asTypedList(file.size)));
+        } finally {
+          _repairPosix.close(fd);
+        }
+      });
+
+  void replaceMetadata(_RepairStage? staged, _RepairFile? expected) {
+    const name = _GalleryMetadataStore.metadataFileName;
+    if (_page(name) != expected || (staged != null && _page(staged.name) != staged.file)) {
+      throw const _RepairDiskFailure('restore metadata changed while saving');
+    }
+    if (staged == null) {
+      _remove(name);
+      return;
+    }
+    // A plain atomic replacement of our own metadata also works on exFAT.
+    final error = _rename(staged.name, name, 0);
+    if (error != 0) {
+      throw _RepairDiskFailure('publish restore metadata', errno: error, unavailable: _isDisconnected(error));
+    }
+  }
+
   _RepairStage stage(String sourcePath) {
     final name = '.jhentai-repair-${const Uuid().v4()}';
     return using((arena) {

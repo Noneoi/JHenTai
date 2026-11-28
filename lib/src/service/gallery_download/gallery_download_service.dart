@@ -1051,10 +1051,6 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
   /// Use metadata in each gallery folder to restore download status, then sync to database.
   /// This is used after re-install app, or share download folder to another user.
   ///
-  /// Metadata parsing runs in a background isolate to avoid UI jank when
-  /// hundreds of galleries each parse a multi-KB JSON file. DB writes stay on
-  /// the main isolate (Drift's connection isn't isolate-safe).
-  ///
   /// Concurrent calls are coalesced — if a restore is already in flight, the
   /// caller awaits the same future instead of starting a second pass (which
   /// would race on DB inserts and double-count galleries).
@@ -1078,7 +1074,8 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
   }
 
   Future<int> _doRestoreTasks() async {
-    io.Directory downloadDir = io.Directory(downloadSetting.downloadPath.value);
+    final root = downloadSetting.downloadPath.value;
+    final downloadDir = io.Directory(root);
     if (!downloadDir.existsSync()) {
       return 0;
     }
@@ -1088,22 +1085,32 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
       return 0;
     }
 
-    final List<({GalleryDownloadedData gallery, List<GalleryImage?> images})?> restoredList = galleryDirPaths.map((p) {
+    ({GalleryDownloadedData gallery, List<GalleryImage?> images})? readMetadata(String directory) {
       try {
-        return _GalleryMetadataStore.readForRestore(io.Directory(p));
+        return _GalleryMetadataStore.readForRestore(io.Directory(directory));
       } catch (e, st) {
-        log.error('Read gallery metadata failed: $p', e, st);
+        log.error('Read gallery metadata failed: $directory', e, st);
         return null;
       }
-    }).toList();
+    }
 
     int restoredCount = 0;
-    for (final ({GalleryDownloadedData gallery, List<GalleryImage?> images})? restored in restoredList) {
+    for (final directory in galleryDirPaths) {
+      final restored = readMetadata(directory);
       if (restored == null) {
         continue;
       }
 
-      if (await _mutateQueue(restored.gallery.gid, () => _restoreGalleryTask(restored.gallery, restored.images))) {
+      final gid = restored.gallery.gid;
+      final queued = _queueMutations.containsKey(gid);
+      if (await _mutateQueue(gid, () async {
+        if (downloadSetting.downloadPath.value != root) {
+          return false;
+        }
+        // A queued repair and keep-files deletion may finish while restore waits.
+        final current = queued ? readMetadata(directory) : restored;
+        return current != null && current.gallery.gid == gid && await _restoreGalleryTask(current.gallery, current.images);
+      })) {
         restoredCount++;
       }
     }
