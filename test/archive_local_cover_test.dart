@@ -1,17 +1,29 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:archive/archive.dart';
+import 'package:extended_image/extended_image.dart' show ExtendedRawImage;
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
+import 'package:jhentai/src/database/dao/archive_group_dao.dart';
 import 'package:jhentai/src/database/database.dart';
+import 'package:jhentai/src/enum/config_enum.dart';
+import 'package:jhentai/src/pages/download/grid/archive/archive_grid_download_page.dart';
+import 'package:jhentai/src/pages/download/list/archive/archive_list_download_page.dart';
+import 'package:jhentai/src/pages/download_search/download_search_page.dart';
 import 'package:jhentai/src/service/archive_download_service.dart';
 import 'package:jhentai/src/service/gallery_download/download_path_resolver.dart';
+import 'package:jhentai/src/service/local_config_service.dart';
 import 'package:jhentai/src/service/log.dart';
 import 'package:jhentai/src/service/path_service.dart';
+import 'package:jhentai/src/service/super_resolution_service.dart';
 import 'package:jhentai/src/setting/download_setting.dart';
 import 'package:jhentai/src/utils/file_util.dart';
+import 'package:jhentai/src/widget/eh_archive_cover.dart';
 import 'package:path/path.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
 final _png = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGOY6Fr2HwAFAwJMGH1EqAAAAABJRU5ErkJggg==');
 
@@ -53,6 +65,93 @@ void main() {
     await service.doInitBean();
     addTearDown(() => Get.delete<ArchiveDownloadService>(force: true));
   }
+
+  testWidgets('archive list, grid and download search paint the reader’s first page before consulting the network', (tester) async {
+    final green = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGOQ3+L6HwAEJgIYaXV4ogAAAABJRU5ErkJggg==');
+    final red = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGN4qKD4HwAFKgIiUg8IMQAAAABJRU5ErkJggg==');
+    final blue = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPQ8r34HwAENQJI6uOmaAAAAABJRU5ErkJggg==');
+    final previousService = archiveDownloadService;
+    final previousConfig = localConfigService;
+    final previousPaths = PathProviderPlatform.instance;
+    final previousClient = debugNetworkImageHttpClientProvider;
+    final requests = <String>[];
+    final server = (await tester.runAsync(() => HttpServer.bind(InternetAddress.loopbackIPv4, 0)))!;
+    final client = _SocketAccess().createHttpClient(null)..findProxy = (_) => 'DIRECT';
+    debugNetworkImageHttpClientProvider = () => client;
+    PathProviderPlatform.instance = _TemporaryPathProvider(downloads.path);
+    archiveDownloadService = service;
+    localConfigService = _DefaultArchiveSettings();
+    Get.put<SuperResolutionService>(superResolutionService, permanent: true);
+    final task = _task(57, sanitizedTitle: 'fixture').copyWith(coverUrl: 'http://127.0.0.1:${server.port}/original.png');
+    final directory = Directory(service.computeArchiveUnpackingPath(task));
+    await tester.runAsync(() async {
+      server.listen((request) {
+        requests.add(request.uri.path);
+        request.response.persistentConnection = false;
+        request.response.headers.contentType = ContentType('image', 'png');
+        request.response.add(blue);
+        request.response.close();
+      });
+      await ArchiveGroupDao.insertArchiveGroup(const ArchiveGroupData(groupName: 'default', sortOrder: 0));
+      await init([task]);
+      await directory.create(recursive: true);
+      await File(join(directory.path, '10.png')).writeAsBytes(red);
+      await File(join(directory.path, '2.png')).writeAsBytes(green);
+      await File(join(directory.path, '1.txt')).writeAsString('metadata');
+      final pages = await service.getUnpackedImages(task.gid);
+      expect(basename(pages.first.path!), '2.png');
+    });
+    addTearDown(() async {
+      archiveDownloadService = previousService;
+      localConfigService = previousConfig;
+      debugNetworkImageHttpClientProvider = previousClient;
+      PathProviderPlatform.instance = previousPaths;
+      client.close(force: true);
+      await server.close(force: true);
+      Get.reset();
+    });
+
+    Future<void> display(Widget Function() build) async {
+      await tester.pumpWidget(GetMaterialApp(home: Builder(builder: (_) => build())));
+      await tester.pump();
+    }
+
+    Future<void> expectLocal() async {
+      expect(await _paintedPixel(tester, local: true), [31, 180, 69, 255]);
+      expect(requests, isEmpty);
+    }
+
+    await display(ArchiveListDownloadPage.new);
+    await expectLocal();
+    final cachedLookup = service.getLocalArchiveCover(task.gid);
+    await display(ArchiveGridDownloadPage.new);
+    await expectLocal();
+    expect(find.byType(ArchiveGridDownloadPage), findsOneWidget);
+    await tester.tap(find.text('default(1)'));
+    await expectLocal();
+    await display(DownloadSearchPage.new);
+    await tester.enterText(find.byType(TextField), 'Synthetic');
+    await tester.pump(const Duration(milliseconds: 350));
+    await expectLocal();
+    expect(service.getLocalArchiveCover(task.gid), same(cachedLookup));
+
+    // A new root with a corrupt first page must use this archive's original thumbnail.
+    final moved = Directory(join(downloads.parent.path, 'moved'));
+    await tester.runAsync(() async {
+      final folder = Directory(join(moved.path, basename(directory.path)));
+      await folder.create(recursive: true);
+      await File(join(folder.path, '1.png')).writeAsString('corrupt');
+    });
+    downloadSetting.downloadPath.value = moved.path;
+    expect(await _paintedPixel(tester, local: false), [42, 77, 209, 255]);
+    expect(requests, ['/original.png']);
+    expect(await service.getLocalArchiveCover(task.gid), isNull);
+    expect(tester.takeException(), isNull);
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 100));
+    debugNetworkImageHttpClientProvider = previousClient;
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
   test('uses the same first page as the offline reader for original and resized archives', () async {
     final original = _task(1, sanitizedTitle: 'original', isOriginal: true, status: ArchiveStatus.paused);
@@ -214,6 +313,41 @@ ArchiveDownloadedData _task(int gid,
     parseSource: 0,
     sanitizedTitle: sanitizedTitle,
   );
+}
+
+// File decoding and loopback IO run on the real event loop while widget frames use the test clock.
+Future<List<int>> _paintedPixel(WidgetTester tester, {required bool local}) async {
+  final cover = find.byType(EHArchiveCover, skipOffstage: false);
+  final frames = find.descendant(of: cover, matching: local ? find.byType(RawImage) : find.byType(ExtendedRawImage));
+  for (var attempt = 0; attempt < 120; attempt++) {
+    await tester.pump(const Duration(milliseconds: 20));
+    ui.Image? image;
+    if (frames.evaluate().isNotEmpty) {
+      final widget = tester.widget(frames.first);
+      image = widget is RawImage ? widget.image : (widget as ExtendedRawImage).image;
+    }
+    if (image != null) {
+      final bytes = await tester.runAsync(() => image!.toByteData(format: ui.ImageByteFormat.rawRgba));
+      return bytes!.buffer.asUint8List(bytes.offsetInBytes, 4);
+    }
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+  }
+  fail('Timed out waiting for the ${local ? "local" : "remote"} cover to paint');
+}
+
+class _SocketAccess extends HttpOverrides {}
+
+class _DefaultArchiveSettings extends LocalConfigService {
+  @override
+  Future<String?> read({required ConfigEnum configKey, String subConfigKey = ''}) async => null;
+}
+
+class _TemporaryPathProvider extends PathProviderPlatform {
+  _TemporaryPathProvider(this.directory);
+  final String directory;
+
+  @override
+  Future<String?> getTemporaryPath() async => directory;
 }
 
 class _SilentLog extends LogService {
