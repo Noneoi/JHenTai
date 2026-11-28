@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:extended_image/extended_image.dart';
+import 'package:flutter/painting.dart' show debugNetworkImageHttpClientProvider;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jhentai/src/exception/eh_image_exception.dart';
 import 'package:jhentai/src/network/eh_request.dart';
@@ -56,6 +57,60 @@ void main() {
     expect(saved, isFalse);
     expect(await stagedImage.parent.exists(), isFalse);
     expect(await cache.readAsBytes(), _png);
+  });
+
+  test('a resampled save discards a partial response and can retry through a gzip redirect', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final client = _SocketAccess().createHttpClient(null)
+      ..autoUncompress = false
+      ..findProxy = (_) => 'DIRECT';
+    final previousClient = debugNetworkImageHttpClientProvider;
+    debugNetworkImageHttpClientProvider = () => client;
+    addTearDown(() async {
+      debugNetworkImageHttpClientProvider = previousClient;
+      client.close(force: true);
+      await server.close(force: true);
+    });
+    final requests = <String>[];
+    server.listen((request) async {
+      requests.add(request.uri.path);
+      final response = request.response;
+      if (requests.length == 1) {
+        final socket = await response.detachSocket(writeHeaders: false);
+        socket.add(ascii.encode('HTTP/1.1 200 OK\r\nContent-Length: ${_png.length}\r\nConnection: close\r\n\r\n'));
+        socket.add(_png.sublist(0, 16));
+        await socket.close();
+      } else if (request.uri.path == '/page.jpg') {
+        await response.redirect(Uri.parse('/redirected.php'));
+      } else {
+        final compressed = gzip.encode(_png);
+        response.headers.set(HttpHeaders.contentEncodingHeader, 'gzip');
+        response.contentLength = compressed.length;
+        response.add(compressed);
+        await response.close();
+      }
+    });
+
+    Future<bool> save(Future<bool> Function(PreparedSingleImageSave) use) =>
+        withPreparedOnlineSingleImageSave(url: 'http://127.0.0.1:${server.port}/page.jpg', fileNameStem: '123_token_0', use: use);
+
+    await expectLater(
+      save((_) async => fail('A partial response must never reach the save panel')),
+      throwsA(isA<StateError>().having((error) => error.message, 'message', 'Could not load the online image')),
+    );
+    expect(requests, ['/page.jpg']);
+    expect(temporaryDirectory.listSync(), isEmpty);
+
+    expect(
+      await save((image) async {
+        expect(image.fileName, '123_token_0.png');
+        expect(await File(image.sourcePath).readAsBytes(), _png);
+        return true;
+      }),
+      isTrue,
+    );
+    expect(requests, ['/page.jpg', '/page.jpg', '/redirected.php']);
+    expect(temporaryDirectory.listSync(), isEmpty);
   });
 
   test('a local image keeps its stem and uses its actual format', () async {
@@ -307,6 +362,8 @@ void main() {
     expect(temporaryDirectory.listSync(), isEmpty);
   });
 }
+
+class _SocketAccess extends HttpOverrides {}
 
 Response<dynamic> _response(String url, String contentType) {
   final headers = Headers()..set(Headers.contentTypeHeader, contentType);

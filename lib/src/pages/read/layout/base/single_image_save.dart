@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:extended_image/extended_image.dart';
+import 'package:flutter/foundation.dart' show debugPrintSynchronously;
 import 'package:mime/mime.dart';
 import 'package:path/path.dart';
 
@@ -60,12 +61,63 @@ Future<PreparedSingleImageSave> _prepareResampled(File source, String url, Strin
     }
   }
 
-  final bytes = await getNetworkImageData(displayUrl, useCache: false);
-  if (bytes == null) {
-    throw StateError('Could not load the online image');
-  }
-  await source.writeAsBytes(bytes);
+  await _writeResampledImage(source, displayUrl);
   return _prepareImage(source, sourceName: sourceName, fileNameStem: fileNameStem);
+}
+
+Future<void> _writeResampledImage(File source, String url) async {
+  final uri = Uri.base.resolve(url);
+  final response = await _getResampledResponse(url, uri);
+  final body = response.compressionState == HttpClientResponseCompressionState.compressed ? gzip.decoder.bind(response) : response;
+  final contents = body.handleError((Object error) => throw _resampledRequestError(url, error));
+
+  RandomAccessFile? output;
+  try {
+    await for (final chunk in contents) {
+      if (chunk.isNotEmpty) {
+        output ??= await source.open(mode: FileMode.write);
+        await output.writeFrom(chunk);
+      }
+    }
+  } finally {
+    await output?.close();
+  }
+  if (output == null) {
+    throw StateError('NetworkImage is an empty file: $uri');
+  }
+}
+
+Future<HttpClientResponse> _getResampledResponse(String url, Uri uri) async {
+  final provider = ExtendedNetworkImageProvider(url);
+  try {
+    // Reuse the reader's proxy and redirect handling and its retry policy up
+    // through the response headers.
+    final response = await RetryHelper.tryRun<HttpClientResponse>(
+      () async {
+        final HttpClient client = ExtendedNetworkImageProvider.httpClient;
+        final request = await client.getUrl(uri);
+        return request.close();
+      },
+      retries: provider.retries,
+      timeRetry: provider.timeRetry,
+    );
+    if (response != null && response.statusCode == HttpStatus.ok) {
+      return response;
+    }
+    await response?.drain<void>();
+  } catch (error) {
+    throw _resampledRequestError(url, error);
+  }
+  throw StateError('Could not load the online image');
+}
+
+StateError _resampledRequestError(String url, Object error) {
+  if (error is OperationCanceledError) {
+    debugPrintSynchronously('User cancel request $url.');
+    return StateError('User cancel request $url.');
+  }
+  debugPrintSynchronously(error.toString());
+  return StateError('Could not load the online image');
 }
 
 Future<PreparedSingleImageSave> _prepareOriginal(File source, String url, String fileNameStem, Future<String?> Function() refreshOriginalUrl) async {
