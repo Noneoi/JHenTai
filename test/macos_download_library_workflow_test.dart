@@ -148,6 +148,79 @@ void main() {
     databaseClosed = true;
   }
 
+  testWidgets('root grid folders keep their order, counts and first four matching covers as the queue changes', (tester) async {
+    const addedGroup = 'Added';
+    final ui = _Library(tester);
+    void expectFolder(String group, int count, List<int> coverGids) {
+      final tile = tester.widget<GridGroup>(find.byWidgetPredicate((w) => w is GridGroup && w.groupName == group));
+      expect(tile.contentSize, count);
+      expect(tile.widgets.cast<GetBuilder<GalleryDownloadService>>().map((cover) => cover.id),
+          coverGids.map((gid) => '${service.galleryDownloadSuccessId}::$gid'));
+    }
+
+    try {
+      await ui.open(DownloadPageBodyType.grid);
+      tester.view.physicalSize = const Size(1000, 890);
+      await tester.pump();
+      await ui.filter('downloading');
+      expectFolder(_first, 0, []);
+      expectFolder(_second, 1, [21]);
+
+      await pumpOperation(tester, () async {
+        for (final gid in [32, 35, 31, 34, 33]) {
+          await service.downloadGallery(GalleryDownloadRequest(
+            gid: gid,
+            token: '0123456789',
+            title: 'Book $gid',
+            category: 'Manga',
+            pageCount: 1,
+            galleryUrl: 'https://example.invalid/g/$gid/0123456789/',
+            publishTime: '2026-01-01 00:00',
+            downloadOriginalImage: false,
+            group: _first,
+            tags: '',
+            sortOrder: gid,
+          ));
+        }
+      }());
+      await tester.pump();
+      expectFolder(_first, 5, [31, 32, 33, 34]);
+
+      await pumpOperation(tester, service.pauseDownloadGallery(service.galleryDownloadInfos[32]!));
+      await tester.pump();
+      expectFolder(_first, 4, [31, 33, 34, 35]);
+      await pumpOperation(tester, service.updateGroup(service.galleryDownloadInfos[33]!, addedGroup));
+      await tester.pump();
+      expect(tester.widgetList<GridGroup>(find.byType(GridGroup)).map((tile) => tile.groupName), [_first, _second, addedGroup]);
+      expectFolder(_first, 3, [31, 34, 35]);
+      expectFolder(addedGroup, 1, [33]);
+
+      await pumpOperation(tester, service.deleteGallery(service.galleryDownloadInfos[33]!, deleteImages: false));
+      await tester.pump();
+      expectFolder(addedGroup, 0, []);
+      await ui.filter('paused');
+      expectFolder(_first, 2, [11, 32]);
+      expectFolder(_second, 1, [22]);
+      expectFolder(addedGroup, 0, []);
+
+      await ui.tap(find.byIcon(Icons.sort));
+      final folders = find.byType(GridGroup);
+      final drag = await tester.startGesture(tester.getCenter(folders.last), kind: PointerDeviceKind.mouse);
+      await tester.pump(kLongPressTimeout + kPressTimeout);
+      await drag.moveTo(tester.getCenter(folders.first));
+      await tester.pump();
+      await drag.up();
+      await ui.tap(find.byIcon(Icons.save));
+      expect(tester.widgetList<GridGroup>(folders).map((tile) => tile.groupName), [addedGroup, _first, _second]);
+
+      await ui.menu('pauseAllDownloadGroups');
+      await ui.until(() => find.text('$_first(5)').evaluate().isNotEmpty);
+      expectFolder(_first, 5, [11, 31, 32, 34]);
+    } finally {
+      await closeFixture(tester);
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
+
   for (final layout in DownloadPageBodyType.values) {
     testWidgets('the $layout queue acts on its selected group and protects a replacement during confirmation', (tester) async {
       final ui = _Library(tester);
