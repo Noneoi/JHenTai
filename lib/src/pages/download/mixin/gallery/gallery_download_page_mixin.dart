@@ -1,22 +1,82 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:get/get.dart';
 import 'package:jhentai/src/pages/download/mixin/basic/multi_select/multi_select_download_page_mixin.dart';
 import 'package:jhentai/src/pages/download/mixin/gallery/gallery_download_page_state_mixin.dart';
 
 import '../../../../mixin/scroll_to_top_logic_mixin.dart';
 import '../../../../mixin/scroll_to_top_page_mixin.dart';
 import '../../../../mixin/scroll_to_top_state_mixin.dart';
+import '../../../../service/gallery_download/gallery_download_service.dart';
+import 'gallery_download_controls.dart';
 import 'gallery_download_page_logic_mixin.dart';
+import 'gallery_download_selection.dart';
 
 mixin GalleryDownloadPageMixin on StatelessWidget implements Scroll2TopPageMixin, MultiSelectDownloadPageMixin {
   GalleryDownloadPageLogicMixin get galleryDownloadPageLogic;
 
   GalleryDownloadPageStateMixin get galleryDownloadPageState;
 
+  Widget buildGalleryMenuButton(GalleryDownloadInfo gallery) {
+    return Builder(
+      builder: (context) => IconButton.filledTonal(
+        tooltip: 'galleryItemActions'.trParams({'title': gallery.title}),
+        icon: const Icon(Icons.more_horiz, size: 20),
+        style: IconButton.styleFrom(
+          minimumSize: const Size.square(32),
+          padding: EdgeInsets.zero,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        onPressed: () => galleryDownloadPageLogic.handleLongPressOrSecondaryTapItem(gallery, context),
+      ),
+    );
+  }
+
   @override
   Scroll2TopLogicMixin get scroll2TopLogic => galleryDownloadPageLogic;
 
   @override
   Scroll2TopStateMixin get scroll2TopState => galleryDownloadPageState;
+
+  Widget withGallerySelectionShortcuts(Widget child) {
+    if (!usesMacosDownloadSelection) {
+      return child;
+    }
+    final logic = galleryDownloadPageLogic;
+    return GetBuilder<GalleryDownloadPageLogicMixin>(
+      global: false,
+      init: logic,
+      id: logic.bottomAppbarId,
+      builder: (_) => CallbackShortcuts(
+        bindings: galleryDownloadPageState.inMultiSelectMode
+            ? {
+                const SingleActivator(LogicalKeyboardKey.keyA, meta: true): () {
+                  if (logic.canSelectAllGalleries) {
+                    logic.selectAllItem();
+                  }
+                },
+                const SingleActivator(LogicalKeyboardKey.escape): logic.exitSelectMode,
+              }
+            : {},
+        child: child,
+      ),
+    );
+  }
+
+  Widget buildGalleryBottomBar({List<String> Function()? openGroups, ValueChanged<String>? onGroupChanged}) {
+    if (!usesMacosDownloadSelection) {
+      return buildBottomAppBar();
+    }
+    final logic = galleryDownloadPageLogic;
+    return GetBuilder<GalleryDownloadPageLogicMixin>(
+      global: false,
+      init: logic,
+      id: logic.bottomAppbarId,
+      builder: (_) => galleryDownloadPageState.inMultiSelectMode
+          ? GalleryDownloadBatchBar(logic: logic, openGroups: openGroups?.call(), onGroupChanged: onGroupChanged)
+          : const SizedBox.shrink(),
+    );
+  }
 
   @override
   List<Widget> buildBottomAppBarButtons() {

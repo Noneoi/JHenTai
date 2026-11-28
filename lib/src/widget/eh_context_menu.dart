@@ -54,11 +54,13 @@ Future<void> showEHContextMenu(
                   actions[i].icon!,
                   const SizedBox(width: 8),
                 ],
-                Text(
-                  actions[i].text,
-                  style: TextStyle(
-                    color: actions[i].color,
-                    fontWeight: actions[i].isDefault ? FontWeight.bold : null,
+                Flexible(
+                  child: Text(
+                    actions[i].text,
+                    style: TextStyle(
+                      color: actions[i].color,
+                      fontWeight: actions[i].isDefault ? FontWeight.bold : null,
+                    ),
                   ),
                 ),
               ],
@@ -71,7 +73,7 @@ Future<void> showEHContextMenu(
       actions[selected].onTap?.call();
     }
   } else {
-    showCupertinoModalPopup(
+    await showCupertinoModalPopup<void>(
       context: context,
       builder: (_) => CupertinoActionSheet(
         actions: [
@@ -84,9 +86,11 @@ Future<void> showEHContextMenu(
                     action.icon!,
                     const SizedBox(width: 4),
                   ],
-                  SizedBox(
-                    width: action.icon != null ? 56 : null,
-                    child: ehActionSheetText(action.text, color: action.color),
+                  Flexible(
+                    child: SizedBox(
+                      width: action.icon != null ? 56 : null,
+                      child: ehActionSheetText(action.text, color: action.color),
+                    ),
                   ),
                 ],
               ),

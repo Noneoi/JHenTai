@@ -28,8 +28,8 @@ class _GalleryMetadataStore {
   /// capture the gallery object here.
   final Set<int> _dirty = {};
 
-  /// In-flight writes per gallery. [flush] awaits these before doing its own
-  /// write so the on-disk state never goes backwards.
+  /// Serialize writes so a throttled save cannot overwrite a repair with an
+  /// older image snapshot.
   final Map<int, Future<void>> _metadataWrites = {};
 
   _GalleryMetadataStore(this._service);
@@ -51,6 +51,9 @@ class _GalleryMetadataStore {
   /// Drain the dirty flag for [gid] and write the current in-memory state.
   /// Called by the periodic timer.
   void _flushPendingWrite(int gid) {
+    if (_service._batchRemovingGids.contains(gid)) {
+      return;
+    }
     if (!_dirty.remove(gid)) {
       /// No changes since the last write — stop the timer so the gallery
       /// doesn't keep getting polled.
@@ -58,13 +61,9 @@ class _GalleryMetadataStore {
       return;
     }
     final GalleryDownloadInfo? info = _service.galleryDownloadInfos[gid];
-    if (info == null) {
-      _metadataSaveTimers.remove(gid)?.cancel();
-      return;
+    if (info != null) {
+      unawaited(_withWrite(gid, () => _write(info)));
     }
-    _metadataWrites[gid] = _write(info).whenComplete(() {
-      _metadataWrites.remove(gid);
-    });
   }
 
   /// Cancel any pending throttled write and flush the latest state to disk now.
@@ -72,8 +71,24 @@ class _GalleryMetadataStore {
     final int gid = gallery.gid;
     _metadataSaveTimers.remove(gid)?.cancel();
     _dirty.remove(gid);
-    await _metadataWrites[gid];
-    await _write(gallery);
+    await _withWrite(gid, () => _write(gallery));
+  }
+
+  Future<T> _withWrite<T>(int gid, Future<T> Function() write) async {
+    final previous = _metadataWrites[gid];
+    final done = Completer<void>();
+    _metadataWrites[gid] = done.future;
+    try {
+      if (previous != null) {
+        await previous;
+      }
+      return await write();
+    } finally {
+      if (identical(_metadataWrites[gid], done.future)) {
+        _metadataWrites.remove(gid);
+      }
+      done.complete();
+    }
   }
 
   /// Cancel any pending writes for a gallery that's being deleted.
@@ -83,34 +98,72 @@ class _GalleryMetadataStore {
   }
 
   Future<void> _write(GalleryDownloadInfo gallery) async {
-    final GalleryDownloadInfo info = gallery;
-
-    /// Serialize from [info.images]. If images has been evicted (gallery fully
+    /// Serialize from [gallery.images]. If images has been evicted (gallery fully
     /// downloaded and not currently being read), reload from DB so the on-disk
     /// metadata stays complete. This is rare for completed galleries — save
     /// is triggered by image-status or config changes, which don't fire on
     /// evicted galleries except for rare events like group/priority change.
-    await info.ensureImagesLoaded();
-
-    final List<GalleryImage?>? images = info.images;
-    final List<Map<String, dynamic>?> imagesJson = images?.map((img) => img?.toJson()).toList() ?? <Map<String, dynamic>?>[];
-
-    Map<String, Object> metadata = {
-      'gallery': gallery.toGalleryDownloadedData().toJson(),
-      'images': jsonEncode(imagesJson),
-    };
-
     try {
+      if (!identical(_service.galleryDownloadInfos[gallery.gid], gallery)) {
+        return;
+      }
+      await gallery.ensureImagesLoaded();
+      if (!identical(_service.galleryDownloadInfos[gallery.gid], gallery)) {
+        return;
+      }
+      final images = gallery.images?.map((img) => img?.toJson()).toList() ?? const [];
+      final data = gallery.toGalleryDownloadedData();
+      final metadata = _encode(data, images);
       io.File file = io.File(
-        path.join(DownloadPathResolver.computeGalleryDownloadAbsolutePath(gallery.toGalleryDownloadedData()), metadataFileName),
+        path.join(DownloadPathResolver.computeGalleryDownloadAbsolutePath(data), metadataFileName),
       );
       if (!await file.exists()) {
         await file.create(recursive: true);
       }
-      await file.writeAsString(jsonEncode(metadata));
+      await file.writeAsString(metadata);
     } catch (e, st) {
       log.error('Save gallery metadata failed, gid: ${gallery.gid}', e, st);
     }
+  }
+
+  static String _encode(GalleryDownloadedData gallery, List<Object?> images) => jsonEncode({
+        'gallery': gallery.toJson(),
+        'images': jsonEncode(images),
+      });
+
+  static String _encodeRepair(GalleryDownloadedData gallery, List<ImageData> rows, ImageData repaired, Uint8List? previous) {
+    final images = List<Map<String, dynamic>?>.filled(gallery.pageCount, null);
+    for (final row in rows) {
+      if (row.serialNo >= 0 && row.serialNo < images.length) {
+        images[row.serialNo] = GalleryImage.fromImageData(row).toJson();
+      }
+    }
+    images[repaired.serialNo] = GalleryImage.fromImageData(repaired).toJson();
+
+    // A sparse disk snapshot may contain valid records that are absent from
+    // SQLite. Keep those slots alongside the current rows and the repair.
+    try {
+      if (previous != null) {
+        final raw = jsonDecode(utf8.decode(previous)) as Map<String, dynamic>;
+        final oldGallery = raw['gallery'] as Map<String, dynamic>;
+        if (oldGallery['gid'] != gallery.gid || oldGallery['token'] != gallery.token) {
+          throw const _RepairDiskFailure('restore metadata belongs to another gallery');
+        }
+        final saved = jsonDecode(raw['images'] as String) as List;
+        for (int serial = 0; serial < saved.length && serial < images.length; serial++) {
+          if (saved[serial] != null && images[serial] == null) {
+            final image = saved[serial] as Map<String, dynamic>;
+            GalleryImage.fromJson(image);
+            images[serial] = image;
+          }
+        }
+      }
+    } on _RepairDiskFailure {
+      rethrow;
+    } catch (_) {
+      throw const _RepairDiskFailure('read restore metadata');
+    }
+    return _encode(gallery, images);
   }
 
   /// Parsed metadata for a single gallery's restore. The store has applied

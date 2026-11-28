@@ -26,12 +26,12 @@ class HorizontalDoubleColumnLayoutLogic extends BaseLayoutLogic {
       configKey: ConfigEnum.isSpreadPage,
       subConfigKey: readPageState.readPageInfo.readProgressRecordStorageKey,
     );
-    if (cacheString == null) {
-      state.isSpreadPage = List.generate(readPageState.readPageInfo.pageCount, (_) => false);
-    } else {
-      List list = jsonDecode(cacheString);
-      state.isSpreadPage = list.map((e) => e == 1).toList();
-    }
+    // A downloaded or unpacked copy of this gallery can have a different number of images.
+    final List<dynamic> cachedFlags = cacheString == null ? const [] : jsonDecode(cacheString);
+    state.isSpreadPage = List.generate(
+      readPageState.readPageInfo.pageCount,
+      (index) => index < cachedFlags.length && cachedFlags[index] == 1,
+    );
     state.isSpreadPageCompleter.complete();
 
     state.pageCount = computePageCount();

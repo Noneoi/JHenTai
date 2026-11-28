@@ -103,13 +103,16 @@ class DownloadPathResolver {
   }
 
   static String computeImageDownloadAbsolutePath(GalleryDownloadedData gallery, String imageUrl, int serialNo) {
-    /// original image's url doesn't has an ext
-    String? ext = imageUrl.contains('fullimg.php') ? 'jpg' : imageUrl.split('.').last;
-
     return path.join(
       computeGalleryDownloadAbsolutePath(gallery),
-      '$serialNo.$ext',
+      computeImageDownloadFileName(imageUrl, serialNo),
     );
+  }
+
+  static String computeImageDownloadFileName(String imageUrl, int serialNo) {
+    // Original image URLs do not include an extension.
+    final String ext = imageUrl.contains('fullimg.php') ? 'jpg' : imageUrl.split('.').last;
+    return '$serialNo.$ext';
   }
 
   static String computeImageDownloadRelativePath(GalleryDownloadedData gallery, String imageUrl, int serialNo) {

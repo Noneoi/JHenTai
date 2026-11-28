@@ -37,6 +37,7 @@ enum ConfigEnum {
   searchConfig('searchConfig'),
   dismissVersion('dismissVersion'),
   readIndexRecord('readIndexRecord'),
+  pageBookmark('pageBookmark'),
   quickSearch('quickSearch'),
   oldGalleryHistory('history'),
   searchHistory('searchHistory'),

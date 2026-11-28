@@ -2,9 +2,32 @@ import 'package:drift/drift.dart';
 
 import '../database.dart';
 
+typedef GalleryQueueEntry = ({GalleryDownloadedData gallery, String taskId, int revision});
+
 class GalleryDao {
+  static Future<List<GalleryQueueEntry>> selectQueueEntries(AppDb db, {List<int>? gids}) async {
+    final where = gids == null ? '' : 'WHERE g.gid IN (${List.filled(gids.length, '?').join(', ')})';
+    final rows = await db.customSelect('''
+      SELECT g.*, q.task_id, q.scope_revision
+      FROM gallery_downloaded_v2 AS g JOIN gallery_queue_identity AS q USING (gid)
+      $where
+    ''', variables: [if (gids != null) for (final gid in gids) Variable<int>(gid)]).get();
+    return [
+      for (final row in rows)
+        (gallery: db.galleryDownloaded.map(row.data), taskId: row.read<String>('task_id'), revision: row.read<int>('scope_revision'))
+    ];
+  }
+
   static Future<List<GalleryDownloadedData>> selectGalleries() {
     return appDb.select(appDb.galleryDownloaded).get();
+  }
+
+  static Future<GalleryDownloadedData?> selectGallery(int gid, {String? taskId}) async {
+    if (taskId != null) {
+      final entries = await selectQueueEntries(appDb, gids: [gid]);
+      return entries.isNotEmpty && entries.single.taskId == taskId ? entries.single.gallery : null;
+    }
+    return (appDb.select(appDb.galleryDownloaded)..where((gallery) => gallery.gid.equals(gid))).getSingleOrNull();
   }
 
   static Future<bool> containsGallery(int gid) async {

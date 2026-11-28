@@ -14,10 +14,10 @@ import 'package:jhentai/src/pages/read/layout/horizontal_list/horizontal_list_la
 import 'package:jhentai/src/pages/read/layout/horizontal_page/horizontal_page_layout.dart';
 import 'package:jhentai/src/pages/read/read_page_logic.dart';
 import 'package:jhentai/src/pages/read/read_page_state.dart';
+import 'package:jhentai/src/pages/read/read_page_thumbnails.dart';
 import 'package:jhentai/src/service/super_resolution_service.dart';
 import 'package:jhentai/src/widget/eh_mouse_button_listener.dart';
 import 'package:jhentai/src/widget/tap_zone_guide_overlay.dart';
-import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../../config/ui_config.dart';
@@ -30,7 +30,6 @@ import '../../widget/eh_image.dart';
 import '../../widget/eh_keyboard_listener.dart';
 import '../../widget/eh_read_page_stack.dart';
 import '../../widget/eh_thumbnail.dart';
-import '../../widget/eh_wheel_speed_controller_for_read_page.dart';
 import '../../widget/loading_state_indicator.dart';
 import 'layout/horizontal_double_column/horizontal_double_column_layout.dart';
 import 'layout/vertical_list/vertical_list_layout.dart';
@@ -559,7 +558,16 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (readSetting.showThumbnails.isTrue) Offstage(offstage: !state.isMenuOpen, child: _buildThumbnails(context)),
+                  if (readSetting.showThumbnails.isTrue)
+                    Visibility(
+                      visible: state.isMenuOpen,
+                      maintainState: true,
+                      maintainAnimation: true,
+                      child: ReadPageThumbnails(
+                        logic: logic,
+                        thumbnailBuilder: state.readPageInfo.mode == ReadMode.online ? _buildThumbnailInOnlineMode : _buildThumbnailInLocalMode,
+                      ),
+                    ),
                   _buildSlider(),
                   if (readSetting.enableBottomMenu.isTrue) _buildBottomAction(),
                   SizedBox(height: max(MediaQuery.of(context).viewPadding.bottom, UIConfig.readPageBottomSpacingHeight)),
@@ -568,73 +576,6 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
             ),
           ),
         ),
-      ),
-    );
-  }
-
-  Widget _buildThumbnails(BuildContext context) {
-    return SizedBox(
-      width: double.infinity,
-      height: UIConfig.readPageBottomThumbnailsRegionHeight,
-      child: Obx(
-        () => EHWheelSpeedControllerForReadPage(
-          scrollOffsetController: state.thumbnailsScrollOffsetController,
-          stopScrollWhenCtrlPressed: false,
-          child: ScrollablePositionedList.separated(
-            scrollDirection: Axis.horizontal,
-            reverse: logic.isInRight2LeftDirection,
-            physics: const ClampingScrollPhysics(),
-            minCacheExtent: 1 * fullScreenWidth,
-            initialScrollIndex: state.readPageInfo.initialIndex,
-            itemCount: state.readPageInfo.pageCount,
-            itemScrollController: state.thumbnailsScrollController,
-            itemPositionsListener: state.thumbnailPositionsListener,
-            scrollOffsetController: state.thumbnailsScrollOffsetController,
-            itemBuilder: (_, index) => GetBuilder<ReadPageLogic>(
-              id: logic.thumbnailNoId,
-              builder: (_) => Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const SizedBox(height: 6),
-                  SizedBox(
-                    height: UIConfig.readPageThumbnailHeight,
-                    width: UIConfig.readPageThumbnailWidth,
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () => logic.jump2ImageIndex(index),
-                      child:
-                          state.readPageInfo.mode == ReadMode.online ? _buildThumbnailInOnlineMode(context, index) : _buildThumbnailInLocalMode(context, index),
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  GetBuilder<ReadPageLogic>(
-                    builder: (_) => Center(
-                      child: Container(
-                        width: 24,
-                        decoration: BoxDecoration(
-                          color: state.readPageInfo.currentImageIndex == index
-                              ? UIConfig.readPageBottomCurrentImageHighlightBackgroundColor(context)
-                              : Colors.transparent,
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        alignment: Alignment.center,
-                        child: Text(
-                          (index + 1).toString(),
-                          style: TextStyle(
-                            fontSize: 9,
-                            color: state.readPageInfo.currentImageIndex == index ? UIConfig.readPageBottomCurrentImageHighlightForegroundColor(context) : null,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                  const Expanded(child: SizedBox()),
-                ],
-              ),
-            ),
-            separatorBuilder: (_, __) => const SizedBox(width: 6),
-          ),
-        ).enableMouseDrag(withScrollBar: false),
       ),
     );
   }

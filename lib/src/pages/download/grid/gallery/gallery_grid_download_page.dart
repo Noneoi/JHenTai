@@ -3,7 +3,6 @@ import 'dart:math';
 import 'package:blur/blur.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
-import 'package:jhentai/src/database/database.dart';
 import 'package:jhentai/src/mixin/scroll_to_top_page_mixin.dart';
 import 'package:jhentai/src/pages/download/grid/gallery/gallery_grid_download_page_state.dart';
 import 'package:jhentai/src/pages/download/mixin/basic/multi_select/multi_select_download_page_logic_mixin.dart';
@@ -21,6 +20,8 @@ import '../../../../config/ui_config.dart';
 import '../../../../model/gallery_image.dart';
 import '../../../../service/gallery_download/gallery_download_service.dart';
 import '../../download_base_page.dart';
+import '../../mixin/gallery/gallery_download_controls.dart';
+import '../../mixin/gallery/gallery_download_selection.dart';
 import '../mixin/grid_download_page_mixin.dart';
 import 'gallery_grid_download_page_logic.dart';
 
@@ -47,16 +48,45 @@ class GalleryGridDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
   MultiSelectDownloadPageStateMixin get multiSelectDownloadPageState => state;
 
   @override
+  Widget build(BuildContext context) => withGallerySelectionShortcuts(super.build(context));
+
+  @override
+  Widget buildBody(BuildContext context) {
+    final grid = super.buildBody(context);
+    if (!usesMacosDownloadSelection) {
+      return grid;
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        GetBuilder<GalleryGridDownloadPageLogic>(
+          id: logic.bodyId,
+          builder: (_) => GalleryDownloadFilterBar(
+            logic: logic,
+            enabled: !state.inEditMode,
+            empty: state.isAtRoot ? logic.filteredGalleries.isEmpty : state.currentGalleryObjects.isEmpty,
+          ),
+        ),
+        Expanded(child: grid),
+      ],
+    );
+  }
+
+  @override
+  Widget buildGridFocusTarget(Widget tile, VoidCallback? onActivate) =>
+      usesMacosDownloadSelection && onActivate != null ? GalleryDownloadFocusTarget(onActivate: onActivate, child: tile) : tile;
+
+  @override
   List<Widget> buildAppBarActions(BuildContext context) {
     return [
       GetBuilder<GalleryGridDownloadPageLogic>(
         global: false,
         init: logic,
-        id: logic.editButtonId,
+        id: usesMacosDownloadSelection ? logic.bodyId : logic.editButtonId,
         builder: (_) => IconButton(
           icon: const Icon(Icons.sort),
           selectedIcon: const Icon(Icons.save),
-          onPressed: logic.toggleEditMode,
+          onPressed: usesMacosDownloadSelection && !state.isAtRoot && logic.statusFilter != null ? null : logic.toggleEditMode,
           isSelected: state.inEditMode,
         ),
       ),
@@ -67,35 +97,55 @@ class GalleryGridDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
               value: 0,
               child: Row(
                 mainAxisSize: MainAxisSize.min,
-                children: [const Icon(Icons.view_list), const SizedBox(width: 12), Text('switch2ListMode'.tr)],
+                children: [
+                  const Icon(Icons.view_list),
+                  const SizedBox(width: 12),
+                  Flexible(child: Text('switch2ListMode'.tr)),
+                ],
               ),
             ),
             PopupMenuItem(
               value: 1,
               child: Row(
                 mainAxisSize: MainAxisSize.min,
-                children: [const Icon(Icons.done_all), const SizedBox(width: 12), Text('multiSelect'.tr)],
+                children: [
+                  const Icon(Icons.done_all),
+                  const SizedBox(width: 12),
+                  Flexible(child: Text('multiSelect'.tr)),
+                ],
               ),
             ),
             PopupMenuItem(
               value: 2,
               child: Row(
                 mainAxisSize: MainAxisSize.min,
-                children: [const Icon(Icons.play_arrow), const SizedBox(width: 12), Text('resumeAllTasks'.tr)],
+                children: [
+                  const Icon(Icons.play_arrow),
+                  const SizedBox(width: 12),
+                  Flexible(child: Text((usesMacosDownloadSelection ? 'resumeAllDownloadGroups' : 'resumeAllTasks').tr)),
+                ],
               ),
             ),
             PopupMenuItem(
               value: 3,
               child: Row(
                 mainAxisSize: MainAxisSize.min,
-                children: [const Icon(Icons.pause), const SizedBox(width: 12), Text('pauseAllTasks'.tr)],
+                children: [
+                  const Icon(Icons.pause),
+                  const SizedBox(width: 12),
+                  Flexible(child: Text((usesMacosDownloadSelection ? 'pauseAllDownloadGroups' : 'pauseAllTasks').tr)),
+                ],
               ),
             ),
             PopupMenuItem(
               value: 4,
               child: Row(
                 mainAxisSize: MainAxisSize.min,
-                children: [const Icon(Icons.search), const SizedBox(width: 12), Text('search'.tr)],
+                children: [
+                  const Icon(Icons.search),
+                  const SizedBox(width: 12),
+                  Flexible(child: Text('search'.tr)),
+                ],
               ),
             ),
           ];
@@ -126,7 +176,7 @@ class GalleryGridDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
 
   @override
   Widget? buildGridBottomAppBar(BuildContext context) {
-    return buildBottomAppBar();
+    return buildGalleryBottomBar();
   }
 
   @override
@@ -192,9 +242,17 @@ class GalleryGridDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
                 return Stack(
                   children: [_buildCover(gallery), _buildSelectedIcon()],
                 );
-              } else {
-                return _buildCover(gallery);
               }
+              if (!inEditMode && !state.inMultiSelectMode && logic.canCheckPageFiles(gallery)) {
+                return Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    _buildCover(gallery),
+                    PositionedDirectional(top: 4, end: 4, child: buildGalleryMenuButton(gallery)),
+                  ],
+                );
+              }
+              return _buildCover(gallery);
             }
 
             GalleryDownloadProgress downloadProgress = logic.downloadService.galleryDownloadInfos[gallery.gid]!.downloadProgress;
@@ -294,6 +352,10 @@ class GalleryGridDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
   GestureDetector _buildActionButton(GalleryDownloadInfo gallery, GalleryDownloadProgress downloadProgress, GalleryDownloadSpeedComputer speedComputer) {
     return GestureDetector(
       onTap: () {
+        if (usesMacosDownloadSelection && state.inMultiSelectMode) {
+          logic.handleTapItem(gallery);
+          return;
+        }
         downloadProgress.downloadStatus == DownloadStatus.paused
             ? logic.downloadService.resumeDownloadGallery(gallery)
             : logic.downloadService.pauseDownloadGallery(gallery);

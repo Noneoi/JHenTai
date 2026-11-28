@@ -184,12 +184,12 @@ class _GalleryDownloadTaskRunner {
       GalleryImage image;
       try {
         image = await retry(
-          () => ehRequest.requestImagePage(
-            galleryDownloadInfo.imageHrefs[serialNo]!.replacedMPVHref(serialNo + 1),
+          () => _requestImageForDownload(
+            galleryDownloadInfo.imageHrefs[serialNo]!,
+            serialNo,
             reloadKey: reloadKey,
             cancelToken: galleryDownloadInfo.cancelToken,
             useCacheIfAvailable: !reParse,
-            parser: EHSpiderParser.imagePage2GalleryImage,
           ),
           retryIf: (e) => e is DioException && e.type != DioExceptionType.cancel,
           onRetry: (e) => log.download('Parse image url failed, retry. Reason: ${(e as DioException).errorMsg}'),
@@ -239,6 +239,21 @@ class _GalleryDownloadTaskRunner {
     };
   }
 
+  static Future<GalleryImage> _requestImageForDownload(
+    GalleryThumbnail thumbnail,
+    int serialNo, {
+    required CancelToken cancelToken,
+    required bool useCacheIfAvailable,
+    String? reloadKey,
+  }) =>
+      ehRequest.requestImagePage(
+        thumbnail.replacedMPVHref(serialNo + 1),
+        reloadKey: reloadKey,
+        cancelToken: cancelToken,
+        useCacheIfAvailable: useCacheIfAvailable,
+        parser: EHSpiderParser.imagePage2GalleryImage,
+      );
+
   AsyncTask<void> downloadImageTask(int serialNo) {
     return () async {
       if (_service._taskHasBeenPausedOrRemoved(gallery)) {
@@ -272,7 +287,7 @@ class _GalleryDownloadTaskRunner {
       String path = DownloadPathResolver.computeImageDownloadAbsolutePath(gallery.toGalleryDownloadedData(), downloadUrl, serialNo);
 
       await tryLoadFromCacheInsteadDownload(image, downloadUrl, serialNo, path);
-      if (image.downloadStatus == DownloadStatus.downloaded) {
+      if (image.downloadStatus == DownloadStatus.downloaded || _service._taskHasBeenPausedOrRemoved(gallery)) {
         return;
       }
 
@@ -284,6 +299,8 @@ class _GalleryDownloadTaskRunner {
             path: path,
             receiveTimeout: 3 * 60 * 1000,
             cancelToken: galleryDownloadInfo.cancelToken,
+            // A late cancellation must not unlink a replacement task's page.
+            deleteOnError: !io.Platform.isMacOS,
             onReceiveProgress: (int count, int total) => galleryDownloadInfo.speedComputer.updateProgress(count, total, serialNo),
           ),
           maxAttempts: _maxRetryTimes,
@@ -301,6 +318,9 @@ class _GalleryDownloadTaskRunner {
           },
         );
       } on DioException catch (e) {
+        if (io.Platform.isMacOS && galleryDownloadInfo.speedComputer.getImageDownloadedBytes(serialNo) > 0) {
+          await _service._discardFailedGalleryImage(gallery, path);
+        }
         if (e.type == DioExceptionType.cancel) {
           return;
         }
