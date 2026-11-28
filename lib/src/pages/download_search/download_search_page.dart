@@ -17,6 +17,7 @@ import '../../service/super_resolution_service.dart';
 import '../../utils/byte_util.dart';
 import '../../utils/date_util.dart';
 import '../../utils/route_util.dart';
+import '../../widget/eh_archive_cover.dart';
 import '../../widget/eh_gallery_category_tag.dart';
 import '../details/details_page_logic.dart';
 import 'download_search_logic.dart';
@@ -411,14 +412,17 @@ class DownloadSearchPage extends StatelessWidget {
         Routes.details,
         arguments: DetailsPageArgument(galleryUrl: GalleryUrl.parse(archive.galleryUrl)),
       ),
-      child: EHImage(
-        galleryImage: GalleryImage(url: archive.coverUrl),
-        containerWidth: UIConfig.downloadSearchPageCoverWidth,
-        containerHeight: UIConfig.downloadSearchPageCoverHeight,
-        containerColor: UIConfig.galleryCardBackGroundColor(context),
-        borderRadius: BorderRadius.circular(UIConfig.downloadPageCardBorderRadius),
-        fit: BoxFit.fitWidth,
-        maxBytes: 2 * 1024 * 1024,
+      child: EHArchiveCover(
+        gid: archive.gid,
+        fallback: EHImage(
+          galleryImage: GalleryImage(url: archive.coverUrl),
+          containerWidth: UIConfig.downloadSearchPageCoverWidth,
+          containerHeight: UIConfig.downloadSearchPageCoverHeight,
+          containerColor: UIConfig.galleryCardBackGroundColor(context),
+          borderRadius: BorderRadius.circular(UIConfig.downloadPageCardBorderRadius),
+          fit: BoxFit.fitWidth,
+          maxBytes: 2 * 1024 * 1024,
+        ),
       ),
     );
   }

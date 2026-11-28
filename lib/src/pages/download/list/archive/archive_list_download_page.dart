@@ -20,6 +20,7 @@ import '../../../../setting/style_setting.dart';
 import '../../../../utils/byte_util.dart';
 import '../../../../utils/date_util.dart';
 import '../../../../utils/route_util.dart';
+import '../../../../widget/eh_archive_cover.dart';
 import '../../../../widget/eh_gallery_category_tag.dart';
 import '../../../../widget/eh_image.dart';
 import '../../../details/details_page_logic.dart';
@@ -249,13 +250,16 @@ class ArchiveListDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
         Routes.details,
         arguments: DetailsPageArgument(galleryUrl: GalleryUrl.parse(archive.galleryUrl)),
       ),
-      child: EHImage(
-        galleryImage: GalleryImage(url: archive.coverUrl),
-        containerWidth: UIConfig.downloadPageCoverWidth,
-        containerHeight: UIConfig.downloadPageCoverHeight,
-        borderRadius: BorderRadius.circular(UIConfig.downloadPageCardBorderRadius),
-        fit: BoxFit.fitWidth,
-        maxBytes: 2 * 1024 * 1024,
+      child: EHArchiveCover(
+        gid: archive.gid,
+        fallback: EHImage(
+          galleryImage: GalleryImage(url: archive.coverUrl),
+          containerWidth: UIConfig.downloadPageCoverWidth,
+          containerHeight: UIConfig.downloadPageCoverHeight,
+          borderRadius: BorderRadius.circular(UIConfig.downloadPageCardBorderRadius),
+          fit: BoxFit.fitWidth,
+          maxBytes: 2 * 1024 * 1024,
+        ),
       ),
     );
   }
