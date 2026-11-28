@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -24,14 +25,8 @@ void main() {
     final group10 = join(root, 'Group 10');
     final blocked = join(group2, 'Unreadable');
 
-    final originalPathService = pathService;
-    final originalDownloadSetting = downloadSetting;
-    final originalLog = log;
     addTearDown(() async {
       Get.reset();
-      pathService = originalPathService;
-      downloadSetting = originalDownloadSetting;
-      log = originalLog;
       if (await Directory(blocked).exists()) {
         await _chmod('700', blocked);
       }
@@ -58,11 +53,7 @@ void main() {
     await expectLater(
         Directory(blocked).list().toList(), throwsA(permissionDenied));
 
-    final scanLog = _ScanLog();
-    pathService = PathService()..appDocDir = temp;
-    downloadSetting = DownloadSetting()
-      ..extraGalleryScanPath = <String>[root].obs;
-    log = scanLog;
+    final scanLog = _useScanPaths(temp, [root]);
 
     final service = LocalGalleryService();
     await service.initBean().timeout(const Duration(seconds: 5));
@@ -79,6 +70,125 @@ void main() {
           (error) => error.path, 'path', startsWith(blocked))
     ]);
   }, skip: !Platform.isMacOS, timeout: const Timeout(Duration(seconds: 15)));
+
+  test(
+    'waits for listed subtrees across repeated directory errors before a new refresh',
+    () async {
+      final temp = await Directory.systemTemp.createTemp(
+        'jhentai-scan-stream-',
+      );
+      addTearDown(() => temp.delete(recursive: true));
+      final root = Directory(join(temp.path, 'First root'));
+      final delayed = Directory(join(root.path, 'Gallery 10'));
+      final sibling = Directory(join(root.path, 'Gallery 2'));
+      final next = Directory(join(temp.path, 'Next root'));
+      for (final directory in [root, delayed, sibling, next]) {
+        await _createGallery(directory.path);
+      }
+
+      final scanLog = _useScanPaths(temp, [root.path]);
+      final entries = StreamController<FileSystemEntity>();
+      final childStarted = Completer<void>();
+      final releaseChild = Completer<void>();
+      final delayedDirectory = _ListingDirectory(delayed, () async* {
+        childStarted.complete();
+        await releaseChild.future;
+        yield* delayed.list();
+      });
+      final listingRoot = _ListingDirectory(root, () => entries.stream);
+      final firstError = FileSystemException('Unreadable entry', root.path);
+
+      await IOOverrides.runWithIOOverrides(() async {
+        final service = LocalGalleryService();
+        final first = service.refreshLocalGalleries();
+        entries.add(File(join(root.path, '01.jpg')));
+        entries.add(delayedDirectory);
+        await childStarted.future;
+
+        bool joinedFinished = false;
+        final joined = service.refreshLocalGalleries().then((_) {
+          joinedFinished = true;
+        });
+        entries.addError(firstError);
+        entries.addError(
+          FileSystemException('Another unreadable entry', root.path),
+        );
+        entries.add(sibling);
+        await entries.close();
+        // Let completion callbacks run while the first child is still gated.
+        await Future<void>.delayed(Duration.zero);
+        final stateWithPendingChild = service.loadingState;
+        final joinedWithPendingChild = joinedFinished;
+        releaseChild.complete();
+        await first;
+        await joined;
+
+        expect(stateWithPendingChild, LoadingState.loading);
+        expect(joinedWithPendingChild, isFalse);
+        expect(service.loadingState, LoadingState.success);
+        expect(service.allGalleries.map((gallery) => gallery.path), [
+          root.path,
+          sibling.path,
+          delayed.path,
+        ]);
+        expect(service.rootDirectories, [root.path]);
+        expect(
+          service.path2GalleryDir[LocalGalleryService.rootPath]?.single.path,
+          root.path,
+        );
+        expect(
+          service.path2GalleryDir[root.path]?.map((gallery) => gallery.path),
+          [sibling.path, delayed.path],
+        );
+
+        downloadSetting.extraGalleryScanPath.assignAll([next.path]);
+        await service.refreshLocalGalleries();
+        expect(service.loadingState, LoadingState.success);
+        expect(service.allGalleries.map((gallery) => gallery.path), [
+          next.path,
+        ]);
+        expect(service.path2GalleryDir.keys, [LocalGalleryService.rootPath]);
+        expect(service.path2SubDir, isEmpty);
+        expect(scanLog.errors, [same(firstError)]);
+      }, _ListingOverrides(listingRoot));
+    },
+    timeout: const Timeout(Duration(seconds: 15)),
+  );
+
+  test(
+    'propagates a non-I/O child error even if the parent is still listing',
+    () async {
+      final temp = await Directory.systemTemp.createTemp(
+        'jhentai-scan-unexpected-',
+      );
+      addTearDown(() => temp.delete(recursive: true));
+      final child = Directory(join(temp.path, 'Child'));
+      await child.create();
+      final unexpected = StateError('Unexpected child failure');
+      final childStarted = Completer<void>();
+      final listingChild = _ListingDirectory(child, () async* {
+        childStarted.complete();
+        throw unexpected;
+      });
+      final root = _ListingDirectory(temp, () async* {
+        yield listingChild;
+        await childStarted.future;
+        await Future<void>.delayed(Duration.zero);
+      });
+
+      final scanLog = _useScanPaths(temp, [root.path]);
+      final service = LocalGalleryService();
+      await IOOverrides.runWithIOOverrides(() async {
+        await expectLater(
+          service.refreshLocalGalleries(),
+          throwsA(same(unexpected)),
+        );
+      }, _ListingOverrides(root));
+      expect(service.loadingState, LoadingState.error);
+      expect(scanLog.errors, isEmpty);
+    },
+    timeout: const Timeout(Duration(seconds: 15)),
+  );
 }
 
 Future<void> _createGallery(String path) async {
@@ -89,6 +199,59 @@ Future<void> _createGallery(String path) async {
 Future<void> _chmod(String mode, String path) async {
   final result = await Process.run('/bin/chmod', [mode, path]);
   expect(result.exitCode, 0, reason: result.stderr.toString());
+}
+
+_ScanLog _useScanPaths(Directory temp, List<String> roots) {
+  final originalPathService = pathService;
+  final originalDownloadSetting = downloadSetting;
+  final originalLog = log;
+  addTearDown(() {
+    pathService = originalPathService;
+    downloadSetting = originalDownloadSetting;
+    log = originalLog;
+  });
+
+  final scanLog = _ScanLog();
+  pathService = PathService()..appDocDir = temp;
+  downloadSetting = DownloadSetting()..extraGalleryScanPath = roots.obs;
+  log = scanLog;
+  return scanLog;
+}
+
+final class _ListingOverrides extends IOOverrides {
+  _ListingOverrides(this.root);
+
+  final Directory root;
+
+  @override
+  Directory createDirectory(String path) =>
+      path == root.path ? root : super.createDirectory(path);
+}
+
+class _ListingDirectory implements Directory {
+  _ListingDirectory(this.directory, this.entries);
+
+  final Directory directory;
+  final Stream<FileSystemEntity> Function() entries;
+
+  @override
+  String get path => directory.path;
+
+  @override
+  Directory get parent => directory.parent;
+
+  @override
+  Future<bool> exists() => directory.exists();
+
+  @override
+  Stream<FileSystemEntity> list({
+    bool recursive = false,
+    bool followLinks = true,
+  }) =>
+      entries();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 class _ScanLog extends LogService {
