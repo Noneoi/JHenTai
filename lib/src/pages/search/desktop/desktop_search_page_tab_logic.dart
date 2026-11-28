@@ -42,6 +42,7 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
   bool _searchingByImage = false;
   bool _imageQuery = false;
   String? _galleryQueryUrl;
+  String? _galleryLastGid;
   Future<void>? _pendingImageSearch;
   Future<void>? _resultRequest;
   int _queryRevision = 0;
@@ -291,6 +292,7 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
     state.redirectUrl = null;
     if (!orderOnly) {
       _galleryQueryUrl = _isGalleryQuery ? state.searchConfig.toPath() : null;
+      _galleryLastGid = null;
     }
     return _afterCurrentRequest(() => refreshSearchResults(recordHistory: !orderOnly), clearResults: true);
   }
@@ -321,10 +323,16 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
       order: query.publishDateOrder,
       prevGid: prevGid,
       nextGid: nextGid,
+      lastGid: _galleryLastGid,
       seek: seek,
-      fetchPage: ({prevGid, nextGid, seek}) {
+      fetchPage: ({prevGid, nextGid, seek}) async {
         checkActive();
-        return getGalleryPageForConfig(query, url: site == query.toPath() ? null : site, prevGid: prevGid, nextGid: nextGid, seek: seek);
+        final page = await getGalleryPageForConfig(query, url: site == query.toPath() ? null : site, prevGid: prevGid, nextGid: nextGid, seek: seek);
+        checkActive();
+        if (prevGid == null && nextGid == null && seek == null) {
+          _galleryLastGid = page.lastGid;
+        }
+        return page;
       },
     );
   }
@@ -431,6 +439,7 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
     }
     _imageQuery = true;
     _galleryQueryUrl = null;
+    _galleryLastGid = null;
     _selectedDate = null;
     savedSearchName = null;
     // Image requests have their own URL. Keep only the order for a later text search.
