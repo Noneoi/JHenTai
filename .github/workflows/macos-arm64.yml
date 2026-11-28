@@ -1,0 +1,55 @@
+name: macOS checks
+
+on:
+  pull_request:
+    branches: [macos]
+  push:
+    branches: [macos]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  macos-arm64:
+    name: macOS arm64
+    runs-on: macos-26
+    steps:
+      - name: Verify runner architecture
+        run: test "$(uname -m)" = arm64
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          architecture: arm64
+          channel: stable
+          flutter-version: '3.44.8'
+
+      - name: Run Flutter tests
+        run: flutter test
+
+      - name: Build macOS release app
+        run: flutter build macos --release --target lib/src/main.dart
+
+      - name: Verify arm64 Mach-O binaries
+        run: |
+          verify_binary() {
+            printf 'Checking %s\n' "$1"
+            xcrun lipo -verify_arch arm64 "$1"
+            xcrun otool -arch arm64 -hv "$1" | awk -v filetype="$2" '
+              { print }
+              $1 == "MH_MAGIC_64" && $5 == filetype { valid = 1 }
+              END { exit !valid }
+            '
+          }
+
+          app=build/macos/Build/Products/Release/jhentai.app
+          verify_binary "$app/Contents/MacOS/jhentai" EXECUTE
+          verify_binary "$app/Contents/Frameworks/App.framework/App" DYLIB

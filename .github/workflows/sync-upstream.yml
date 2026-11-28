@@ -1,0 +1,91 @@
+name: Sync upstream
+
+on:
+  schedule:
+    - cron: '23 0 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: sync-upstream-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  UPSTREAM_REPOSITORY: jiangtian616/JHenTai
+
+jobs:
+  mirror-master:
+    name: Mirror master
+    if: >-
+      github.repository == 'Noneoi/JHenTai' &&
+      github.ref == 'refs/heads/macos' &&
+      (github.event_name == 'schedule' || github.event.repository.default_branch == 'macos')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Fast-forward fork master
+        run: |
+          upstream_sha=$(git ls-remote --exit-code "https://github.com/$UPSTREAM_REPOSITORY.git" refs/heads/master |
+            awk '$2 == "refs/heads/master" { print $1; found = 1 } END { exit !found }')
+          fork_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq '.object.sha')
+
+          if [[ "$fork_sha" == "$upstream_sha" ]]; then
+            echo "Fork master is current at $fork_sha."
+            exit 0
+          fi
+
+          base="${GITHUB_REPOSITORY%/*}:$fork_sha"
+          head="${UPSTREAM_REPOSITORY%/*}:$upstream_sha"
+          status=$(gh api --method GET "repos/$GITHUB_REPOSITORY/compare/$base...$head" \
+            -F per_page=1 --jq '.status')
+          if [[ "$status" != 'ahead' ]]; then
+            echo "::error::Cannot fast-forward fork master $fork_sha to upstream master $upstream_sha (comparison status $status)."
+            exit 1
+          fi
+
+          # GitHub checks fast-forward ancestry again when updating the existing ref.
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/master" \
+            -f "sha=$upstream_sha" -F force=false --jq '.object.sha'
+
+  sync-pull-request:
+    name: Sync pull request
+    if: >-
+      github.repository == 'Noneoi/JHenTai' &&
+      github.ref == 'refs/heads/macos' &&
+      (github.event_name == 'schedule' || github.event.repository.default_branch == 'macos')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Find or open upstream pull request
+        run: |
+          head="${UPSTREAM_REPOSITORY%/*}:master"
+          existing_pr=$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" \
+            -f state=open -f base=macos -f "head=$head" \
+            --jq ".[] | select(.head.repo.full_name == \"$UPSTREAM_REPOSITORY\") | .html_url")
+          if [[ -n "$existing_pr" ]]; then
+            echo "Reusing $existing_pr"
+            exit 0
+          fi
+
+          base="${GITHUB_REPOSITORY%/*}:macos"
+          upstream_ahead=$(gh api --method GET "repos/$GITHUB_REPOSITORY/compare/$base...$head" \
+            -F per_page=1 --jq '.ahead_by > 0')
+          if [[ "$upstream_ahead" != true ]]; then
+            echo 'All upstream commits are already in macos.'
+            exit 0
+          fi
+
+          gh api --method POST "repos/$GITHUB_REPOSITORY/pulls" \
+            -f "head=$head" -f base=macos \
+            -f 'title=Sync upstream master into macos' \
+            -f 'body=Review the upstream changes and pass macOS arm64 before merging with a merge commit.' \
+            --jq '.html_url'
