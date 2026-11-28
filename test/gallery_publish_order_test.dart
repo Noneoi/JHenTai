@@ -47,4 +47,20 @@ void main() {
       }
     }
   });
+
+  test('an oldest-first date jump on a one-page or empty query reuses the discovery page', () async {
+    for (final rows in [<int>[], [2, 1]]) {
+      final calls = <(String?, String?, DateTime?)>[];
+      final page = await fetchGalleryPageInPublishOrder(
+        order: PublishDateOrder.oldestFirst,
+        seek: DateTime(2019, 1, 1),
+        fetchPage: ({prevGid, nextGid, seek}) async {
+          calls.add((prevGid, nextGid, seek));
+          return parse(galleryPageHtml(rows));
+        },
+      );
+      expect(calls, [(null, null, null)]);
+      expect(page.galleries.map((g) => g.title), rows.reversed.map((n) => 'Study $n'));
+    }
+  });
 }

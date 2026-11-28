@@ -3,6 +3,9 @@ import 'dart:convert';
 // The site serves every page newest first, including Last and date jumps.
 // The two galleries on either side of the oldest/middle boundary share a minute.
 String datedResultsPage({required Map<String, String> filters, String? prev, String? next, DateTime? seek}) {
+  if (prev != null && next != null) {
+    throw StateError('The site cannot seek in both directions');
+  }
   final last = (filters['f_search'] ?? '').startsWith('atlas') ? '42-17' : '65-21';
   late int top;
   String? newer;

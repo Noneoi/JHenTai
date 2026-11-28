@@ -368,7 +368,7 @@ void main() {
     final chosen = await _chooseDate(tester);
     expect(requests.pages, hasLength(4));
     expect(requests.pages.last.seek, chosen);
-    expect(requests.cursors.last, ('215-6', null));
+    expect(requests.cursors.last, ('42-17', null));
     final tab = Get.find<DesktopSearchPageLogic>().currentTabLogic;
     expect(tab.state.loadingState, LoadingState.error);
     final failed = requests.pages.last;
@@ -387,6 +387,86 @@ void main() {
     expect(requests.cursors.last, ('997-4', null));
     expect(tab.state.galleries.map((g) => g.title), List.generate(33, (i) => 'Study ${i + 1}'));
     await tester.pump(const Duration(seconds: 6));
+  }, variant: macOS);
+
+  testWidgets('successive date jumps use the same filtered site and oldest anchor on either side of a middle page', (tester) async {
+    final priorSite = ehSetting.site.value;
+    addTearDown(() => ehSetting.site.value = priorSite);
+    ehSetting.site.value = 'EH';
+    final today = DateTime.now();
+    final tops = {
+      DateTime(today.year, today.month - 3, 15): 22,
+      DateTime(today.year, today.month - 2, 15): 33,
+      DateTime(today.year, today.month - 4, 15): 11,
+      DateTime(today.year, today.month - 4, 16): 12,
+    };
+    final hosts = <String>[];
+    requests.html = (page) {
+      hosts.add(Uri.parse(page.url ?? page.query!.toPath()).host);
+      final date = page.seek;
+      if (date == null) {
+        return _datedPage(page);
+      }
+      // A two-cursor seek does not move to the requested date on the website.
+      if (page.prevGid == null || page.nextGid != null) {
+        throw EHSiteException(type: EHSiteExceptionType.ehServerError, message: 'Expected a single raw Prev cursor');
+      }
+      final top = tops[date]!;
+      final rows = List.generate(11, (i) => top - i);
+      final html = galleryPageHtml(rows, total: 44, prev: '997-4', next: '311-8');
+      return html.replaceAllMapped(RegExp(r'2024-05-12 12:(\d+)'), (time) {
+        final day = date.add(Duration(days: int.parse(time[1]!) - ((top - 11) ~/ 2)));
+        return '${day.toIso8601String().substring(0, 10)} 12:${time[1]}';
+      });
+    };
+    quickSearchService.applyBeanConfig(jsonEncode({'Atlas': SearchConfig.nonHOnly(keyword: 'atlas', minimumRating: 4)}));
+    await _pumpWorkspace(tester);
+    await _tap(tester, 'input');
+    await _tap(tester, 'saved-Atlas');
+    await _selectOrder(tester, 'oldest');
+    final state = Get.find<DesktopSearchPageLogic>().currentTabLogic.state;
+    for (final (months, day) in [(-3, 15), (1, 15), (-2, 15), (0, 16)]) {
+      final chosen = await _chooseDate(tester, monthOffset: months, day: day);
+      expect(state.seek, chosen);
+      expect(_visibleCardTitles(tester), contains('Study ${tops[chosen]! - 10}'));
+      expect((state.prevGid, state.nextGid), ('311-8', '997-4'));
+      await ehSetting.saveSite('EX'); // The existing results still belong to EH.
+    }
+    final seeks = requests.pages.where((p) => p.seek != null);
+    expect(seeks.map((p) => (p.prevGid, p.nextGid, p.seek)), tops.keys.map((d) => ('42-17', null, d)));
+    expect(hosts, everyElement('e-hentai.org'));
+    expect(requests.pages.map((p) => p.query!.toQueryParameters()), everyElement({'f_search': 'atlas', 'f_cats': 767, 'f_srdd': 4}));
+  }, variant: macOS);
+
+  testWidgets('seeking outside the matching date range displays the corresponding end in oldest order', (tester) async {
+    final today = DateTime.now();
+    final cutoff = DateTime(today.year, today.month - 2, 15);
+    requests.html = (page) {
+      if (page.seek == null) {
+        return _datedPage(page);
+      }
+      if (page.seek!.isAfter(cutoff)) {
+        // Native seek after the newest hit returns no rows and a raw Next link.
+        return galleryPageHtml([], total: 33, next: '706-9');
+      }
+      return galleryPageHtml(List.generate(11, (i) => 11 - i), total: 33, prev: '215-6');
+    };
+    await _pumpWorkspace(tester);
+    await tester.enterText(_control('input'), 'atlas');
+    await _tap(tester, 'submit');
+    await _selectOrder(tester, 'oldest');
+    final state = Get.find<DesktopSearchPageLogic>().currentTabLogic.state;
+    final start = requests.pages.length;
+    final late = await _chooseDate(tester);
+    expect(requests.pages.skip(start).map((p) => (p.prevGid, p.nextGid, p.seek)), [('42-17', null, late), (null, null, null)]);
+    expect(state.galleries.map((g) => g.title), List.generate(11, (i) => 'Study ${23 + i}'));
+    expect(state.loadingState, LoadingState.noMore);
+    final early = await _chooseDate(tester, monthOffset: -2);
+    expect(requests.pages.last.seek, early);
+    expect(requests.cursors.last, ('42-17', null));
+    expect(requests.pages.length, start + 3);
+    expect(state.galleries.first.title, 'Study 1');
+    expect((state.prevGid, state.nextGid), (null, '215-6'));
   }, variant: macOS);
 
   testWidgets('retrying a different query after a failed date jump starts at its own oldest page', (tester) async {
@@ -832,15 +912,17 @@ Future<void> _selectOrder(WidgetTester tester, String direction) async {
   await _tap(tester, 'publish-$direction');
 }
 
-Future<DateTime> _chooseDate(WidgetTester tester) async {
+Future<DateTime> _chooseDate(WidgetTester tester, {int monthOffset = -1, int day = 15}) async {
   await _tap(tester, 'more');
   await _tap(tester, 'date');
   final picker = find.byType(DatePickerDialog);
   final initial = tester.widget<DatePickerDialog>(picker).initialDate!;
-  final selected = DateTime(initial.year, initial.month - 1, 15);
+  final selected = DateTime(initial.year, initial.month + monthOffset, day);
   final labels = MaterialLocalizations.of(tester.element(picker));
-  await tester.tap(find.byTooltip(labels.previousMonthTooltip));
-  await _renderFrames(tester);
+  for (int i = 0; i < monthOffset.abs(); i++) {
+    await tester.tap(find.byTooltip(monthOffset < 0 ? labels.previousMonthTooltip : labels.nextMonthTooltip));
+    await _renderFrames(tester);
+  }
   await tester.tap(find.descendant(of: picker, matching: find.text(labels.formatDecimal(selected.day))));
   await tester.tap(find.text(labels.okButtonLabel));
   await _renderFrames(tester);
