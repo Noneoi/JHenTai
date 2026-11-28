@@ -599,6 +599,7 @@ class _GalleryRepairSource {
         if (!_isPageName(name, serial) || uri == null || uri.host.isEmpty || (uri.scheme != 'http' && uri.scheme != 'https')) {
           throw const FormatException('Invalid gallery image URL');
         }
+        _rejectQuotaImage(url);
         if (await _stageBytes(url, temporary)) {
           return (image: image, name: name, file: temporary);
         }
@@ -607,6 +608,10 @@ class _GalleryRepairSource {
           return null;
         }
         log.download('Repair gallery ${gallery.gid}, page ${serial + 1} failed: $e\n$st');
+        if ((e is EHImageException && e.type == EHImageExceptionType.peakHours) ||
+            (e is EHParseException && e.type == EHParseExceptionType.exceedLimit)) {
+          return null;
+        }
       }
     }
     return null;
@@ -662,18 +667,13 @@ class _GalleryRepairSource {
   }
 
   Future<bool> _stageBytes(String url, io.File temporary) async {
-    if (await temporary.exists()) {
-      await temporary.delete();
-    }
     try {
       final cache = await getCachedImageFile(url);
-      if (cache != null && await _hasImageBytes(cache)) {
+      if (cache != null) {
+        // Validate the copy that would be published, even if the cache changes.
         await cache.copy(temporary.path);
         if (await _hasImageBytes(temporary)) {
           return true;
-        }
-        if (await temporary.exists()) {
-          await temporary.delete();
         }
       }
     } catch (e) {
@@ -691,31 +691,31 @@ class _GalleryRepairSource {
       receiveTimeout: 3 * 60 * 1000,
       cancelToken: _cancelToken,
     );
-    final contentType = response.headers.value(Headers.contentTypeHeader)?.toLowerCase() ?? '';
     final status = response.statusCode;
-    return status != null &&
-        status >= 200 &&
-        status < 300 &&
-        !response.isRedirect &&
-        !contentType.contains('text/html') &&
-        !contentType.contains('application/xhtml+xml') &&
-        await _hasImageBytes(temporary);
-  }
-
-  static Future<bool> _hasImageBytes(io.File file) async {
-    if (!await file.exists()) {
+    if (status == null || status < 200 || status >= 300 || status == io.HttpStatus.partialContent || response.isRedirect) {
       return false;
     }
-    final input = await file.open();
-    try {
-      final bytes = await input.read(64);
-      if (bytes.isEmpty) {
-        return false;
-      }
-      final beginning = latin1.decode(bytes).trimLeft().toLowerCase();
-      return !beginning.startsWith('<!doctype html') && !beginning.startsWith('<html');
-    } finally {
-      await input.close();
+    _rejectQuotaImage(response.realUri.toString());
+    return _hasImageBytes(temporary, fromNetwork: true);
+  }
+
+  static void _rejectQuotaImage(String url) {
+    if (url == EHConsts.EH509ImageUrl || url == EHConsts.EX509ImageUrl) {
+      throw EHParseException(type: EHParseExceptionType.exceedLimit, message: 'exceedImageLimits'.tr);
     }
+  }
+
+  static Future<bool> _hasImageBytes(io.File file, {bool fromNetwork = false}) async {
+    final header = await readImageFileHeader(file);
+    if (identifyImageFileType(header.bytes, fileLength: header.length) != null) {
+      return true;
+    }
+    if (fromNetwork) {
+      final error = EHImageExceptionMatcher.match(decodeImageTextPrefix(header.bytes));
+      if (error?.type == EHImageExceptionType.peakHours) {
+        throw error!;
+      }
+    }
+    return false;
   }
 }

@@ -30,7 +30,13 @@ import 'package:path_provider_platform_interface/path_provider_platform_interfac
 
 const _gid = 5521;
 const _healthy = [1, 10, 100];
-const _newImage = [0xff, 0xd8, 0xff];
+final _newImage = base64Decode(
+  '/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYzLjI0LjEwMAD/2wBDAAgEBAQEBAUFBQUFBQY'
+  'GBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABLAA'
+  'EBAAAAAAAAAAAAAAAAAAAABwEBAAAAAAAAAAAAAAAAAAAAABABAAAAAAAAAAAAAAAAAAAAABEBA'
+  'AAAAAAAAAAAAAAAAAAAAP/AABEIAAIAAgMBIgACEQADEQD/2gAMAwEAAhEDEQA/AL+AD//Z',
+);
+final _cachedImage = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8X8AAAAASUVORK5CYII=');
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -296,22 +302,80 @@ void main() {
     expect(directory.listSync().where((entry) => path.basename(entry.path).startsWith('.jhentai-repair-')), isEmpty);
   }, skip: !Platform.isMacOS);
 
-  test('uses nonempty cached bytes and fetches again for an empty cache entry', () async {
-    final row = await insertGallery(pages: 2);
+  test('uses genuine cached image bytes and refetches empty and error entries', () async {
+    final row = await insertGallery(pages: 3);
     final directory = await createDirectory(row);
     final cachedRow = await addRow(directory, 0);
     final emptyCacheRow = await addRow(directory, 1);
+    final errorCacheRow = await addRow(directory, 2);
     final cache = await Directory(path.join(root.path, cacheImageFolderName)).create();
     final cached = File(path.join(cache.path, keyToMd5(cachedRow.originalImageUrl!)));
-    await cached.writeAsBytes(_healthy);
+    await cached.writeAsBytes(_cachedImage);
     await File(path.join(cache.path, keyToMd5(emptyCacheRow.originalImageUrl!))).create();
+    final cachedError = File(path.join(cache.path, keyToMd5(errorCacheRow.originalImageUrl!)));
+    await cachedError.writeAsString('Invalid token');
+
     await service.doInitBean();
     final check = await service.checkGalleryRepair(service.galleries.single);
     final result = await service.repairGalleryPages(check);
-    expect(result.restoredPageNumbers, [1, 2]);
-    expect(network.requests, ['/fullimg.php?page=1']);
-    expect(await page(directory, 0).readAsBytes(), _healthy);
+    expect(result.restoredPageNumbers, [1, 2, 3]);
+    expect(result.failedPageNumbers, isEmpty);
+    expect(network.requests, ['/fullimg.php?page=1', '/fullimg.php?page=2']);
+    expect(await page(directory, 0).readAsBytes(), _cachedImage);
     expect(await page(directory, 1).readAsBytes(), _newImage);
+    expect(await page(directory, 2).readAsBytes(), _newImage);
+    expect(await cachedError.readAsString(), 'Invalid token');
+  }, skip: !Platform.isMacOS);
+
+  test('rejects text and partial responses and keeps damaged pages retryable', () async {
+    final row = await insertGallery(pages: 4);
+    final directory = await createDirectory(row);
+    final rows = [for (var serial = 0; serial < row.pageCount; serial++) await addRow(directory, serial)];
+    await page(directory, 0).writeAsBytes(_healthy);
+    final emptyPage = await page(directory, 2).create();
+    final metadata = File(path.join(directory.path, GalleryDownloadService.metadataFileName));
+    final snapshot = jsonEncode({'gallery': row.toJson(), 'images': '[null,null,null,null]'});
+    await metadata.writeAsString(snapshot);
+    network.respondWith('/fullimg.php?page=1', utf8.encode('Invalid token'), contentType: ContentType.text);
+    network.respondWith(
+      '/fullimg.php?page=2',
+      utf8.encode('You have reached the image limit, and do not have sufficient GP to buy a download quota.'),
+      contentType: ContentType('image', 'jpeg'),
+    );
+    network.respondWith('/fullimg.php?page=3', _newImage.sublist(0, 48), status: HttpStatus.partialContent);
+
+    await service.doInitBean();
+    final gallery = service.galleries.single;
+    final check = await service.checkGalleryRepair(gallery);
+    final failed = await service.repairGalleryPages(check);
+    expect(failed.restoredPageNumbers, isEmpty);
+    expect(failed.failedPageNumbers, [2, 3, 4]);
+    expect(failed.verification?.issues.map((issue) => (issue.pageNumber, issue.kind)), [
+      (2, GalleryRepairIssueKind.missing),
+      (3, GalleryRepairIssueKind.empty),
+      (4, GalleryRepairIssueKind.missing),
+    ]);
+    expect(network.requests.where((request) => request == '/fullimg.php?page=1'), hasLength(2));
+    expect(network.requests, contains('/image/1'));
+    expect(network.requests.where((request) => request == '/fullimg.php?page=2'), hasLength(1));
+    expect(await GalleryImageDao.selectImagesByGalleryId(_gid), rows);
+    expect(await metadata.readAsString(), snapshot);
+    expect(await page(directory, 0).readAsBytes(), _healthy);
+    expect(await emptyPage.length(), 0);
+    expect(directory.listSync().map((entry) => path.basename(entry.path)), unorderedEquals(['0.jpg', '2.jpg', 'metadata']));
+
+    network.respondWith('/fullimg.php?page=1', _newImage);
+    network.respondWith('/fullimg.php?page=2', _newImage, contentType: ContentType.binary);
+    final tga = await File('test/fixtures/single_image_save/still.tga').readAsBytes();
+    network.respondWith('/fullimg.php?page=3', tga, contentType: ContentType.binary);
+    final retry = await service.checkGalleryRepair(gallery);
+    final repaired = await service.repairGalleryPages(retry);
+    expect(repaired.restoredPageNumbers, [2, 3, 4]);
+    expect(repaired.verification?.issues, isEmpty);
+    expect(await page(directory, 1).readAsBytes(), _newImage);
+    expect(await page(directory, 2).readAsBytes(), _newImage);
+    expect(await page(directory, 3).readAsBytes(), tga);
+    expect(await page(directory, 0).readAsBytes(), _healthy);
   }, skip: !Platform.isMacOS);
 
   test('a failed image-row write leaves the original zero-byte file ready for retry', () async {
@@ -555,6 +619,7 @@ class _LoopbackImages extends EHRequest {
   final HttpServer _server;
   final Dio _dio = Dio(BaseOptions(connectTimeout: const Duration(seconds: 3), receiveTimeout: const Duration(seconds: 3)));
   final List<String> requests = [];
+  final Map<String, void Function(HttpResponse)> _imageResponses = {};
   final Map<String, String?> invalid = {};
   final Map<String, _HeldImage> _held = {};
   int pages = 0;
@@ -568,6 +633,14 @@ class _LoopbackImages extends EHRequest {
   }
 
   String get origin => 'http://127.0.0.1:${_server.port}';
+
+  void respondWith(String request, List<int> bytes, {ContentType? contentType, int status = HttpStatus.ok}) {
+    _imageResponses[request] = (response) {
+      response.statusCode = status;
+      response.headers.contentType = contentType;
+      response.add(bytes);
+    };
+  }
 
   _HeldImage hold(String request) {
     final held = _HeldImage();
@@ -607,6 +680,8 @@ class _LoopbackImages extends EHRequest {
 <div><a href="$origin/fullimg.php?page=$serial">10 x 10</a></div></div>
 <a id="loadfail" onclick="return nl('synthetic-key')"></a>
 ''');
+    } else if (_imageResponses[target] case final respond?) {
+      respond(response);
     } else if (invalid.containsKey(target)) {
       final body = invalid[target];
       if (body != null) {

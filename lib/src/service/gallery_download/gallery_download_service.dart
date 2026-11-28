@@ -45,6 +45,7 @@ import 'package:path/path.dart' as path;
 import 'package:retry/retry.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../consts/eh_consts.dart';
 import '../../consts/locale_consts.dart';
 import '../../database/dao/gallery_image_dao.dart';
 import '../../exception/cancel_exception.dart';
@@ -59,6 +60,7 @@ import '../../pages/download/grid/mixin/grid_download_page_service_mixin.dart';
 import '../../utils/eh_executor.dart';
 import '../../utils/eh_spider_parser.dart';
 import '../../utils/file_util.dart';
+import '../../utils/image_file_type.dart';
 import '../../utils/snack_util.dart';
 import '../jh_service.dart';
 import '../path_service.dart';
