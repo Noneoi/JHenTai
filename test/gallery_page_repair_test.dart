@@ -426,6 +426,55 @@ void main() {
     expect(await _fileHash(metadata), isNot(oldHash));
   }, skip: !Platform.isMacOS);
 
+  for (final changeRows in [true, false]) {
+    test('rereads ${changeRows ? 'image rows' : 'metadata'} between page commits', () async {
+      final row = await insertGallery(pages: 3);
+      final directory = await createDirectory(row);
+      final images = [for (int serial = 0; serial < 3; serial++) await addRow(directory, serial)];
+      final changed = images[2].copyWith(imageHash: 'updated-between-pages');
+      await page(directory, 2).writeAsBytes(_healthy);
+      final metadata = File(path.join(directory.path, 'metadata'));
+      await service.doInitBean();
+      final gallery = service.galleries.single;
+      final check = await service.checkGalleryRepair(gallery);
+      expect(check.issues.map((issue) => issue.pageNumber), [1, 2]);
+
+      final pending = network.hold('/fullimg.php?page=1');
+      final repairing = service.repairGalleryPages(check);
+      await pending.arrived.future;
+      String? foreign;
+      try {
+        if (changeRows) {
+          await GalleryImageDao.upsertImage(changed);
+        } else {
+          final current = await metadata.readAsString();
+          foreign = current.replaceFirst('"token":"${row.token}"', '"token":"9876543210"');
+          expect(foreign, isNot(current));
+          await metadata.writeAsString(foreign);
+        }
+      } finally {
+        pending.release.complete();
+      }
+
+      final result = await repairing;
+      expect(await page(directory, 0).readAsBytes(), _newImage);
+      if (changeRows) {
+        expect(result.status, GalleryRepairResultStatus.completed);
+        expect(result.restoredPageNumbers, [1, 2]);
+        expect(await page(directory, 1).readAsBytes(), _newImage);
+        final saved = jsonDecode(await metadata.readAsString()) as Map<String, dynamic>;
+        final savedImages = jsonDecode(saved['images'] as String) as List;
+        expect(savedImages[2], GalleryImage.fromImageData(changed).toJson());
+      } else {
+        expect(result.status, GalleryRepairResultStatus.ioError);
+        expect(result.restoredPageNumbers, [1]);
+        expect(result.failedPageNumbers, [2]);
+        expect(await page(directory, 1).exists(), isFalse);
+        expect(await metadata.readAsString(), foreign);
+      }
+    }, skip: !Platform.isMacOS);
+  }
+
   test('checks sparse records and repairs only the confirmed missing or empty pages', () async {
     final originalRow = await insertGallery();
     final directory = await createDirectory(originalRow);
@@ -706,7 +755,7 @@ END
     await pending.arrived.future;
     try {
       expect((await service.repairGalleryPages(check)).status, GalleryRepairResultStatus.alreadyUsed);
-      await page(directory, 0, 'PNG').writeAsBytes(_healthy);
+      await page(directory, 0, 'preview.HEIC').writeAsBytes(_healthy);
     } finally {
       pending.release.complete();
     }
@@ -717,7 +766,7 @@ END
     expect(result.alreadyPresentPageNumbers, [1]);
     expect(result.failedPageNumbers, [2]);
     expect(result.verification?.issues.single.kind, GalleryRepairIssueKind.missing);
-    expect(await page(directory, 0, 'PNG').readAsBytes(), _healthy);
+    expect(await page(directory, 0, 'preview.HEIC').readAsBytes(), _healthy);
     expect(await page(directory, 0).exists(), isFalse);
     expect(await page(directory, 1).exists(), isFalse);
     expect(network.requests.where((request) => request.startsWith('/fullimg.php?page=1')).length, 2);
@@ -726,6 +775,27 @@ END
     final retry = await service.checkGalleryRepair(gallery);
     expect(retry.issues.map((issue) => issue.pageNumber), [2]);
     expect((await service.repairGalleryPages(retry)).restoredPageNumbers, [2]);
+  }, skip: !Platform.isMacOS);
+
+  test('rejects an unknown copy marker for another page before fetching the next image', () async {
+    final row = await insertGallery(pages: 2);
+    final directory = await createDirectory(row);
+    await addRow(directory, 0);
+    await addRow(directory, 1);
+    await service.doInitBean();
+    final check = await service.checkGalleryRepair(service.galleries.single);
+    expect(check.issues.map((issue) => issue.pageNumber), [1, 2]);
+    final unknown = Directory(path.join(directory.path, '.JHENTAI-REPAIR-PENDING-0'));
+    final result = await service.repairGalleryPages(check, onProgress: (progress) {
+      if (progress.pageNumber == 1) {
+        unknown.createSync();
+      }
+    });
+    expect(result.status, GalleryRepairResultStatus.ioError);
+    expect(network.requests, ['/fullimg.php?page=0']);
+    expect(await page(directory, 0).readAsBytes(), _newImage);
+    expect(await page(directory, 1).exists(), isFalse);
+    expect(await unknown.exists(), isTrue);
   }, skip: !Platform.isMacOS);
 
   test('a cancellation reports only pages verified on disk', () async {

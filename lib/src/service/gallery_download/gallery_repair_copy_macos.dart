@@ -503,19 +503,8 @@ class _RepairCopyPublication implements _RepairPublication {
         return true;
       });
 
-  static String _hash(int fd, int length) => using((arena) {
-        late final Digest digest;
-        final sink = sha256.startChunkedConversion(ChunkedConversionSink<Digest>.withCallback((values) => digest = values.single));
-        final buffer = arena<ffi.Uint8>(length < _bufferSize ? length : _bufferSize);
-        for (int offset = 0; offset < length;) {
-          final remaining = length - offset;
-          final count = remaining < _bufferSize ? remaining : _bufferSize;
-          _readAll(fd, buffer, count, offset);
-          sink.add(buffer.asTypedList(count));
-          offset += count;
-        }
-        sink.close();
-        return digest.toString();
+  static String _hash(int fd, int length) => hashGalleryRepairPage(length, _bufferSize, (buffer, count, offset) {
+        _readAll(fd, buffer, count, offset);
       });
 
   static void _readAll(int fd, ffi.Pointer<ffi.Uint8> buffer, int length, int offset) {

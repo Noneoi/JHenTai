@@ -165,12 +165,14 @@ class _RepairDirectory {
     _RepairDirectory.open(id.path, expected: id).close();
   }
 
-  _RepairDirectoryEntries pageEntries(int pageCount, Map<int, String> storedPaths) {
+  _RepairDirectoryEntries pageEntries(int pageCount, Map<int, String> storedPaths, {int? onlySerial}) {
     final names = <int, List<String>>{};
     final pending = <int>{};
+    final prefix = onlySerial == null ? null : '$onlySerial.';
     for (final entry in io.Directory(id.path).listSync(followLinks: false)) {
       final name = path.basename(entry.path);
-      if (name.toLowerCase().startsWith(_repairPendingCopyPrefix)) {
+      // Pending copy names are validated for the entire directory on every scan.
+      if (name.startsWith('.') && name.toLowerCase().startsWith(_repairPendingCopyPrefix)) {
         final serial = int.tryParse(name.substring(_repairPendingCopyPrefix.length));
         if (serial == null || serial < 0 || serial >= pageCount || name != '$_repairPendingCopyPrefix$serial') {
           throw _RepairDiskFailure('unknown gallery page copy ($name)');
@@ -178,11 +180,16 @@ class _RepairDirectory {
         pending.add(serial);
         continue;
       }
-      final match = _serialName.firstMatch(name);
-      if (match == null) {
+      int? serial = onlySerial;
+      if (prefix == null) {
+        final match = _serialName.firstMatch(name);
+        if (match == null) {
+          continue;
+        }
+        serial = int.tryParse(match.group(1)!);
+      } else if (!name.startsWith(prefix)) {
         continue;
       }
-      final serial = int.tryParse(match.group(1)!);
       if (serial == null || serial >= pageCount) {
         continue;
       }
@@ -420,7 +427,7 @@ class _RepairDirectory {
   }) {
     requireCurrent();
     final serial = row.serialNo;
-    final entries = pageEntries(pageCount, {if (storedPath != null) serial: storedPath});
+    final entries = pageEntries(pageCount, {if (storedPath != null) serial: storedPath}, onlySerial: serial);
     if (entries.pending.contains(serial)) {
       throw const _RepairTaskChanged();
     }
@@ -467,7 +474,7 @@ class _RepairDirectory {
 
   _RepairPublication resumeCopy(int pageCount, int serial, String? storedPath, String book, _RepairCopyIntent expected) {
     requireCurrent();
-    final entries = pageEntries(pageCount, {if (storedPath != null) serial: storedPath});
+    final entries = pageEntries(pageCount, {if (storedPath != null) serial: storedPath}, onlySerial: serial);
     if (!entries.pending.contains(serial)) {
       throw const _RepairTaskChanged();
     }

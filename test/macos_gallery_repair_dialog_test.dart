@@ -250,6 +250,22 @@ void main() {
     expect(service.submitted, isEmpty);
   }, variant: mac);
 
+  testWidgets('closing a list group cancels an in-flight repair before further I/O completes', (tester) async {
+    await open(tester);
+    service.checks.single.complete(_Check(issues: [_Issue(3)]));
+    await _frames(tester);
+    await tester.tap(find.byType(FilledButton));
+    await _frames(tester);
+    expect(service.token!.isCancelled, isFalse);
+
+    await GalleryListDownloadPage().logic.toggleDisplayGroups('Shelf');
+    expect(service.token!.isCancelled, isTrue);
+    service.result.complete(_Result(GalleryRepairResultStatus.cancelled));
+    await _frames(tester);
+    expect(find.text('galleryRepairTaskChanged'.tr), findsOneWidget);
+    expect(find.byType(FilledButton), findsNothing);
+  }, variant: mac);
+
   testWidgets('a save error still displays the files that could be verified on disk', (tester) async {
     await open(tester);
     service.checks.single.complete(_Check(issues: [_Issue(3)]));
@@ -383,6 +399,9 @@ GalleryDownloadInfo _book() => GalleryDownloadInfo(
 class _Config extends LocalConfigService {
   @override
   Future<String?> read({required ConfigEnum configKey, String subConfigKey = ''}) async => configKey == ConfigEnum.displayGalleryGroups ? '["Shelf"]' : null;
+
+  @override
+  Future<int> write({required ConfigEnum configKey, String subConfigKey = '', required String value}) async => 1;
 }
 
 class _RepairService extends GalleryDownloadService {

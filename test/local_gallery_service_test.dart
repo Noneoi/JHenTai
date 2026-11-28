@@ -9,6 +9,7 @@ import 'package:jhentai/src/service/local_gallery_service.dart';
 import 'package:jhentai/src/service/log.dart';
 import 'package:jhentai/src/service/path_service.dart';
 import 'package:jhentai/src/setting/download_setting.dart';
+import 'package:jhentai/src/utils/file_util.dart';
 import 'package:jhentai/src/widget/loading_state_indicator.dart';
 import 'package:path/path.dart';
 
@@ -70,6 +71,48 @@ void main() {
           (error) => error.path, 'path', startsWith(blocked))
     ]);
   }, skip: !Platform.isMacOS, timeout: const Timeout(Duration(seconds: 15)));
+
+  test('publishes sibling directories in legacy sort order as each scan finishes', () async {
+    final temp = await Directory.systemTemp.createTemp('jhentai-scan-order-');
+    addTearDown(() => temp.delete(recursive: true));
+    final root = Directory(join(temp.path, 'Library'));
+    final groups = [
+      for (var version = 0; version < 3; version++)
+        for (var i = 0; i < 23; i++)
+          join(root.path, 'Group ${(22 - (i * 7 + version * 3) % 23).toString().padLeft(2, '0')}.v$version'),
+    ];
+    for (final group in groups) {
+      await _createGallery(join(group, 'Book'));
+    }
+
+    _useScanPaths(temp, [root.path]);
+    final service = LocalGalleryService();
+    final entries = StreamController<FileSystemEntity>();
+    final listingRoot = _ListingDirectory(root, () => entries.stream);
+    final expected = <String>[];
+
+    await IOOverrides.runWithIOOverrides(() async {
+      final scan = service.refreshLocalGalleries();
+      try {
+        for (final group in groups) {
+          entries.add(Directory(group));
+          expected.add(group);
+          expected.sort((a, b) => FileUtil.naturalCompare(basenameWithoutExtension(a), basenameWithoutExtension(b)));
+          for (var retry = 0; retry < 500 && (service.path2SubDir[root.path]?.length ?? 0) < expected.length; retry++) {
+            await Future<void>.delayed(const Duration(milliseconds: 1));
+          }
+          expect(service.loadingState, LoadingState.loading);
+          expect(service.path2SubDir[root.path], expected);
+        }
+      } finally {
+        await entries.close();
+        await scan;
+      }
+
+      expect(service.path2SubDir[root.path], expected);
+      expect(service.loadingState, LoadingState.success);
+    }, _ListingOverrides(listingRoot));
+  }, timeout: const Timeout(Duration(seconds: 15)));
 
   test(
     'waits for listed subtrees across repeated directory errors before a new refresh',

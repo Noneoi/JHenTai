@@ -2,8 +2,9 @@ part of 'archive_download_service.dart';
 
 Future<List<File>> _listSortedUnpackedImageFiles(Directory directory) async {
   final List<File> files = await directory.list().where((entry) => entry is File && FileUtil.isImageExtension(entry.path)).cast<File>().toList();
-  // Equal keys can move during List.sort. Use the full list and the reader's legacy comparator.
-  return files..sort(FileUtil.naturalCompareFile);
+  // Sort the full list to preserve page indices even when keys compare equal.
+  final comparePaths = FileUtil.cachedNaturalComparator(basenameWithoutExtension);
+  return files..sort((a, b) => comparePaths(a.path, b.path));
 }
 
 class _ArchiveCoverResolver {

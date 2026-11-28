@@ -87,6 +87,26 @@ class _RepairConfirmation {
 }
 
 typedef _RepairScan = ({_RepairDiskScan disk, Map<int, ImageData> rows});
+typedef _RepairMetadataEncoding = ({_RepairFile file, Uint8List bytes});
+
+/// Retains the last committed encoding during a single multi-page repair.
+class _RepairMetadataMemo {
+  ({GalleryDownloadedData gallery, List<ImageData> rows, _RepairMetadataEncoding encoding})? _last;
+
+  _RepairMetadataEncoding? encodingFor(GalleryDownloadedData gallery, List<ImageData> rows) {
+    final last = _last;
+    if (last == null || last.gallery != gallery || !const ListEquality<ImageData>().equals(last.rows, rows)) {
+      return null;
+    }
+    return last.encoding;
+  }
+
+  void remember(GalleryDownloadedData gallery, List<ImageData> rows, _RepairMetadataEncoding encoding) {
+    _last = (gallery: gallery, rows: rows, encoding: encoding);
+  }
+
+  void clear() => _last = null;
+}
 
 class _GalleryRepair {
   final GalleryDownloadService _service;
@@ -274,6 +294,7 @@ class _GalleryRepair {
     io.Directory? temporary;
     final present = <int>[];
     final restored = <int>[];
+    final metadataMemo = check.issues.length > 1 ? _RepairMetadataMemo() : null;
     try {
       final fresh = await _scan(scope, expected: confirmation.directory);
       final issuesNow = fresh.disk.issues.map((issue) => issue.pageNumber).toSet();
@@ -310,7 +331,16 @@ class _GalleryRepair {
             break;
           }
           if (staged != null || interrupted != null) {
-            final written = await _commitPage(confirmation, serial, paths[serial], staged, temporary.path, cancelToken);
+            final written = await _commitPage(
+              confirmation,
+              serial,
+              paths[serial],
+              staged,
+              temporary.path,
+              cancelToken,
+              metadataMemo,
+              hasLaterPage: processed + 1 < check.issues.length,
+            );
             if (!written && cancelToken.isCancelled) {
               break;
             }
@@ -320,6 +350,7 @@ class _GalleryRepair {
         _reportProgress(onProgress, GalleryRepairProgress._(++processed, check.issues.length, page));
       }
 
+      metadataMemo?.clear();
       return await _verify(
         check,
         confirmation,
@@ -328,6 +359,7 @@ class _GalleryRepair {
         present,
       );
     } catch (e, st) {
+      metadataMemo?.clear();
       final checkStatus = _checkError(scope, e, st);
       if (checkStatus == GalleryRepairCheckStatus.ioError) {
         return await _verify(check, confirmation, GalleryRepairResultStatus.ioError, restored, present);
@@ -377,7 +409,9 @@ class _GalleryRepair {
     _StagedRepairPage? staged,
     String temporaryPath,
     CancelToken cancelToken,
-  ) async {
+    _RepairMetadataMemo? metadataMemo, {
+    required bool hasLaterPage,
+  }) async {
     final scope = confirmation.scope;
     final gallery = scope.gallery;
     final interrupted = confirmation.interrupted[serial];
@@ -409,12 +443,28 @@ class _GalleryRepair {
         _requireCurrentRow(scope, galleryRow);
         final rows = await GalleryImageDao.selectImagesByGalleryId(gallery.gid);
         _requireCurrent(scope);
+        // SQLite guarantees unique serials per gallery. A complete set of
+        // rows supplies every output slot, and an equal repair row leaves
+        // that set unchanged.
+        final canMemoize = metadataMemo != null &&
+            rows.length == gallery.pageCount &&
+            rows.every((image) => image.serialNo >= 0 && image.serialNo < gallery.pageCount) &&
+            rows.contains(row);
+        final previousEncoding = canMemoize ? metadataMemo.encodingFor(galleryRow!, rows) : null;
+        metadataMemo?.clear();
         if (staged != null) {
           diskStage = await _stageRepairFile(directory, staged.file.path);
         }
         _requireCurrent(scope);
-        final (expected: previousMetadata, staged: readyMetadata, backup: backup) =
-            await _stageRepairMetadata(directory, temporaryPath, galleryRow!, rows, row);
+        final (expected: previousMetadata, staged: readyMetadata, backup: backup, bytes: encodedBytes) = await _stageRepairMetadata(
+          directory,
+          temporaryPath,
+          galleryRow!,
+          rows,
+          row,
+          previousEncoding,
+          remember: canMemoize && hasLaterPage,
+        );
         metadataStage = readyMetadata;
         metadataBackup = backup;
         _requireCurrent(scope);
@@ -468,6 +518,9 @@ class _GalleryRepair {
             publication?.rollback();
           }
           rethrow;
+        }
+        if (encodedBytes != null) {
+          metadataMemo!.remember(galleryRow, rows, (file: readyMetadata.file, bytes: encodedBytes));
         }
         try {
           publication!.finish();
@@ -547,17 +600,26 @@ class _GalleryRepair {
   }
 }
 
-Future<({_RepairFile? expected, _RepairStage staged, _RepairStage? backup})> _stageRepairMetadata(
+Future<({_RepairFile? expected, _RepairStage staged, _RepairStage? backup, Uint8List? bytes})> _stageRepairMetadata(
   _RepairDirectory directory,
   String temporaryPath,
   GalleryDownloadedData gallery,
   List<ImageData> rows,
   ImageData repaired,
-) =>
+  _RepairMetadataEncoding? previousEncoding, {
+  required bool remember,
+}) =>
     Isolate.run(() {
       directory.requireCurrent();
       final previous = directory.readMetadata();
-      final metadata = _GalleryMetadataStore._encodeRepair(gallery, rows, repaired, previous?.bytes);
+      // Check the whole file read through the pinned directory handle, even
+      // when the fresh SQLite rows match the ones from the previous commit.
+      final bytes = previousEncoding != null &&
+              previous != null &&
+              previous.file == previousEncoding.file &&
+              const ListEquality<int>().equals(previous.bytes, previousEncoding.bytes)
+          ? previous.bytes
+          : utf8.encode(_GalleryMetadataStore._encodeRepair(gallery, rows, repaired, previous?.bytes));
       final temporary = io.File(path.join(temporaryPath, 'metadata.part'));
       _RepairStage? backup;
       try {
@@ -566,9 +628,9 @@ Future<({_RepairFile? expected, _RepairStage staged, _RepairStage? backup})> _st
           directory.requireCurrent();
           backup = directory.stage(temporary.path);
         }
-        temporary.writeAsStringSync(metadata);
+        temporary.writeAsBytesSync(bytes);
         directory.requireCurrent();
-        return (expected: previous?.file, staged: directory.stage(temporary.path), backup: backup);
+        return (expected: previous?.file, staged: directory.stage(temporary.path), backup: backup, bytes: remember ? bytes : null);
       } catch (_) {
         if (backup != null) {
           directory.discardStage(backup);
@@ -584,7 +646,7 @@ Future<bool> _stillNeedsRepair(_RepairDirectoryId id, int pageCount, int serial,
       final directory = _RepairDirectory.open(id.path, expected: id);
       try {
         directory.lock(exclusive: false);
-        final entries = directory.pageEntries(pageCount, {if (storedPath != null) serial: storedPath});
+        final entries = directory.pageEntries(pageCount, {if (storedPath != null) serial: storedPath}, onlySerial: serial);
         if (entries.pending.contains(serial)) {
           throw const _RepairTaskChanged();
         }

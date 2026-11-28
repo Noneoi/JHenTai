@@ -137,7 +137,10 @@ mixin GalleryDownloadPageLogicMixin
 
   void _pruneSelection({bool refreshBody = false, bool refreshBar = false}) {
     final Set<int> previous = _selection.gids;
-    _selection.retainWhere(_isInBatchGroup);
+    if (previous.isNotEmpty) {
+      final String? group = batchGroup;
+      _selection.retainWhere((gallery) => gallery.group == group && _isLiveAndMatchesStatus(gallery));
+    }
     _updateSelection(previous, refreshBody: refreshBody, refreshBar: refreshBar);
   }
 

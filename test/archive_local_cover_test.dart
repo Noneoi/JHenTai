@@ -193,10 +193,19 @@ void main() {
     final task = _task(1, sanitizedTitle: 'mixed extensions');
     await init([task]);
     final directory = await Directory(service.computeArchiveUnpackingPath(task)).create();
-    for (int page = 1; page <= 20; page++) {
-      for (final extension in ['webp', 'png', 'jpg']) {
-        await File(join(directory.path, '$page.$extension')).writeAsBytes(_png);
-      }
+    final names = [
+      for (var page = 1; page <= 20; page++)
+        for (final extension in ['webp', 'png', 'jpg']) '$page.$extension',
+      '002.png',
+      '9223372036854775807.webp',
+      '9223372036854775808.jpg',
+      '99999999999999999999999.png',
+      '1.extra.jpg',
+      '本編+２!.png',
+      '本編+10!.jpg',
+    ];
+    for (final name in names) {
+      await File(join(directory.path, name)).writeAsBytes(_png);
     }
 
     final expected = await _legacyReaderPageNames(directory);

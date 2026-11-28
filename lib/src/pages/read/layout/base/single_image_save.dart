@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:extended_image/extended_image.dart';
+import 'package:flutter/foundation.dart' show debugPrintSynchronously;
 import 'package:mime/mime.dart';
 import 'package:path/path.dart';
 
@@ -12,6 +13,7 @@ import '../../../../network/eh_request.dart';
 import '../../../../service/gallery_download/eh_image_exception_matcher.dart';
 import '../../../../service/path_service.dart';
 import '../../../../utils/image_file_type.dart';
+import 'reader_cache_snapshot.dart';
 
 class PreparedSingleImageSave {
   const PreparedSingleImageSave({required this.fileName, required this.sourcePath});
@@ -33,13 +35,22 @@ Future<T> withPreparedOnlineSingleImageSave<T>({
 }) async {
   final temporaryDirectory = await pathService.tempDir.createTemp('jhentai-image-save-');
   final source = File(join(temporaryDirectory.path, 'image'));
+  late final T result;
   try {
-    final image =
-        refreshOriginalUrl == null ? await _prepareResampled(source, url, fileNameStem) : await _prepareOriginal(source, url, fileNameStem, refreshOriginalUrl);
-    return await use(image);
-  } finally {
-    await temporaryDirectory.delete(recursive: true);
+    final image = refreshOriginalUrl == null
+        ? await _prepareResampled(source, url, fileNameStem)
+        : await _prepareOriginal(source, url, fileNameStem, refreshOriginalUrl);
+    result = await use(image);
+  } catch (_) {
+    try {
+      await temporaryDirectory.delete(recursive: true);
+    } on FileSystemException {
+      // Keep the original preparation or save error if cleanup also fails.
+    }
+    rethrow;
   }
+  await temporaryDirectory.delete(recursive: true);
+  return result;
 }
 
 Future<PreparedSingleImageSave> _prepareResampled(File source, String url, String fileNameStem) async {
@@ -47,25 +58,73 @@ Future<PreparedSingleImageSave> _prepareResampled(File source, String url, Strin
   final displayUrl = galleryImageDisplayUrl(url);
   for (final cacheUrl in {displayUrl, url}) {
     final cache = File(join(pathService.tempDir.path, cacheImageFolderName, keyToMd5(cacheUrl)));
-    if (!await cache.exists()) {
+    if (!await stageReaderCacheImage(cache, source)) {
       continue;
     }
     try {
-      await cache.copy(source.path);
       return await _prepareImage(source, sourceName: sourceName, fileNameStem: fileNameStem);
-    } on PathNotFoundException {
-      // The reader's cache can be cleared while an image is being saved.
     } on FormatException {
-      // Fetch a fresh copy if the cached response had no usable image data.
+      await discardStagedReaderCacheImage(source);
     }
   }
 
-  final bytes = await getNetworkImageData(displayUrl, useCache: false);
-  if (bytes == null) {
-    throw StateError('Could not load the online image');
-  }
-  await source.writeAsBytes(bytes);
+  await _writeResampledImage(source, displayUrl);
   return _prepareImage(source, sourceName: sourceName, fileNameStem: fileNameStem);
+}
+
+Future<void> _writeResampledImage(File source, String url) async {
+  final uri = Uri.base.resolve(url);
+  final response = await _getResampledResponse(url, uri);
+  final body = response.compressionState == HttpClientResponseCompressionState.compressed ? gzip.decoder.bind(response) : response;
+  final contents = body.handleError((Object error) => throw _resampledRequestError(url, error));
+
+  RandomAccessFile? output;
+  try {
+    await for (final chunk in contents) {
+      if (chunk.isNotEmpty) {
+        output ??= await source.open(mode: FileMode.write);
+        await output.writeFrom(chunk);
+      }
+    }
+  } finally {
+    await output?.close();
+  }
+  if (output == null) {
+    throw StateError('NetworkImage is an empty file: $uri');
+  }
+}
+
+Future<HttpClientResponse> _getResampledResponse(String url, Uri uri) async {
+  final provider = ExtendedNetworkImageProvider(url);
+  try {
+    // Reuse the reader's proxy and redirect handling and its retry policy up
+    // through the response headers.
+    final response = await RetryHelper.tryRun<HttpClientResponse>(
+      () async {
+        final HttpClient client = ExtendedNetworkImageProvider.httpClient;
+        final request = await client.getUrl(uri);
+        return request.close();
+      },
+      retries: provider.retries,
+      timeRetry: provider.timeRetry,
+    );
+    if (response != null && response.statusCode == HttpStatus.ok) {
+      return response;
+    }
+    await response?.drain<void>();
+  } catch (error) {
+    throw _resampledRequestError(url, error);
+  }
+  throw StateError('Could not load the online image');
+}
+
+StateError _resampledRequestError(String url, Object error) {
+  if (error is OperationCanceledError) {
+    debugPrintSynchronously('User cancel request $url.');
+    return StateError('User cancel request $url.');
+  }
+  debugPrintSynchronously(error.toString());
+  return StateError('Could not load the online image');
 }
 
 Future<PreparedSingleImageSave> _prepareOriginal(File source, String url, String fileNameStem, Future<String?> Function() refreshOriginalUrl) async {

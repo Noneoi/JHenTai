@@ -29,6 +29,7 @@
 		8ACB17390C554AB2A714ADB1 /* SingleImageSaveDirectory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8ACB17390C554AB2A714ADB0 /* SingleImageSaveDirectory.swift */; };
 		4BD4CBF8C7D94A68B601FE11 /* SingleImageSavePanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BD4CBF8C7D94A68B601FE10 /* SingleImageSavePanel.swift */; };
 		4BD4CBF8C7D94A68B601FE13 /* SingleImageSaveWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BD4CBF8C7D94A68B601FE12 /* SingleImageSaveWriter.swift */; };
+		4BD4CBF8C7D94A68B601FE15 /* SingleImageCacheSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BD4CBF8C7D94A68B601FE14 /* SingleImageCacheSnapshot.swift */; };
 		50CA1E685893D3123BA4ADBF /* Pods_Runner.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A3A6CC361ECB926F6DAE5EF6 /* Pods_Runner.framework */; };
 		78A318202AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage in Frameworks */ = {isa = PBXBuildFile; productRef = 78A3181F2AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage */; };
 /* End PBXBuildFile section */
@@ -68,6 +69,7 @@
 		8ACB17390C554AB2A714ADB0 /* SingleImageSaveDirectory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SingleImageSaveDirectory.swift; sourceTree = "<group>"; };
 		4BD4CBF8C7D94A68B601FE10 /* SingleImageSavePanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SingleImageSavePanel.swift; sourceTree = "<group>"; };
 		4BD4CBF8C7D94A68B601FE12 /* SingleImageSaveWriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SingleImageSaveWriter.swift; sourceTree = "<group>"; };
+		4BD4CBF8C7D94A68B601FE14 /* SingleImageCacheSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SingleImageCacheSnapshot.swift; sourceTree = "<group>"; };
 		33CEB47222A05771004F2AC0 /* Flutter-Debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = "Flutter-Debug.xcconfig"; sourceTree = "<group>"; };
 		33CEB47422A05771004F2AC0 /* Flutter-Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = "Flutter-Release.xcconfig"; sourceTree = "<group>"; };
 		33CEB47722A0578A004F2AC0 /* Flutter-Generated.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = "Flutter-Generated.xcconfig"; path = "ephemeral/Flutter-Generated.xcconfig"; sourceTree = "<group>"; };
@@ -157,6 +159,7 @@
 				8ACB17390C554AB2A714ADB0 /* SingleImageSaveDirectory.swift */,
 				4BD4CBF8C7D94A68B601FE10 /* SingleImageSavePanel.swift */,
 				4BD4CBF8C7D94A68B601FE12 /* SingleImageSaveWriter.swift */,
+				4BD4CBF8C7D94A68B601FE14 /* SingleImageCacheSnapshot.swift */,
 				33E51913231747F40026EE4D /* DebugProfile.entitlements */,
 				33E51914231749380026EE4D /* Release.entitlements */,
 				33CC11242044D66E0003C045 /* Resources */,
@@ -361,6 +364,7 @@
 				8ACB17390C554AB2A714ADB1 /* SingleImageSaveDirectory.swift in Sources */,
 				4BD4CBF8C7D94A68B601FE11 /* SingleImageSavePanel.swift in Sources */,
 				4BD4CBF8C7D94A68B601FE13 /* SingleImageSaveWriter.swift in Sources */,
+				4BD4CBF8C7D94A68B601FE15 /* SingleImageCacheSnapshot.swift in Sources */,
 				33CC10F12044A3C60003C045 /* AppDelegate.swift in Sources */,
 				335BBD1B22A9A15E00E9071D /* GeneratedPluginRegistrant.swift in Sources */,
 			);

@@ -1,7 +1,9 @@
 import 'dart:math';
 
 import 'package:blur/blur.dart';
+import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_draggable_gridview/flutter_draggable_gridview.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/mixin/scroll_to_top_page_mixin.dart';
 import 'package:jhentai/src/pages/download/grid/gallery/gallery_grid_download_page_state.dart';
@@ -180,8 +182,24 @@ class GalleryGridDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
   }
 
   @override
-  GridGroup groupBuilder(BuildContext context, String groupName, bool inEditMode) {
-    List<GalleryDownloadInfo> galleries = state.galleryObjectsWithGroup(groupName);
+  List<DraggableGridItem> getChildren(BuildContext context) {
+    // A single root folder already scans the sorted queue only once.
+    if (!usesMacosDownloadSelection || !state.isAtRoot || state.allRootGroups.length < 2) {
+      return super.getChildren(context);
+    }
+
+    final byGroup = logic.downloadService.galleries.where(state.matchesStatus).groupListsBy((gallery) => gallery.group);
+    return state.allRootGroups.map((groupName) {
+      final tile = _buildGroup(context, groupName, state.inEditMode, byGroup[groupName] ?? const []);
+      return DraggableGridItem(child: buildGridFocusTarget(tile, tile.onTap), isDraggable: state.inEditMode);
+    }).toList();
+  }
+
+  @override
+  GridGroup groupBuilder(BuildContext context, String groupName, bool inEditMode) =>
+      _buildGroup(context, groupName, inEditMode, state.galleryObjectsWithGroup(groupName));
+
+  GridGroup _buildGroup(BuildContext context, String groupName, bool inEditMode, List<GalleryDownloadInfo> galleries) {
     return GridGroup(
       groupName: groupName,
       contentSize: galleries.length,

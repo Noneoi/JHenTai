@@ -6,7 +6,6 @@ import 'dart:io' as io;
 import 'dart:isolate';
 
 import 'package:collection/collection.dart';
-import 'package:crypto/crypto.dart' show Digest, sha256;
 import 'package:dio/dio.dart';
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
@@ -68,6 +67,7 @@ import '../jh_service.dart';
 import '../path_service.dart';
 import 'download_path_resolver.dart';
 import 'eh_image_exception_matcher.dart';
+import 'gallery_repair_sha256.dart';
 
 part 'gallery_download_task_runner.dart';
 part 'gallery_download_batch.dart';
