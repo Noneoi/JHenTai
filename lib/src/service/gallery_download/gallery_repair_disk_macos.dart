@@ -2,8 +2,9 @@ part of 'gallery_download_service.dart';
 
 typedef _RepairFileId = ({int device, int inode, int bornSeconds, int bornNanoseconds});
 typedef _RepairDirectoryId = ({String path, _RepairFileId file});
-typedef _RepairFile = ({_RepairFileId id, int size});
+typedef _RepairFile = ({_RepairFileId id, int size, int modifiedSeconds, int modifiedNanoseconds});
 typedef _RepairStage = ({String name, _RepairFile file});
+typedef _RepairDirectoryEntries = ({Map<int, List<String>> names, Set<int> pending});
 
 const _repairPendingCopyPrefix = '.jhentai-repair-pending-';
 
@@ -20,37 +21,45 @@ class _RepairDiskFailure implements Exception {
   String toString() => 'Gallery repair: $operation (errno $errno)';
 }
 
+class _RepairDiskBusy implements Exception {
+  const _RepairDiskBusy();
+}
+
 class _RepairDiskScan {
   final _RepairDirectoryId directory;
   final List<GalleryRepairIssue> issues;
+  final Map<int, _RepairCopyIntent> interrupted;
 
-  const _RepairDiskScan(this.directory, this.issues);
+  const _RepairDiskScan(this.directory, this.issues, this.interrupted);
 }
 
 Future<_RepairDiskScan> _scanRepairDisk(
   String root,
   List<String> paths,
   int pageCount,
-  Map<int, String> storedPaths, {
+  Map<int, String> storedPaths,
+  String book, {
   _RepairDirectoryId? expected,
 }) =>
     Isolate.run(() {
       _requireMountedDownloadVolume(root);
       final directory = _openRepairDirectory(paths, expected);
       try {
-        final names = directory.pageNames(pageCount, storedPaths);
+        directory.lock(exclusive: false);
+        final entries = directory.pageEntries(pageCount, storedPaths);
         final issues = <GalleryRepairIssue>[];
+        final interrupted = <int, _RepairCopyIntent>{};
         for (int serial = 0; serial < pageCount; serial++) {
-          final kind = directory.issueFor(
-            names[serial] ?? const [],
-            preferredPath: storedPaths[serial],
-          );
+          final (kind: kind, copy: copy) = directory.checkPage(entries, serial, book, storedPaths[serial]);
           if (kind != null) {
             issues.add(GalleryRepairIssue._(serial + 1, kind));
           }
+          if (copy != null) {
+            interrupted[serial] = copy;
+          }
         }
         directory.requireCurrent();
-        return _RepairDiskScan(directory.id, issues);
+        return _RepairDiskScan(directory.id, issues, interrupted);
       } finally {
         directory.close();
       }
@@ -142,18 +151,32 @@ class _RepairDirectory {
 
   void close() => _repairPosix.close(_fd);
 
+  void lock({required bool exclusive}) {
+    final mode = exclusive ? _Darwin.lockExclusive : _Darwin.lockShared;
+    if (_repairPosix.flock(_fd, mode | _Darwin.lockNonblocking) != 0) {
+      if (_repairPosix.errno == _Darwin.wouldBlock) {
+        throw const _RepairDiskBusy();
+      }
+      throw _repairPosix.failure('lock gallery repair directory');
+    }
+  }
+
   void requireCurrent() {
     _RepairDirectory.open(id.path, expected: id).close();
   }
 
-  Map<int, List<String>> pageNames(int pageCount, Map<int, String> storedPaths) {
+  _RepairDirectoryEntries pageEntries(int pageCount, Map<int, String> storedPaths) {
     final names = <int, List<String>>{};
+    final pending = <int>{};
     for (final entry in io.Directory(id.path).listSync(followLinks: false)) {
       final name = path.basename(entry.path);
-      if (name.startsWith(_repairPendingCopyPrefix)) {
-        // A filesystem without exclusive rename can leave a partially copied
-        // page at its final name if the volume disappears mid-write.
-        throw _RepairDiskFailure('unfinished gallery page copy ($name)');
+      if (name.toLowerCase().startsWith(_repairPendingCopyPrefix)) {
+        final serial = int.tryParse(name.substring(_repairPendingCopyPrefix.length));
+        if (serial == null || serial < 0 || serial >= pageCount || name != '$_repairPendingCopyPrefix$serial') {
+          throw _RepairDiskFailure('unknown gallery page copy ($name)');
+        }
+        pending.add(serial);
+        continue;
       }
       final match = _serialName.firstMatch(name);
       if (match == null) {
@@ -169,10 +192,29 @@ class _RepairDirectory {
         (names[serial] ??= []).add(name);
       }
     }
-    return names;
+    return (names: names, pending: pending);
   }
 
-  GalleryRepairIssueKind? issueFor(List<String> names, {String? preferredPath, String? destination}) {
+  ({GalleryRepairIssueKind? kind, _RepairCopyIntent? copy}) checkPage(
+    _RepairDirectoryEntries entries,
+    int serial,
+    String book,
+    String? storedPath,
+  ) {
+    if (!entries.pending.contains(serial)) {
+      return (kind: issueFor(entries.names[serial] ?? const [], preferredPath: storedPath), copy: null);
+    }
+    final copy = _RepairCopyPublication.open(this, serial, book);
+    try {
+      copy.requireNoOtherPage(entries.names[serial] ?? const [], storedPath);
+      copy.inspectTarget();
+      return (kind: GalleryRepairIssueKind.interrupted, copy: copy.intent);
+    } finally {
+      copy.close();
+    }
+  }
+
+  GalleryRepairIssueKind? issueFor(Iterable<String> names, {String? preferredPath, String? destination}) {
     final namesToCheck = {
       ...names,
       if (preferredPath != null && path.dirname(preferredPath) == id.path) path.basename(preferredPath),
@@ -324,7 +366,11 @@ class _RepairDirectory {
         if (_repairPosix.mkdirAt(_fd, nativeName, 0x1c0) != 0) {
           throw _repairPosix.failure('reserve gallery page copy directory');
         }
-        final fd = _repairPosix.openAt(_fd, nativeName, _Darwin.openDirectory);
+        return _openCopyDirectory(name);
+      });
+
+  _RepairDirectory _openCopyDirectory(String name) => using((arena) {
+        final fd = _repairPosix.openAt(_fd, name.toNativeUtf8(allocator: arena), _Darwin.openDirectory);
         if (fd < 0) {
           throw _repairPosix.failure('open gallery page copy directory');
         }
@@ -341,8 +387,9 @@ class _RepairDirectory {
         return result == 0 ? 0 : _repairPosix.errno;
       });
 
-  int _openPage(String name, Arena arena) {
-    final fd = _repairPosix.openAt(_fd, name.toNativeUtf8(allocator: arena), _Darwin.openPage);
+  int _openPage(String name, Arena arena, {bool writable = false}) {
+    final flags = writable ? _Darwin.readWritePage : _Darwin.openPage;
+    final fd = _repairPosix.openAt(_fd, name.toNativeUtf8(allocator: arena), flags);
     if (fd < 0 && _repairPosix.errno != _Darwin.noEntry) {
       throw _repairPosix.failure('open gallery page');
     }
@@ -350,7 +397,7 @@ class _RepairDirectory {
   }
 
   int _createPage(String name) => using((arena) {
-        final fd = _repairPosix.createAt(_fd, name.toNativeUtf8(allocator: arena), _Darwin.createPage, 0x180);
+        final fd = _repairPosix.createAt(_fd, name.toNativeUtf8(allocator: arena), _Darwin.createReadWritePage, 0x180);
         if (fd < 0 && _repairPosix.errno != _Darwin.alreadyExists) {
           throw _repairPosix.failure('reserve gallery page');
         }
@@ -365,14 +412,19 @@ class _RepairDirectory {
 
   _RepairPublication? publish({
     required int pageCount,
-    required int serial,
     required String? storedPath,
     required String destination,
     required _RepairStage staged,
+    required String book,
+    required ImageData row,
   }) {
     requireCurrent();
-    final names = pageNames(pageCount, {if (storedPath != null) serial: storedPath});
-    if (issueFor(names[serial] ?? const [], preferredPath: storedPath, destination: destination) == null) {
+    final serial = row.serialNo;
+    final entries = pageEntries(pageCount, {if (storedPath != null) serial: storedPath});
+    if (entries.pending.contains(serial)) {
+      throw const _RepairTaskChanged();
+    }
+    if (issueFor(entries.names[serial] ?? const [], preferredPath: storedPath, destination: destination) == null) {
       return null;
     }
     final existing = _page(destination);
@@ -392,7 +444,7 @@ class _RepairDirectory {
       return null;
     }
     if (error == _Darwin.notSupported || error == _Darwin.operationNotSupported) {
-      return _publishByCopy(serial, destination, staged, existing);
+      return _RepairCopyPublication.publish(this, book, row, destination, staged, existing);
     }
     if (error != 0) {
       throw _RepairDiskFailure('publish gallery page', errno: error);
@@ -413,40 +465,24 @@ class _RepairDirectory {
     return publication;
   }
 
-  _RepairPublication? _publishByCopy(int serial, String destination, _RepairStage staged, _RepairFile? existing) {
-    final source = using((arena) => _openPage(staged.name, arena));
-    if (source < 0) {
-      throw const _RepairDiskFailure('staged gallery page disappeared');
+  _RepairPublication resumeCopy(int pageCount, int serial, String? storedPath, String book, _RepairCopyIntent expected) {
+    requireCurrent();
+    final entries = pageEntries(pageCount, {if (storedPath != null) serial: storedPath});
+    if (!entries.pending.contains(serial)) {
+      throw const _RepairTaskChanged();
     }
+    final copy = _RepairCopyPublication.open(this, serial, book);
     try {
-      if (_repairPosix.file(source, regular: true) != staged.file) {
-        throw const _RepairDiskFailure('staged gallery page changed');
+      if (!expected.matches(copy.intent)) {
+        throw const _RepairTaskChanged();
       }
+      copy.requireNoOtherPage(entries.names[serial] ?? const [], storedPath);
+      copy.resume();
       requireCurrent();
-      final pending = _createCopyDirectory('$_repairPendingCopyPrefix$serial');
-      final publication = _RepairCopyPublication(this, pending, serial, destination);
-      bool published = false;
-      try {
-        // Persist the presence of the copy before the page can gain bytes.
-        _syncCopyDirectory();
-        if (existing != null && !publication.displaceEmpty(existing)) {
-          return null;
-        }
-        if (!publication.copyFrom(source, staged.file)) {
-          return null;
-        }
-        publication.requirePreviousEmpty();
-        requireCurrent();
-        discardStage(staged);
-        published = true;
-        return publication;
-      } finally {
-        if (!published) {
-          publication.rollback();
-        }
-      }
-    } finally {
-      _repairPosix.close(source);
+      return copy;
+    } catch (_) {
+      copy.close();
+      rethrow;
     }
   }
 }
@@ -491,166 +527,6 @@ class _RepairRenamePublication implements _RepairPublication {
   }
 }
 
-class _RepairCopyPublication implements _RepairPublication {
-  static const _previousName = 'previous';
-  static const _incomingName = 'incoming';
-
-  final _RepairDirectory _directory;
-  final _RepairDirectory _pending;
-  final int _serial;
-  final String _destination;
-  int? _output;
-  _RepairFile? _written;
-  bool _displacedEmpty = false;
-
-  _RepairCopyPublication(this._directory, this._pending, this._serial, this._destination);
-
-  bool displaceEmpty(_RepairFile expected) {
-    final previous = using((arena) => _directory._openPage(_destination, arena));
-    if (previous < 0) {
-      return false;
-    }
-    try {
-      if (_repairPosix.file(previous, regular: true) != expected) {
-        return false;
-      }
-      if (!_moveToPending(_previousName)) {
-        return false;
-      }
-      // An exFAT empty file can change inode number on rename. Compare the
-      // new name to the held descriptor after moving the directory entry.
-      final moved = _repairPosix.file(previous, regular: true);
-      if (moved.size != 0 || _pending._page(_previousName) != moved) {
-        throw const _RepairDiskFailure('gallery page changed while saving previous file');
-      }
-      _displacedEmpty = true;
-      return true;
-    } finally {
-      _repairPosix.close(previous);
-    }
-  }
-
-  bool copyFrom(int source, _RepairFile staged) {
-    final output = _directory._createPage(_destination);
-    if (output < 0) {
-      return false;
-    }
-    _output = output;
-    final reserved = _repairPosix.file(output, regular: true);
-    if (reserved.size != 0 || _directory._page(_destination) != reserved) {
-      _repairPosix.close(output);
-      _output = null;
-      return false;
-    }
-    if (_repairPosix.copy(source, output, ffi.nullptr, _Darwin.copyData) != 0) {
-      throw _repairPosix.failure('copy gallery page without exclusive rename');
-    }
-    if (_repairPosix.sync(output) != 0) {
-      throw _repairPosix.failure('flush gallery page copy');
-    }
-    final written = _repairPosix.file(output, regular: true);
-    if (written.size != staged.size || _directory._page(_destination) != written || _repairPosix.file(source, regular: true) != staged) {
-      throw const _RepairDiskFailure('gallery page changed during copy');
-    }
-    _written = written;
-    return true;
-  }
-
-  void requirePreviousEmpty() {
-    if (_displacedEmpty && _pending._page(_previousName)?.size != 0) {
-      throw const _RepairDiskFailure('previous gallery page changed during repair');
-    }
-  }
-
-  @override
-  void finish() {
-    try {
-      requirePreviousEmpty();
-      if (_directory._page(_destination) != _written) {
-        throw const _RepairDiskFailure('published gallery page changed before verification');
-      }
-      _settle();
-    } finally {
-      _close();
-    }
-  }
-
-  @override
-  void rollback() {
-    try {
-      final output = _output;
-      if (output != null) {
-        final current = _repairPosix.file(output, regular: true);
-        if (_directory._page(_destination)?.id == current.id) {
-          if (_written != null && current != _written) {
-            throw const _RepairDiskFailure('gallery page changed before undoing copy');
-          }
-          if (_moveToPending(_incomingName)) {
-            // Verify the move before deleting our copy inside the private
-            // directory. Keep any entry that could have won a name race.
-            final moved = _repairPosix.file(output, regular: true);
-            if (moved.size != current.size || _pending._page(_incomingName) != moved) {
-              throw const _RepairDiskFailure('gallery page changed while undoing copy');
-            }
-            _pending._remove(_incomingName);
-          }
-        }
-      }
-      if (_displacedEmpty && _pending._page(_previousName)?.size == 0) {
-        // The original inode is kept in the backup. Recreate a zero-byte
-        // placeholder only if another writer has left the page name vacant.
-        final restored = _directory._createPage(_destination);
-        if (restored >= 0) {
-          _repairPosix.close(restored);
-        }
-      }
-      _settle();
-    } finally {
-      _close();
-    }
-  }
-
-  bool _moveToPending(String name) {
-    final error = _directory._renameTo(_destination, _pending, name, 0);
-    if (error == 0) {
-      return true;
-    }
-    if (error == _Darwin.noEntry) {
-      return false;
-    }
-    throw _RepairDiskFailure('move gallery page to repair directory', errno: error, unavailable: _isDisconnected(error));
-  }
-
-  void _settle() {
-    _directory._syncCopyDirectory();
-    final name = path.basename(_pending.id.path);
-    _pending.requireCurrent();
-    final error = _directory._removeCopyDirectory(name);
-    if (error == 0) {
-      return;
-    }
-    if (error != _Darwin.notEmpty && error != _Darwin.alreadyExists) {
-      throw _RepairDiskFailure('remove gallery page copy directory', errno: error, unavailable: _isDisconnected(error));
-    }
-    // A writer can still fill the displaced empty inode through an old
-    // descriptor. Keep it reachable under a hidden recovery name.
-    final recovery = '.jhentai-repair-saved-$_serial-${const Uuid().v4()}';
-    _pending.requireCurrent();
-    final renameError = _directory._rename(name, recovery, 0);
-    if (renameError != 0) {
-      throw _RepairDiskFailure('keep previous gallery page', errno: renameError, unavailable: _isDisconnected(renameError));
-    }
-  }
-
-  void _close() {
-    final output = _output;
-    if (output != null) {
-      _repairPosix.close(output);
-    }
-    _pending.close();
-  }
-}
-
 final _Darwin _repairPosix = _Darwin();
 
 /// Darwin declarations from sys/fcntl.h, sys/stat.h, stdio.h and copyfile.h.
@@ -660,12 +536,20 @@ class _Darwin {
   static const int openDirectory = _closeOnExec | _noFollow | 0x00100000;
   static const int openPage = _closeOnExec | _noFollow | 4; // O_NONBLOCK protects against FIFOs.
   static const int createPage = openPage | 1 | 0x200 | 0x800; // O_WRONLY | O_CREAT | O_EXCL.
+  static const int readWritePage = openPage | 2;
+  static const int createReadWritePage = readWritePage | 0x200 | 0x800;
   static const int copyData = 1 << 3;
+  static const int lockShared = 1;
+  static const int lockExclusive = 2;
+  static const int lockNonblocking = 4;
+  static const int xattrCreate = 2;
+  static const int xattrReplace = 4;
   static const int renameSwap = 2;
   static const int renameExclusive = 4;
   static const int removeDirectory = 0x0080; // AT_REMOVEDIR.
   static const int noEntry = 2;
   static const int alreadyExists = 17;
+  static const int wouldBlock = 35;
   static const int notSupported = 45;
   static const int notEmpty = 66;
   static const int operationNotSupported = 102;
@@ -674,24 +558,40 @@ class _Darwin {
 
   late final _errno = _system.lookupFunction<ffi.Pointer<ffi.Int> Function(), ffi.Pointer<ffi.Int> Function()>('__error', isLeaf: true);
   late final open = _system.lookupFunction<ffi.Int Function(ffi.Pointer<Utf8>, ffi.Int), int Function(ffi.Pointer<Utf8>, int)>('open');
-  late final openAt = _system.lookupFunction<ffi.Int Function(ffi.Int, ffi.Pointer<Utf8>, ffi.Int), int Function(int, ffi.Pointer<Utf8>, int)>('openat');
-  late final createAt = _system
-      .lookupFunction<ffi.Int Function(ffi.Int, ffi.Pointer<Utf8>, ffi.Int, ffi.VarArgs<(ffi.Int,)>), int Function(int, ffi.Pointer<Utf8>, int, int)>('openat');
+  late final openAt =
+      _system.lookupFunction<ffi.Int Function(ffi.Int, ffi.Pointer<Utf8>, ffi.Int), int Function(int, ffi.Pointer<Utf8>, int)>('openat');
+  late final createAt = _system.lookupFunction<ffi.Int Function(ffi.Int, ffi.Pointer<Utf8>, ffi.Int, ffi.VarArgs<(ffi.Int,)>),
+      int Function(int, ffi.Pointer<Utf8>, int, int)>('openat');
   late final close = _system.lookupFunction<ffi.Int Function(ffi.Int), int Function(int)>('close');
   late final sync = _system.lookupFunction<ffi.Int Function(ffi.Int), int Function(int)>('fsync');
+  late final flock = _system.lookupFunction<ffi.Int Function(ffi.Int, ffi.Int), int Function(int, int)>('flock');
   late final _fstat = _system.lookupFunction<ffi.Int Function(ffi.Int, ffi.Pointer<_DarwinStat>), int Function(int, ffi.Pointer<_DarwinStat>)>(
       ffi.Abi.current() == ffi.Abi.macosX64 ? 'fstat\$INODE64' : 'fstat');
-  late final _stat =
-      _system.lookupFunction<ffi.Int Function(ffi.Pointer<Utf8>, ffi.Pointer<_DarwinStat>), int Function(ffi.Pointer<Utf8>, ffi.Pointer<_DarwinStat>)>(
-          ffi.Abi.current() == ffi.Abi.macosX64 ? 'stat\$INODE64' : 'stat');
+  late final _stat = _system.lookupFunction<ffi.Int Function(ffi.Pointer<Utf8>, ffi.Pointer<_DarwinStat>),
+      int Function(ffi.Pointer<Utf8>, ffi.Pointer<_DarwinStat>)>(ffi.Abi.current() == ffi.Abi.macosX64 ? 'stat\$INODE64' : 'stat');
   late final read =
       _system.lookupFunction<ffi.IntPtr Function(ffi.Int, ffi.Pointer<ffi.Uint8>, ffi.Size), int Function(int, ffi.Pointer<ffi.Uint8>, int)>('read');
-  late final copy = _system
-      .lookupFunction<ffi.Int Function(ffi.Int, ffi.Int, ffi.Pointer<ffi.Void>, ffi.Uint32), int Function(int, int, ffi.Pointer<ffi.Void>, int)>('fcopyfile');
+  late final readAt = _system.lookupFunction<ffi.IntPtr Function(ffi.Int, ffi.Pointer<ffi.Uint8>, ffi.Size, ffi.Int64),
+      int Function(int, ffi.Pointer<ffi.Uint8>, int, int)>('pread');
+  late final writeAt = _system.lookupFunction<ffi.IntPtr Function(ffi.Int, ffi.Pointer<ffi.Uint8>, ffi.Size, ffi.Int64),
+      int Function(int, ffi.Pointer<ffi.Uint8>, int, int)>('pwrite');
+  late final copy = _system.lookupFunction<ffi.Int Function(ffi.Int, ffi.Int, ffi.Pointer<ffi.Void>, ffi.Uint32),
+      int Function(int, int, ffi.Pointer<ffi.Void>, int)>('fcopyfile');
   late final renameAt = _system.lookupFunction<ffi.Int Function(ffi.Int, ffi.Pointer<Utf8>, ffi.Int, ffi.Pointer<Utf8>, ffi.Uint32),
       int Function(int, ffi.Pointer<Utf8>, int, ffi.Pointer<Utf8>, int)>('renameatx_np');
-  late final unlinkAt = _system.lookupFunction<ffi.Int Function(ffi.Int, ffi.Pointer<Utf8>, ffi.Int), int Function(int, ffi.Pointer<Utf8>, int)>('unlinkat');
-  late final mkdirAt = _system.lookupFunction<ffi.Int Function(ffi.Int, ffi.Pointer<Utf8>, ffi.Uint16), int Function(int, ffi.Pointer<Utf8>, int)>('mkdirat');
+  late final unlinkAt =
+      _system.lookupFunction<ffi.Int Function(ffi.Int, ffi.Pointer<Utf8>, ffi.Int), int Function(int, ffi.Pointer<Utf8>, int)>('unlinkat');
+  late final mkdirAt =
+      _system.lookupFunction<ffi.Int Function(ffi.Int, ffi.Pointer<Utf8>, ffi.Uint16), int Function(int, ffi.Pointer<Utf8>, int)>('mkdirat');
+  late final _getAttrList = _system.lookupFunction<
+      ffi.Int Function(ffi.Int, ffi.Pointer<_DarwinAttrList>, ffi.Pointer<ffi.Uint32>, ffi.Size, ffi.UnsignedLong),
+      int Function(int, ffi.Pointer<_DarwinAttrList>, ffi.Pointer<ffi.Uint32>, int, int)>('fgetattrlist');
+  late final getXattr = _system.lookupFunction<ffi.IntPtr Function(ffi.Int, ffi.Pointer<Utf8>, ffi.Pointer<ffi.Uint8>, ffi.Size, ffi.Uint32, ffi.Int),
+      int Function(int, ffi.Pointer<Utf8>, ffi.Pointer<ffi.Uint8>, int, int, int)>('fgetxattr');
+  late final setXattr = _system.lookupFunction<ffi.Int Function(ffi.Int, ffi.Pointer<Utf8>, ffi.Pointer<Utf8>, ffi.Size, ffi.Uint32, ffi.Int),
+      int Function(int, ffi.Pointer<Utf8>, ffi.Pointer<Utf8>, int, int, int)>('fsetxattr');
+  late final removeXattr =
+      _system.lookupFunction<ffi.Int Function(ffi.Int, ffi.Pointer<Utf8>, ffi.Int), int Function(int, ffi.Pointer<Utf8>, int)>('fremovexattr');
 
   int get errno => _errno().value;
 
@@ -699,6 +599,21 @@ class _Darwin {
     final code = errno;
     return _RepairDiskFailure(operation, errno: code, unavailable: (directory && code == noEntry) || _isDisconnected(code));
   }
+
+  String volumeUuid(int fd) => using((arena) {
+        final request = arena<_DarwinAttrList>();
+        request.ref.bitmapCount = 5; // ATTR_BIT_MAP_COUNT.
+        request.ref.volume = 0x80040000; // ATTR_VOL_INFO | ATTR_VOL_UUID.
+        final result = arena<ffi.Uint32>(5);
+        if (_getAttrList(fd, request, result, 20, 0) != 0) {
+          throw failure('read repair volume UUID');
+        }
+        final uuid = (result + 1).cast<ffi.Uint8>().asTypedList(16);
+        if (result.value != 20 || uuid.every((byte) => byte == 0)) {
+          throw const _RepairDiskFailure('repair volume has no UUID');
+        }
+        return uuid.map((byte) => byte.toRadixString(16).padLeft(2, '0')).join();
+      });
 
   int? volumeDevice(String path) => using((arena) {
         final stat = arena<_DarwinStat>();
@@ -723,8 +638,26 @@ class _Darwin {
         if (regular && data.mode & 0xf000 != 0x8000) {
           throw const _RepairDiskFailure('gallery page is not a regular file');
         }
-        return (id: (device: data.device, inode: data.inode, bornSeconds: data.bornSeconds, bornNanoseconds: data.bornNanoseconds), size: data.size);
+        return (
+          id: (device: data.device, inode: data.inode, bornSeconds: data.bornSeconds, bornNanoseconds: data.bornNanoseconds),
+          size: data.size,
+          modifiedSeconds: data.accessModificationChangeTimes[2],
+          modifiedNanoseconds: data.accessModificationChangeTimes[3],
+        );
       });
+}
+
+final class _DarwinAttrList extends ffi.Struct {
+  @ffi.Uint16()
+  external int bitmapCount;
+  @ffi.Uint16()
+  external int reserved;
+  @ffi.Uint32()
+  external int common;
+  @ffi.Uint32()
+  external int volume;
+  @ffi.Array(3)
+  external ffi.Array<ffi.Uint32> remaining;
 }
 
 /// Darwin's 64-bit-inode struct stat, including the unused fields needed to

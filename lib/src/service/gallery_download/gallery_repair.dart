@@ -2,7 +2,7 @@ part of 'gallery_download_service.dart';
 
 enum GalleryRepairCheckStatus { checked, directoryUnavailable, ioError, taskChanged, busy }
 
-enum GalleryRepairIssueKind { missing, empty }
+enum GalleryRepairIssueKind { missing, empty, interrupted }
 
 class GalleryRepairIssue {
   /// The original page number, starting at one.
@@ -72,15 +72,18 @@ class _RepairScope {
   _RepairScope(this.gallery, this.root, this.pathRevision)
       : galleryRevision = gallery._repairRevision,
         originals = gallery.downloadOriginalImage;
+
+  String get book => jsonEncode([gallery.gid, gallery.token, gallery.pageCount, gallery.insertTime, originals]);
 }
 
 class _RepairConfirmation {
   final _GalleryRepair owner;
   final _RepairScope scope;
   final _RepairDirectoryId directory;
+  final Map<int, _RepairCopyIntent> interrupted;
   bool used = false;
 
-  _RepairConfirmation(this.owner, this.scope, this.directory);
+  _RepairConfirmation(this.owner, this.scope, this.directory, this.interrupted);
 }
 
 typedef _RepairScan = ({_RepairDiskScan disk, Map<int, ImageData> rows});
@@ -181,7 +184,7 @@ class _GalleryRepair {
         gallery,
         GalleryRepairCheckStatus.checked,
         issues: result.disk.issues,
-        confirmation: result.disk.issues.isEmpty ? null : _RepairConfirmation(this, scope, result.disk.directory),
+        confirmation: result.disk.issues.isEmpty ? null : _RepairConfirmation(this, scope, result.disk.directory, result.disk.interrupted),
       );
     } catch (e, st) {
       return GalleryRepairCheck._(gallery, _checkError(scope, e, st));
@@ -202,7 +205,7 @@ class _GalleryRepair {
     };
     final storedPaths = _storedPaths(rows);
     final paths = _paths(scope, row!, storedPaths.values);
-    final disk = await _scanRepairDisk(scope.root, paths, gallery.pageCount, storedPaths, expected: expected);
+    final disk = await _scanRepairDisk(scope.root, paths, gallery.pageCount, storedPaths, scope.book, expected: expected);
     _requireCurrent(scope);
     return (disk: disk, rows: rows);
   }
@@ -286,7 +289,13 @@ class _GalleryRepair {
         _requireCurrent(scope);
         final page = issue.pageNumber;
         final serial = page - 1;
-        if (!issuesNow.contains(page) || !await _stillNeedsRepair(confirmation.directory, check.pageCount, serial, paths[serial])) {
+        final interrupted = confirmation.interrupted[serial];
+        final currentCopy = fresh.disk.interrupted[serial];
+        if (interrupted == null ? currentCopy != null : !interrupted.matches(currentCopy)) {
+          throw const _RepairTaskChanged();
+        }
+        if (!issuesNow.contains(page) ||
+            (interrupted == null && !await _stillNeedsRepair(confirmation.directory, check.pageCount, serial, paths[serial]))) {
           present.add(page);
         } else {
           _requireCurrent(scope);
@@ -295,12 +304,13 @@ class _GalleryRepair {
           }
           temporary ??= await io.Directory.systemTemp.createTemp('jhentai-repair-');
           _requireCurrent(scope);
-          final staged = await source.stage(serial, fresh.rows[serial], io.File(path.join(temporary.path, 'image.part')));
+          final staged =
+              interrupted == null ? await source.stage(serial, fresh.rows[serial], io.File(path.join(temporary.path, 'image.part'))) : null;
           if (cancelToken.isCancelled) {
             break;
           }
-          if (staged != null) {
-            final written = await _commitPage(confirmation, serial, paths[serial], staged, cancelToken);
+          if (staged != null || interrupted != null) {
+            final written = await _commitPage(confirmation, serial, paths[serial], staged, temporary.path, cancelToken);
             if (!written && cancelToken.isCancelled) {
               break;
             }
@@ -364,11 +374,15 @@ class _GalleryRepair {
     _RepairConfirmation confirmation,
     int serial,
     String? storedPath,
-    _StagedRepairPage staged,
+    _StagedRepairPage? staged,
+    String temporaryPath,
     CancelToken cancelToken,
   ) async {
     final scope = confirmation.scope;
     final gallery = scope.gallery;
+    final interrupted = confirmation.interrupted[serial];
+    final name = interrupted?.destination ?? staged!.name;
+    final preparedImage = interrupted?.image ?? staged!.image;
     Future<bool> write() async {
       _requireCurrent(scope);
       if (cancelToken.isCancelled) {
@@ -377,17 +391,12 @@ class _GalleryRepair {
       final row = ImageData(
         gid: gallery.gid,
         serialNo: serial,
-        url: staged.image.url,
-        originalImageUrl: staged.image.originalImageUrl,
-        path: path.relative(path.join(confirmation.directory.path, staged.name), from: pathService.getVisibleDir().path),
-        imageHash: staged.image.imageHash ?? '',
+        url: preparedImage.url,
+        originalImageUrl: preparedImage.originalImageUrl,
+        path: path.relative(path.join(confirmation.directory.path, name), from: pathService.getVisibleDir().path),
+        imageHash: preparedImage.imageHash ?? '',
         downloadStatusIndex: DownloadStatus.downloaded.index,
       );
-      final galleryRow = await GalleryDao.selectGallery(gallery.gid, taskId: gallery._databaseTaskId);
-      _requireCurrentRow(scope, galleryRow);
-      final rows = await GalleryImageDao.selectImagesByGalleryId(gallery.gid);
-      _requireCurrent(scope);
-
       final directory = _RepairDirectory.open(confirmation.directory.path, expected: confirmation.directory);
       _RepairStage? diskStage;
       _RepairStage? metadataStage;
@@ -395,11 +404,17 @@ class _GalleryRepair {
       _RepairPublication? publication;
       bool metadataPublished = false;
       try {
-        final ready = await _stageRepairFile(directory, staged.file.path);
-        diskStage = ready;
+        directory.lock(exclusive: true);
+        final galleryRow = await GalleryDao.selectGallery(gallery.gid, taskId: gallery._databaseTaskId);
+        _requireCurrentRow(scope, galleryRow);
+        final rows = await GalleryImageDao.selectImagesByGalleryId(gallery.gid);
+        _requireCurrent(scope);
+        if (staged != null) {
+          diskStage = await _stageRepairFile(directory, staged.file.path);
+        }
         _requireCurrent(scope);
         final (expected: previousMetadata, staged: readyMetadata, backup: backup) =
-            await _stageRepairMetadata(directory, staged.file.parent.path, galleryRow!, rows, row);
+            await _stageRepairMetadata(directory, temporaryPath, galleryRow!, rows, row);
         metadataStage = readyMetadata;
         metadataBackup = backup;
         _requireCurrent(scope);
@@ -421,13 +436,18 @@ class _GalleryRepair {
             if (cancelToken.isCancelled) {
               throw const _RepairPageAlreadyPresent();
             }
-            publication = directory.publish(
-              pageCount: gallery.pageCount,
-              serial: serial,
-              storedPath: storedPath,
-              destination: staged.name,
-              staged: ready,
-            );
+            if (interrupted == null) {
+              publication = directory.publish(
+                pageCount: gallery.pageCount,
+                storedPath: storedPath,
+                destination: name,
+                staged: diskStage!,
+                book: scope.book,
+                row: row,
+              );
+            } else {
+              publication = directory.resumeCopy(gallery.pageCount, serial, storedPath, scope.book, interrupted);
+            }
             if (publication == null) {
               throw const _RepairPageAlreadyPresent();
             }
@@ -494,6 +514,7 @@ class _GalleryRepair {
   static GalleryRepairResultStatus _repairError(GalleryRepairCheckStatus status) => switch (status) {
         GalleryRepairCheckStatus.directoryUnavailable => GalleryRepairResultStatus.directoryUnavailable,
         GalleryRepairCheckStatus.taskChanged => GalleryRepairResultStatus.taskChanged,
+        GalleryRepairCheckStatus.busy => GalleryRepairResultStatus.busy,
         _ => GalleryRepairResultStatus.ioError,
       };
 
@@ -505,6 +526,9 @@ class _GalleryRepair {
       _requireCurrent(scope);
     } on _RepairTaskChanged {
       return GalleryRepairCheckStatus.taskChanged;
+    }
+    if (error is _RepairDiskBusy) {
+      return GalleryRepairCheckStatus.busy;
     }
     final int? code = error is io.FileSystemException ? error.osError?.errorCode : null;
     if (error is _RepairDiskFailure && error.unavailable || code == _Darwin.noEntry || _isDisconnected(code)) {
@@ -559,8 +583,12 @@ bool _isPageName(String name, int serial) =>
 Future<bool> _stillNeedsRepair(_RepairDirectoryId id, int pageCount, int serial, String? storedPath) => Isolate.run(() {
       final directory = _RepairDirectory.open(id.path, expected: id);
       try {
-        final names = directory.pageNames(pageCount, {if (storedPath != null) serial: storedPath});
-        final issue = directory.issueFor(names[serial] ?? const [], preferredPath: storedPath);
+        directory.lock(exclusive: false);
+        final entries = directory.pageEntries(pageCount, {if (storedPath != null) serial: storedPath});
+        if (entries.pending.contains(serial)) {
+          throw const _RepairTaskChanged();
+        }
+        final issue = directory.issueFor(entries.names[serial] ?? const [], preferredPath: storedPath);
         directory.requireCurrent();
         return issue != null;
       } finally {

@@ -218,6 +218,184 @@ void main() {
     }
   }, skip: !Platform.isMacOS);
 
+  test('exFAT resumes an interrupted first byte after remount and retries a failed SQLite commit', () async {
+    final volume = await _TestExfatVolume.create(root, 'resume');
+    downloads = volume.mount;
+    downloadSetting.downloadPath.value = downloads.path;
+    final row = await insertGallery(pages: 2);
+    final directory = await createDirectory(row);
+    final cover = await addRow(directory, 0);
+    final healthy = await page(directory, 0).writeAsBytes(_healthy);
+    final metadata = await File(path.join(directory.path, 'metadata')).writeAsString(jsonEncode({
+      'gallery': row.toJson(),
+      'images': jsonEncode([GalleryImage.fromImageData(cover).toJson(), null]),
+    }));
+    final payload = await File('test/fixtures/single_image_save/still.avif').readAsBytes();
+    final digest = sha256.convert(payload);
+    final image = GalleryImage(url: '${network.origin}/regular/1.jpg', originalImageUrl: '${network.origin}/fullimg.php?page=1');
+    final target = page(directory, 1);
+    final pending = await _installInterruptedCopy(volume, row, target, 1, image, payload, firstByte: true);
+    final previous = await File(path.join(pending.path, 'previous')).create();
+    final prefix = await target.readAsBytes();
+    expect(prefix, payload.take(1).toList());
+    final originalMetadata = await _fileHash(metadata);
+    final journal = File(path.join(pending.path, 'journal'));
+    final originalJournal = await _fileHash(journal);
+
+    final uuid = volume.uuid;
+    await volume.detach();
+    // Take another disk number before reattaching the original volume.
+    await _TestExfatVolume.create(root, 'other');
+    await volume.attach();
+    expect(volume.uuid, uuid);
+    await service.doInitBean();
+    final gallery = service.galleries.single;
+    final check = await service.checkGalleryRepair(gallery);
+    expect(check.status, GalleryRepairCheckStatus.checked);
+    expect(check.issues.map((issue) => (issue.pageNumber, issue.kind)), [(2, GalleryRepairIssueKind.interrupted)]);
+    expect(await target.readAsBytes(), prefix);
+    expect(await _fileHash(journal), originalJournal);
+    expect(await _fileHash(metadata), originalMetadata);
+    expect(await GalleryImageDao.selectImagesByGalleryId(_gid), [cover]);
+
+    final otherProcess = await Process.start('/usr/bin/perl', [
+      '-MFcntl=:flock',
+      '-e',
+      r'$|=1; open my $dir,"<",$ARGV[0] or die $!; flock $dir,LOCK_EX or die $!; print "locked\n"; <STDIN>;',
+      directory.path,
+    ]);
+    try {
+      expect(await otherProcess.stdout.transform(utf8.decoder).transform(const LineSplitter()).first, 'locked');
+      expect((await service.repairGalleryPages(check)).status, GalleryRepairResultStatus.busy);
+      expect((await service.checkGalleryRepair(gallery)).status, GalleryRepairCheckStatus.busy);
+      expect(await target.readAsBytes(), prefix);
+      expect(await _fileHash(journal), originalJournal);
+    } finally {
+      await otherProcess.stdin.close();
+      expect(await otherProcess.exitCode, 0);
+    }
+
+    await appDb.customStatement('PRAGMA foreign_keys = ON');
+    await appDb.customStatement('CREATE TABLE repair_parent (id INTEGER PRIMARY KEY)');
+    await appDb.customStatement('CREATE TABLE repair_child (id INTEGER REFERENCES repair_parent(id) DEFERRABLE INITIALLY DEFERRED)');
+    await appDb.customStatement('CREATE TRIGGER repair_guard AFTER INSERT ON image BEGIN INSERT INTO repair_child VALUES (NEW.gid); END');
+    final failed = await service.repairGalleryPages(await service.checkGalleryRepair(gallery));
+    expect(failed.status, GalleryRepairResultStatus.ioError);
+    expect(failed.failedPageNumbers, [2]);
+    expect(failed.verification?.issues.single.kind, GalleryRepairIssueKind.interrupted);
+    expect(await _fileHash(target), digest);
+    expect(await _fileHash(metadata), originalMetadata);
+    expect(await _fileHash(journal), originalJournal);
+    expect(await GalleryImageDao.selectImagesByGalleryId(_gid), [cover]);
+    await appDb.customStatement('DROP TRIGGER repair_guard');
+
+    final result = await service.repairGalleryPages(await service.checkGalleryRepair(gallery));
+    expect(result.status, GalleryRepairResultStatus.completed);
+    expect(result.restoredPageNumbers, [2]);
+    expect(result.verification?.issues, isEmpty);
+    expect(await target.length(), payload.length);
+    expect(await _fileHash(target), digest);
+    expect(await pending.exists(), isFalse);
+    expect(await previous.exists(), isFalse);
+    expect(await healthy.readAsBytes(), _healthy);
+    expect(network.requests, isEmpty);
+    final repaired = (await GalleryImageDao.selectImagesByGalleryId(_gid)).last;
+    expect(repaired.serialNo, 1);
+    expect(repaired.originalImageUrl, image.originalImageUrl);
+
+    await service.deleteGallery(gallery, deleteImages: false);
+    await Get.delete<GalleryDownloadService>(force: true);
+    await appDb.close();
+    appDb = AppDb();
+    service = GalleryDownloadService();
+    await service.doInitBean();
+    expect(await service.restoreTasks(), 1);
+    expect(await GalleryImageDao.selectImagesByGalleryId(_gid), [cover, repaired]);
+    final restored = await service.galleries.single.imageAt(1);
+    final restoredPath = DownloadPathResolver.computeImageDownloadAbsolutePathFromRelativePath(restored!.path!);
+    expect(await _fileHash(File(path.normalize(restoredPath))), digest);
+  }, skip: !Platform.isMacOS);
+
+  test('exFAT preserves an unknown replacement and accepts an exact manually supplied page without rewriting it', () async {
+    final volume = await _TestExfatVolume.create(root, 'manual');
+    downloads = volume.mount;
+    downloadSetting.downloadPath.value = downloads.path;
+    final row = await insertGallery(pages: 1);
+    final directory = await createDirectory(row);
+    final target = page(directory, 0);
+    final payload = await File('test/fixtures/single_image_save/still.avif').readAsBytes();
+    final image = GalleryImage(url: '${network.origin}/regular/0.jpg', originalImageUrl: '${network.origin}/fullimg.php?page=0');
+    final pending = await _installInterruptedCopy(volume, row, target, 0, image, payload);
+    final journal = File(path.join(pending.path, 'journal'));
+    final trustedJournal = await journal.readAsString();
+    await service.doInitBean();
+    final gallery = service.galleries.single;
+    final confirmation = await service.checkGalleryRepair(gallery);
+    expect(confirmation.issues.single.kind, GalleryRepairIssueKind.interrupted);
+
+    // A new inode must stay untouched even when its bytes form the same prefix.
+    final originalTag = (await _command('/usr/bin/xattr', ['-p', 'com.jhentai.repair-copy', target.path])).trim();
+    final replacement = await File(path.join(directory.path, 'replacement')).writeAsBytes(await target.readAsBytes());
+    await target.delete();
+    await replacement.rename(target.path);
+    final unknown = await _fileHash(target);
+    expect((await service.repairGalleryPages(confirmation)).status, GalleryRepairResultStatus.ioError);
+    expect((await service.checkGalleryRepair(gallery)).status, GalleryRepairCheckStatus.ioError);
+    expect(await _fileHash(target), unknown);
+    expect(await journal.readAsString(), trustedJournal);
+    expect(await GalleryImageDao.selectImagesByGalleryId(_gid), isEmpty);
+
+    await _command('/usr/bin/xattr', ['-w', 'com.jhentai.repair-copy', originalTag, target.path]);
+    expect((await service.checkGalleryRepair(gallery)).status, GalleryRepairCheckStatus.ioError);
+    expect(await _fileHash(target), unknown);
+
+    await target.writeAsBytes(payload);
+    // A journal from a different volume leaves both the page and records alone.
+    await journal.writeAsString(trustedJournal.replaceFirst(volume.uuid, '11111111111111111111111111111111'));
+    expect((await service.checkGalleryRepair(gallery)).status, GalleryRepairCheckStatus.ioError);
+    expect(await _fileHash(target), sha256.convert(payload));
+
+    final unknownMarker = await journal.rename(path.join(pending.path, 'unknown-journal'));
+    expect((await service.checkGalleryRepair(gallery)).status, GalleryRepairCheckStatus.ioError);
+    expect(await unknownMarker.exists(), isTrue);
+    expect(await _fileHash(target), sha256.convert(payload));
+
+    await journal.writeAsString(trustedJournal);
+    final before = await _command('/usr/bin/stat', ['-f', '%i %Fm', target.path]);
+    final exact = await service.checkGalleryRepair(gallery);
+    expect(exact.issues.single.kind, GalleryRepairIssueKind.interrupted);
+    final result = await service.repairGalleryPages(exact);
+    expect(result.restoredPageNumbers, [1]);
+    expect(result.verification?.issues, isEmpty);
+    expect(await _fileHash(target), sha256.convert(payload));
+    expect(await _command('/usr/bin/stat', ['-f', '%i %Fm', target.path]), before);
+    expect(await pending.exists(), isFalse);
+    expect(network.requests, isEmpty);
+  }, skip: !Platform.isMacOS);
+
+  test('exFAT repairs missing and zero-byte pages at their regular names', () async {
+    final volume = await _TestExfatVolume.create(root, 'fresh');
+    downloads = volume.mount;
+    downloadSetting.downloadPath.value = downloads.path;
+    final row = await insertGallery(pages: 3);
+    final directory = await createDirectory(row);
+    await page(directory, 0).writeAsBytes(_healthy);
+    await page(directory, 2).create();
+    network.imageBytes = await File('test/fixtures/single_image_save/still.avif').readAsBytes();
+    await service.doInitBean();
+    final gallery = service.galleries.single;
+    final check = await service.checkGalleryRepair(gallery);
+    expect(check.issues.map((issue) => issue.kind), [GalleryRepairIssueKind.missing, GalleryRepairIssueKind.empty]);
+    final result = await service.repairGalleryPages(check);
+    expect(result.status, GalleryRepairResultStatus.completed);
+    expect(result.restoredPageNumbers, [2, 3]);
+    expect(result.verification?.issues, isEmpty);
+    expect(await page(directory, 0).readAsBytes(), _healthy);
+    expect(await page(directory, 1).readAsBytes(), network.imageBytes);
+    expect(await page(directory, 2).readAsBytes(), network.imageBytes);
+    expect(directory.listSync().any((entry) => path.basename(entry.path).startsWith('.jhentai-repair-pending-')), isFalse);
+  }, skip: !Platform.isMacOS);
+
   test('failure to publish restore metadata rolls back the page and allows retry', () async {
     final row = await insertGallery(pages: 1);
     final directory = await createDirectory(row);
@@ -584,6 +762,85 @@ Future<void> _chflags(File file, String flags) async {
 }
 
 Future<Digest> _fileHash(File file) async => sha256.convert(await file.readAsBytes());
+
+Future<String> _command(String executable, List<String> args) async {
+  final result = await Process.run(executable, args);
+  expect(result.exitCode, 0, reason: '$executable $args\n${result.stdout}\n${result.stderr}');
+  return result.stdout as String;
+}
+
+class _TestExfatVolume {
+  final Directory mount;
+  final String image;
+  String? _device;
+  late String uuid;
+
+  _TestExfatVolume(this.mount, this.image);
+
+  static Future<_TestExfatVolume> create(Directory root, String name) async {
+    final mount = await Directory(path.join(root.path, name)).create();
+    final volume = _TestExfatVolume(mount, path.join(root.path, '$name.sparseimage'));
+    await _command('/usr/bin/hdiutil',
+        ['create', '-size', '96m', '-layout', 'MBRSPUD', '-fs', 'ExFAT', '-volname', 'JHREPAIR', '-type', 'SPARSE', volume.image]);
+    addTearDown(volume.detach);
+    await volume.attach();
+    return volume;
+  }
+
+  Future<void> attach() async {
+    final result = await _command('/usr/bin/hdiutil', ['attach', '-nobrowse', '-noautoopen', '-mountpoint', mount.path, '-plist', image]);
+    _device = RegExp(r'<string>(/dev/disk\d+)</string>').firstMatch(result)!.group(1)!;
+    final info = await _command('/usr/sbin/diskutil', ['info', '-plist', mount.path]);
+    uuid = RegExp(r'<key>VolumeUUID</key>\s*<string>([0-9A-Fa-f-]+)</string>').firstMatch(info)!.group(1)!.toLowerCase().replaceAll('-', '');
+  }
+
+  Future<void> detach() async {
+    if (_device case final device?) {
+      await _command('/usr/bin/hdiutil', ['detach', device]);
+      _device = null;
+    }
+  }
+}
+
+Future<Directory> _installInterruptedCopy(
+  _TestExfatVolume volume,
+  GalleryDownloadedData row,
+  File target,
+  int serial,
+  GalleryImage image,
+  List<int> payload, {
+  bool firstByte = false,
+}) async {
+  const nonce = '79dc6240-bee9-4725-88d3-9c136893edf4';
+  final directory = target.parent;
+  final pending = await Directory(path.join(directory.path, '.jhentai-repair-pending-$serial')).create();
+  await File(path.join(pending.path, 'source')).writeAsBytes(payload, flush: true);
+  final (directoryStamp, directoryNanoseconds) = await _creationStamp(directory, '%i:%FB');
+  await File(path.join(pending.path, 'journal')).writeAsString(
+      jsonEncode({
+        'version': 1,
+        'book': jsonEncode([row.gid, row.token, row.pageCount, row.insertTime, row.downloadOriginalImage]),
+        'volume': volume.uuid,
+        'directory': '$directoryStamp:$directoryNanoseconds',
+        'nonce': nonce,
+        'destination': path.basename(target.path),
+        'length': payload.length,
+        'sha256': sha256.convert(payload).toString(),
+        'image': image.toJson(),
+      }),
+      flush: true);
+  await target.writeAsBytes(payload.take(firstByte ? 1 : 32).toList(), flush: true);
+  final (stamp, createdNanoseconds) = await _creationStamp(target, '%i:%FB');
+  final (inode, createdSeconds) = (stamp.split(':')[0], stamp.split(':')[1]);
+  final owner = '$nonce:$createdSeconds:$createdNanoseconds:${firstByte ? 'empty' : inode}';
+  await _command('/usr/bin/xattr', ['-w', 'com.jhentai.repair-copy', owner, target.path]);
+  return pending;
+}
+
+Future<(String, int)> _creationStamp(FileSystemEntity entity, String format) async {
+  final fields = (await _command('/usr/bin/stat', ['-f', format, entity.path])).trim().split('.');
+  return (fields[0], int.parse(fields[1]));
+}
 
 class _TestLog extends LogService {
   @override
