@@ -48,7 +48,7 @@ mixin GridBasePage on StatelessWidget implements Scroll2TopPageMixin {
       centerTitle: true,
       leading: styleSetting.isInV2Layout
           ? IconButton(
-              icon: isRouteAtTop(Routes.download) ? const Icon(Icons.arrow_back) : Icon(Icons.menu, size: 20),
+              icon: isRouteAtTop(Routes.download) ? const Icon(Icons.arrow_back) : const Icon(Icons.menu, size: 20),
               onPressed: () {
                 if (isRouteAtTop(Routes.download)) {
                   backRoute(currentRoute: Routes.download);
@@ -150,23 +150,21 @@ mixin GridBasePage on StatelessWidget implements Scroll2TopPageMixin {
     return null;
   }
 
+  Widget buildGridFocusTarget(Widget tile, VoidCallback? onActivate) => tile;
+
   List<DraggableGridItem> getChildren(BuildContext context) {
     if (state.isAtRoot) {
-      return state.allRootGroups
-          .map((groupName) => DraggableGridItem(
-                child: groupBuilder(context, groupName, state.inEditMode),
-                isDraggable: state.inEditMode,
-              ))
-          .toList();
+      return state.allRootGroups.map((groupName) {
+        final tile = groupBuilder(context, groupName, state.inEditMode);
+        return DraggableGridItem(child: buildGridFocusTarget(tile, tile.onTap), isDraggable: state.inEditMode);
+      }).toList();
     }
 
-    DraggableGridItem returnWidget = DraggableGridItem(
-      child: ReturnWidget(
-        onTap: () {
-          state.inEditMode = false;
-          logic.backGroup();
-        },
-      ),
+    final back = ReturnWidget(
+      onTap: () {
+        state.inEditMode = false;
+        logic.backGroup();
+      },
     );
 
     List<DraggableGridItem> galleryWidgets = state.currentGalleryObjects
@@ -176,14 +174,17 @@ mixin GridBasePage on StatelessWidget implements Scroll2TopPageMixin {
               global: false,
               init: logic,
               id: '${logic.galleryId}::${gallery.gid}',
-              builder: (_) => galleryBuilder(context, gallery, state.inEditMode),
+              builder: (_) {
+                final tile = galleryBuilder(context, gallery, state.inEditMode);
+                return buildGridFocusTarget(tile, tile.onTapWidget);
+              },
             ),
             isDraggable: state.inEditMode,
           ),
         )
         .toList();
 
-    return [returnWidget, ...galleryWidgets];
+    return [DraggableGridItem(child: buildGridFocusTarget(back, back.onTap)), ...galleryWidgets];
   }
 
   GridGroup groupBuilder(BuildContext context, String groupName, bool inEditMode);

@@ -1,0 +1,263 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:get/get.dart';
+
+import '../../../../service/gallery_download/gallery_download_service.dart';
+import '../../../../service/log.dart';
+import '../../../../widget/eh_download_dialog.dart';
+import 'gallery_download_page_logic_mixin.dart';
+import 'gallery_download_selection.dart';
+
+class GalleryDownloadFocusTarget extends StatelessWidget {
+  const GalleryDownloadFocusTarget({super.key, required this.onActivate, required this.child});
+
+  final VoidCallback onActivate;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Focus(
+      onKeyEvent: (node, event) {
+        if (node.hasPrimaryFocus &&
+            event is KeyDownEvent &&
+            (event.logicalKey == LogicalKeyboardKey.enter || event.logicalKey == LogicalKeyboardKey.space)) {
+          onActivate();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: Builder(
+          builder: (context) => DecoratedBox(
+                position: DecorationPosition.foreground,
+                decoration: BoxDecoration(
+                  border: Focus.of(context).hasPrimaryFocus ? Border.all(color: Theme.of(context).colorScheme.primary, width: 2) : null,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: child,
+              )),
+    );
+  }
+}
+
+class GalleryDownloadFilterBar extends StatelessWidget {
+  const GalleryDownloadFilterBar({super.key, required this.logic, required this.empty, this.enabled = true});
+
+  final GalleryDownloadPageLogicMixin logic;
+  final bool empty;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      child: Wrap(
+        spacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.filter_list, size: 18),
+              const SizedBox(width: 6),
+              Text('status'.tr),
+            ],
+          ),
+          Semantics(
+            label: 'status'.tr,
+            child: DropdownButtonHideUnderline(
+              child: DropdownButton<DownloadStatus>(
+                key: const ValueKey('download-status-filter'),
+                value: logic.statusFilter,
+                onChanged: enabled ? logic.setStatusFilter : null,
+                items: [
+                  DropdownMenuItem(value: null, child: Text('allDownloadStatuses'.tr)),
+                  for (final status in [DownloadStatus.downloading, DownloadStatus.paused, DownloadStatus.downloaded])
+                    DropdownMenuItem(value: status, child: Text(status.name.tr)),
+                ],
+              ),
+            ),
+          ),
+          if (empty) Semantics(liveRegion: true, child: Text(logic.statusFilter == null ? 'noData'.tr : 'noMatchingDownloads'.tr)),
+        ],
+      ),
+    );
+  }
+}
+
+class GalleryDownloadBatchBar extends StatefulWidget {
+  const GalleryDownloadBatchBar({super.key, required this.logic, this.openGroups, this.onGroupChanged});
+
+  final GalleryDownloadPageLogicMixin logic;
+  final List<String>? openGroups;
+  final ValueChanged<String>? onGroupChanged;
+
+  @override
+  State<GalleryDownloadBatchBar> createState() => _GalleryDownloadBatchBarState();
+}
+
+class _GalleryDownloadBatchBarState extends State<GalleryDownloadBatchBar> {
+  bool busy = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final logic = widget.logic;
+    final selectedCount = logic.multiSelectDownloadPageState.selectedGids.length;
+    final scope = Row(
+      children: [
+        const Icon(Icons.folder_outlined, size: 18),
+        const SizedBox(width: 6),
+        Expanded(flex: 2, child: _groupSelector()),
+        const SizedBox(width: 8),
+        Flexible(
+          child: Semantics(liveRegion: true, child: Text('downloadSelectedCount'.trParams({'count': '$selectedCount'}))),
+        ),
+      ],
+    );
+    final close = IconButton(
+      tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
+      icon: const Icon(Icons.close),
+      onPressed: logic.exitSelectMode,
+    );
+    final actions = Wrap(
+      children: [
+        IconButton(
+          key: const ValueKey('download-select-all'),
+          tooltip: MaterialLocalizations.of(context).selectAllButtonLabel,
+          icon: const Icon(Icons.done_all),
+          onPressed: !busy && logic.canSelectAllGalleries ? logic.selectAllItem : null,
+        ),
+        for (final (action, icon, label) in [
+          (GalleryBatchAction.resume, Icons.play_arrow, 'resume'),
+          (GalleryBatchAction.pause, Icons.pause, 'pause'),
+          (GalleryBatchAction.reDownload, Icons.refresh, 'reDownload'),
+          (GalleryBatchAction.changeGroup, Icons.drive_file_move_outline, 'changeGroup'),
+          (GalleryBatchAction.delete, Icons.delete_outline, 'delete'),
+        ])
+          IconButton(
+            key: ValueKey('download-batch-${action.name}'),
+            tooltip: label.tr,
+            icon: Icon(icon),
+            onPressed: !busy && logic.canBatchAction(action) ? () => _run(action, label.tr) : null,
+          ),
+      ],
+    );
+    return Material(
+      color: Theme.of(context).colorScheme.surfaceContainer,
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          child: LayoutBuilder(builder: (context, constraints) {
+            if (constraints.maxWidth >= 600) {
+              return Row(children: [Expanded(child: scope), const SizedBox(width: 12), actions, close]);
+            }
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(children: [Expanded(child: scope), close]),
+                actions
+              ],
+            );
+          }),
+        ),
+      ),
+    );
+  }
+
+  Widget _groupSelector() {
+    final group = widget.logic.batchGroup;
+    final groups = widget.openGroups;
+    if (groups == null || groups.isEmpty) {
+      final label = group ?? 'openDownloadGroup'.tr;
+      return Tooltip(message: label, child: Text(label, maxLines: 2, overflow: TextOverflow.ellipsis));
+    }
+    return DropdownButtonHideUnderline(
+      child: DropdownButton<String>(
+        key: const ValueKey('download-selection-group'),
+        value: group,
+        hint: Text('chooseGroup'.tr, maxLines: 1, overflow: TextOverflow.ellipsis),
+        isExpanded: true,
+        menuWidth: 320,
+        onChanged: busy
+            ? null
+            : (value) {
+                if (value != null) {
+                  widget.onGroupChanged!(value);
+                }
+              },
+        items: [
+          for (final name in groups)
+            DropdownMenuItem(
+              value: name,
+              child: Tooltip(message: name, child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis)),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _run(GalleryBatchAction action, String label) async {
+    final logic = widget.logic;
+    final messenger = ScaffoldMessenger.of(context);
+    final snapshot = logic.captureBatchAction(action);
+    if (snapshot == null) {
+      _feedback(messenger, 'downloadSelectionChanged'.tr);
+      return;
+    }
+    setState(() => busy = true);
+    try {
+      final params = {'count': '${snapshot.count}', 'group': snapshot.group};
+      String? newGroup;
+      if (action == GalleryBatchAction.changeGroup) {
+        final result = await Get.dialog<({String group, bool downloadOriginalImage})>(EHDownloadDialog(
+          title: '$label · ${'downloadSelectedCount'.trParams(params)}',
+          currentGroup: snapshot.group,
+          candidates: logic.downloadService.allGroups,
+        ));
+        if (result == null || result.group == snapshot.group) {
+          return;
+        }
+        newGroup = result.group;
+      } else if (action == GalleryBatchAction.delete || action == GalleryBatchAction.reDownload) {
+        final deleting = action == GalleryBatchAction.delete;
+        final message = (deleting ? 'deleteSelectedDownloads' : 'reDownloadSelectedDownloads').trParams(params);
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            scrollable: true,
+            title: Text(label),
+            content: Text(deleting && snapshot.hasUpdatingDependent ? '$message\n\n${'deleteUpdatingDependentHint'.tr}' : message),
+            actions: [
+              TextButton(autofocus: true, onPressed: () => Navigator.pop(context), child: Text('cancel'.tr)),
+              TextButton(onPressed: () => Navigator.pop(context, true), child: Text(label)),
+            ],
+          ),
+        );
+        if (confirmed != true) {
+          return;
+        }
+      }
+      if (!mounted) {
+        _feedback(messenger, 'downloadSelectionChanged'.tr);
+        return;
+      }
+      final result = await logic.applyBatchAction(snapshot, newGroup: newGroup);
+      _feedback(messenger, result == GalleryBatchResult.stale ? 'downloadSelectionChanged'.tr : 'downloadAffectedCount'.trParams(params));
+    } catch (error, stack) {
+      log.error('Download batch action ${action.name} failed', error, stack);
+      _feedback(messenger, 'operationFailed'.tr);
+    } finally {
+      if (mounted) {
+        setState(() => busy = false);
+      }
+    }
+  }
+
+  void _feedback(ScaffoldMessengerState messenger, String message) {
+    if (messenger.mounted) {
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(SnackBar(content: Text(message), showCloseIcon: true));
+    }
+  }
+}

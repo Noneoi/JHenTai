@@ -7,16 +7,18 @@ import 'package:jhentai/src/enum/config_enum.dart';
 import 'package:jhentai/src/extension/widget_extension.dart';
 import 'package:jhentai/src/pages/download/grid/local/local_gallery_grid_page.dart';
 import 'package:jhentai/src/service/local_config_service.dart';
-import 'package:jhentai/src/service/storage_service.dart';
 import 'package:jhentai/src/setting/preference_setting.dart';
 import 'package:simple_animations/animation_controller_extension/animation_controller_extension.dart';
 import 'package:simple_animations/animation_mixin/animation_mixin.dart';
 import '../../config/ui_config.dart';
 import 'grid/archive/archive_grid_download_page.dart';
 import 'grid/gallery/gallery_grid_download_page.dart';
+import 'grid/gallery/gallery_grid_download_page_logic.dart';
 import 'list/archive/archive_list_download_page.dart';
 import 'list/gallery/gallery_list_download_page.dart';
+import 'list/gallery/gallery_list_download_page_logic.dart';
 import 'list/local/local_gallery_list_page.dart';
+import 'mixin/gallery/gallery_download_selection.dart';
 
 class DownloadPage extends StatefulWidget {
   const DownloadPage({Key? key}) : super(key: key);
@@ -48,11 +50,20 @@ class _DownloadPageState extends State<DownloadPage> {
     return Material(
       child: NotificationListener<DownloadPageBodyTypeChangeNotification>(
         onNotification: (DownloadPageBodyTypeChangeNotification notification) {
+          final nextGalleryType = notification.galleryType ?? galleryType;
+          final nextBodyType = notification.bodyType ?? bodyType;
+          if (usesMacosDownloadSelection && galleryType == DownloadPageGalleryType.download && (nextGalleryType != galleryType || nextBodyType != bodyType)) {
+            if (bodyType == DownloadPageBodyType.list && Get.isRegistered<GalleryListDownloadPageLogic>()) {
+              Get.find<GalleryListDownloadPageLogic>().leaveDownloadScope();
+            } else if (bodyType == DownloadPageBodyType.grid && Get.isRegistered<GalleryGridDownloadPageLogic>()) {
+              Get.find<GalleryGridDownloadPageLogic>().leaveDownloadScope();
+            }
+          }
           setState(() {
-            galleryType = notification.galleryType ?? galleryType;
-            bodyType = notification.bodyType ?? bodyType;
+            galleryType = nextGalleryType;
+            bodyType = nextBodyType;
           });
-          localConfigService.write(configKey: ConfigEnum.downloadPageBodyType, value: (notification.bodyType ?? bodyType).index.toString());
+          localConfigService.write(configKey: ConfigEnum.downloadPageBodyType, value: bodyType.index.toString());
           return true;
         },
         child: FutureBuilder(
