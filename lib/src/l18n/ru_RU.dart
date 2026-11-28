@@ -259,6 +259,13 @@ class ru_RU {
       'saveImageAs': 'Сохранить как…',
       'saveOriginalImageAs': 'Сохранить оригинал как…',
       'copyEHPageUrl': 'Скопировать URL страницы E-hentai',
+      'pageBookmarks': 'Закладки',
+      'noPageBookmarks': 'Нет страниц с закладками',
+      'readerPageNumber': 'Страница @page',
+      'bookmarkPage': 'Добавить закладку на страницу @page',
+      'removePageBookmark': 'Убрать закладку со страницы @page',
+      'retryPageBookmarks': 'Не удалось загрузить закладки. Попробуйте ещё раз.',
+      'pageBookmarkUpdateFailed': 'Не удалось изменить закладку.',
 
       /// setting page
       'account': 'Аккаунт',

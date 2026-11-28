@@ -254,6 +254,13 @@ class zh_TW {
       'saveImageAs': '另存新檔…',
       'saveOriginalImageAs': '將原圖另存新檔…',
       'copyEHPageUrl': '複製E站頁面鏈接',
+      'pageBookmarks': '書籤',
+      'noPageBookmarks': '尚無頁面書籤',
+      'readerPageNumber': '第 @page 頁',
+      'bookmarkPage': '為第 @page 頁加入書籤',
+      'removePageBookmark': '移除第 @page 頁的書籤',
+      'retryPageBookmarks': '無法載入書籤，點按以重試',
+      'pageBookmarkUpdateFailed': '無法更新書籤',
 
       /// setting page
       'account': '帳戶',

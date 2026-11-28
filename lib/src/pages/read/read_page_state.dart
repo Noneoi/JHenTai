@@ -73,6 +73,12 @@ class ReadPageState with ScrollStatusListerState {
   final ScrollOffsetController thumbnailsScrollOffsetController = ScrollOffsetController();
 
   ReadPageState(this.readPageInfo) {
+    // A shorter copy of the same gallery can share a resume position past its last image.
+    final lastIndex = readPageInfo.pageCount - 1;
+    if (lastIndex >= 0) {
+      readPageInfo.initialIndex = readPageInfo.initialIndex.clamp(0, lastIndex);
+      readPageInfo.currentImageIndex = readPageInfo.currentImageIndex.clamp(0, lastIndex);
+    }
     thumbnails = List.generate(readPageInfo.pageCount, (_) => null, growable: true);
 
     if (readPageInfo.mode == ReadMode.online) {

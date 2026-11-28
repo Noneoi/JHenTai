@@ -254,6 +254,13 @@ class zh_CN {
       'saveImageAs': '另存为…',
       'saveOriginalImageAs': '将原图另存为…',
       'copyEHPageUrl': '复制E站页面链接',
+      'pageBookmarks': '书签',
+      'noPageBookmarks': '还没有页书签',
+      'readerPageNumber': '第 @page 页',
+      'bookmarkPage': '为第 @page 页添加书签',
+      'removePageBookmark': '移除第 @page 页的书签',
+      'retryPageBookmarks': '书签加载失败，点按重试',
+      'pageBookmarkUpdateFailed': '书签更新失败',
 
       /// setting page
       'account': '账户',

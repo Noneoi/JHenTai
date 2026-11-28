@@ -256,6 +256,13 @@ class pt_BR {
       'saveImageAs': 'Salvar como…',
       'saveOriginalImageAs': 'Salvar imagem original como…',
       'copyEHPageUrl': 'Copiar URL da página E-hentai',
+      'pageBookmarks': 'Marcadores',
+      'noPageBookmarks': 'Nenhuma página marcada',
+      'readerPageNumber': 'Página @page',
+      'bookmarkPage': 'Marcar a página @page',
+      'removePageBookmark': 'Remover o marcador da página @page',
+      'retryPageBookmarks': 'Não foi possível carregar os marcadores. Tente novamente.',
+      'pageBookmarkUpdateFailed': 'Não foi possível atualizar o marcador.',
 
       /// setting page
       'account': 'Conta',

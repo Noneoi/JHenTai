@@ -255,6 +255,13 @@ class ko_KR {
       'saveImageAs': '다른 이름으로 저장…',
       'saveOriginalImageAs': '원본 이미지를 다른 이름으로 저장…',
       'copyEHPageUrl': 'E-hentai 페이지 URL 복사',
+      'pageBookmarks': '책갈피',
+      'noPageBookmarks': '책갈피가 없습니다',
+      'readerPageNumber': '@page페이지',
+      'bookmarkPage': '@page페이지에 책갈피 추가',
+      'removePageBookmark': '@page페이지의 책갈피 삭제',
+      'retryPageBookmarks': '책갈피를 불러올 수 없습니다. 다시 시도하세요.',
+      'pageBookmarkUpdateFailed': '책갈피를 변경할 수 없습니다.',
 
       /// setting page
       'account': '계정',

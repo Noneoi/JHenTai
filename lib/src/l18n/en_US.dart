@@ -255,6 +255,13 @@ class en_US {
       'saveImageAs': 'Save As…',
       'saveOriginalImageAs': 'Save Original Image As…',
       'copyEHPageUrl': 'Copy E-Hentai Page URL',
+      'pageBookmarks': 'Bookmarks',
+      'noPageBookmarks': 'No bookmarked pages',
+      'readerPageNumber': 'Page @page',
+      'bookmarkPage': 'Bookmark page @page',
+      'removePageBookmark': 'Remove bookmark from page @page',
+      'retryPageBookmarks': 'Couldn’t load bookmarks. Try again.',
+      'pageBookmarkUpdateFailed': 'Couldn’t update the bookmark.',
 
       /// setting page
       'account': 'Account',
