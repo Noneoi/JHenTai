@@ -1,3 +1,4 @@
+import 'package:collection/collection.dart';
 import 'package:jhentai/src/consts/eh_consts.dart';
 import 'package:jhentai/src/database/database.dart';
 import 'package:json_annotation/json_annotation.dart';
@@ -192,6 +193,23 @@ class SearchConfig {
     }
 
     return params;
+  }
+
+  /// Compares search types and the parameters each configuration sends.
+  bool isSameQueryAs(SearchConfig other) {
+    return searchType == other.searchType &&
+        const MapEquality<String, dynamic>().equals(_effectiveQueryParameters(), other._effectiveQueryParameters());
+  }
+
+  Map<String, dynamic> _effectiveQueryParameters() {
+    final parameters = toQueryParameters();
+    final query = (parameters['f_search'] as String?)?.trim();
+    if (query == null || query.isEmpty) {
+      parameters.remove('f_search');
+    } else {
+      parameters['f_search'] = query;
+    }
+    return parameters;
   }
 
   String computeFullKeywordsWithLanguage() {

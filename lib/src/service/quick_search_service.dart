@@ -1,7 +1,6 @@
 import 'dart:collection';
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
@@ -49,9 +48,8 @@ class QuickSearchService extends GetxController with JHLifeCircleBeanWithConfigS
       return;
     }
 
-    Map<String, dynamic> queryParameters = searchConfig.toQueryParameters();
     for (MapEntry<String, SearchConfig> entry in quickSearchConfigs.entries) {
-      if (mapEquals(entry.value.toQueryParameters(), queryParameters)) {
+      if (entry.value.isSameQueryAs(searchConfig)) {
         toast('${'sameConfigExists'.tr}: ${entry.key}', isShort: false);
         return;
       }
@@ -59,7 +57,7 @@ class QuickSearchService extends GetxController with JHLifeCircleBeanWithConfigS
 
     log.info('Add quick search: $name');
 
-    quickSearchConfigs[name] = searchConfig;
+    quickSearchConfigs[name] = searchConfig.copyWith();
     await saveBeanConfig();
     updateSafely();
     
@@ -112,12 +110,7 @@ class QuickSearchService extends GetxController with JHLifeCircleBeanWithConfigS
     List<MapEntry<String, SearchConfig>> entries = quickSearchConfigs.entries.toList();
     int index = entries.indexWhere((e) => e.key == oldConfig.key);
 
-    entries.removeAt(index);
-    if (index == entries.length) {
-      entries.add(MapEntry(quickSearchName, searchConfig));
-    } else {
-      entries.insert(index, MapEntry(quickSearchName, searchConfig));
-    }
+    entries[index] = MapEntry(quickSearchName, searchConfig.copyWith());
 
     quickSearchConfigs = LinkedHashMap.fromEntries(entries);
     await saveBeanConfig();
