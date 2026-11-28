@@ -596,12 +596,17 @@ class _MacGalleryListItemState extends State<_MacGalleryListItem> {
   final _coverKey = GlobalKey();
   late final bool _prepareCard = widget.prepareCard;
   bool _hasOpened = false;
+  Set<int>? _activePointers;
+
+  void _trackPointer(PointerDownEvent event) => (_activePointers ??= <int>{}).add(event.pointer);
+  void _forgetPointer(PointerEvent event) => _activePointers?.remove(event.pointer);
 
   @override
   void didUpdateWidget(_MacGalleryListItem oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.isOpen && !widget.isOpen) {
-      // Disabling the drag recognizer stops the old pointer. Also reset the pane it already moved.
+      // A held press keeps its original hit test even after this row is hidden or reopened.
+      _activePointers?.forEach(WidgetsBinding.instance.cancelPointer);
       final slidable = Slidable.of(_coverKey.currentContext!);
       if (slidable != null && slidable.actionPaneType.value != ActionPaneType.none) {
         slidable.close(duration: Duration.zero);
@@ -622,7 +627,15 @@ class _MacGalleryListItemState extends State<_MacGalleryListItem> {
       excluding: !widget.isOpen,
       child: GalleryDownloadFocusTarget(
         onActivate: () => widget.page.logic.handleTapItem(widget.gallery),
-        child: widget.page._itemBuilder(context, widget.gallery, cover: cover, showDetails: _hasOpened, enableSlide: widget.isOpen),
+        child: IgnorePointer(
+          ignoring: !widget.isOpen,
+          child: Listener(
+            onPointerDown: _trackPointer,
+            onPointerUp: _forgetPointer,
+            onPointerCancel: _forgetPointer,
+            child: widget.page._itemBuilder(context, widget.gallery, cover: cover, showDetails: _hasOpened, enableSlide: widget.isOpen),
+          ),
+        ),
       ),
     );
   }

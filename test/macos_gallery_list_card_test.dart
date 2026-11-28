@@ -60,6 +60,12 @@ void main() {
     await tester.pump();
   }
 
+  Future<void> toggleFocusedGroup(WidgetTester tester) async {
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pump();
+    await tester.pump();
+  }
+
   Finder row(int gid) => find.byWidgetPredicate((w) => w is FadeSlideWidget && w.key == ValueKey(gid.toString()), skipOffstage: false);
   Finder inside(int gid, Type type) => find.descendant(of: row(gid), matching: find.byType(type, skipOffstage: false), skipOffstage: false);
   int? width(WidgetTester tester, int gid) {
@@ -162,12 +168,6 @@ void main() {
         Focus.of(tester.element(header)).requestFocus();
         await tester.pump();
 
-        Future<void> toggleGroup() async {
-          await tester.sendKeyEvent(LogicalKeyboardKey.space);
-          await tester.pump();
-          await tester.pump();
-        }
-
         final title = find.text('Book 1');
         final delete = find.descendant(of: row(1), matching: find.byIcon(Icons.delete)).hitTestable();
         final pointer = await tester.startGesture(tester.getCenter(title), kind: kind);
@@ -177,23 +177,23 @@ void main() {
         await tester.pump(const Duration(milliseconds: 30));
         expect(Slidable.of(tester.element(title))!.ratio, lessThan(0));
 
-        await toggleGroup();
+        await toggleFocusedGroup(tester);
         expect(page.state.displayGroups, isNot(contains('Shelf')));
         await tester.pump(const Duration(milliseconds: 35));
         await pointer.moveBy(const Offset(-110, 0));
         if (reopenBeforeUp) {
-          await toggleGroup();
+          await toggleFocusedGroup(tester);
           await pointer.moveBy(const Offset(-20, 0));
         }
         await pointer.up();
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
         if (!reopenBeforeUp) {
-          await toggleGroup();
+          await toggleFocusedGroup(tester);
           await tester.pump(const Duration(milliseconds: 160));
         }
-        expect(title.hitTestable(), findsOneWidget);
         expect(Slidable.of(tester.element(title))!.ratio, 0);
+        expect(title.hitTestable(), findsOneWidget);
         expect(delete, findsNothing);
 
         await tester.drag(title, const Offset(-260, 0), kind: kind);
@@ -203,6 +203,32 @@ void main() {
         await tester.pumpWidget(const SizedBox());
       }, variant: mac);
     }
+
+    testWidgets('only a fresh ${kind.name} click can select the title after closing and reopening its group', (tester) async {
+      await open(tester);
+      final header = find.text('Shelf(2)');
+      Focus.of(tester.element(header)).requestFocus();
+      await tester.pump();
+      await toggleFocusedGroup(tester);
+      await tester.pump(const Duration(milliseconds: 160));
+      page.logic.enterSelectMode();
+      await tester.pump();
+
+      final title = find.text('Book 1');
+      final pointer = await tester.startGesture(tester.getCenter(title), kind: kind);
+      await toggleFocusedGroup(tester);
+      expect(page.state.displayGroups, isNot(contains('Shelf')));
+      await tester.pump(const Duration(milliseconds: 25));
+      await toggleFocusedGroup(tester);
+      await pointer.up();
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(page.state.selectedGids, isEmpty);
+
+      await tester.tap(title, kind: kind);
+      await tester.pump();
+      expect(page.state.selectedGids, {1});
+      await tester.pumpWidget(const SizedBox());
+    }, variant: mac);
   }
 
   testWidgets('groups over the animation limit keep their instant row layout', (tester) async {
