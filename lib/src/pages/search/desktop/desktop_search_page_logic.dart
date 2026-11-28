@@ -7,6 +7,7 @@ import 'package:jhentai/src/model/search_config.dart';
 import 'package:jhentai/src/pages/search/desktop/desktop_search_page_state.dart';
 import 'package:jhentai/src/pages/search/mixin/new_search_argument.dart';
 
+import '../../../config/ui_config.dart';
 import '../../../mixin/scroll_to_top_logic_mixin.dart';
 import '../../../mixin/scroll_to_top_state_mixin.dart';
 import '../../../setting/preference_setting.dart';
@@ -26,12 +27,30 @@ class DesktopSearchPageLogic extends GetxController with Scroll2TopLogicMixin {
 
   DesktopSearchPageTabLogic get currentTabLogic => state.tabLogics[state.currentTabIndex];
 
+  @override
+  void onClose() {
+    // Each tab owns its results controller, including the one exposed by scroll2TopState.
+    scroll2TopSettingWorker?.dispose();
+    state.tabController.dispose();
+    state.pageController.dispose();
+    for (final tab in state.tabLogics) {
+      tab.onDelete();
+    }
+  }
+
   void handleClearAndRefresh() {
     state.tabLogics[state.currentTabIndex].handleClearAndRefresh();
   }
 
   void handleTapTab(int index) {
     if (index == state.currentTabIndex) {
+      return;
+    }
+
+    if (usesMacosSearchWorkspace) {
+      currentTabLogic.dismissSuggestions();
+      state.currentTabIndex = index;
+      _showCurrentTab();
       return;
     }
 
@@ -45,16 +64,45 @@ class DesktopSearchPageLogic extends GetxController with Scroll2TopLogicMixin {
     updateSafely([tabBarId]);
   }
 
-  void addNewTab({String? keyword, SearchConfig? rewriteSearchConfig, bool loadImmediately = true}) {
+  Future<void> openSavedSearch(String name, SearchConfig config) async {
+    final snapshot = config.copyWith();
+    final source = currentTabLogic;
+    source.dismissSuggestions();
+    if (source.initialized) {
+      await source.initialQueryReady;
+    }
+    if (isClosed || source.isClosed) {
+      return;
+    }
+
+    for (final tab in [currentTabLogic, ...state.tabLogics.where((tab) => tab != currentTabLogic)]) {
+      if (tab.canReuseFor(snapshot)) {
+        tab.restoreSavedSearch(name, snapshot);
+        handleTapTab(state.tabLogics.indexOf(tab));
+        return;
+      }
+    }
+    addNewTab(rewriteSearchConfig: snapshot, savedSearchName: name);
+  }
+
+  void addNewTab({String? keyword, SearchConfig? rewriteSearchConfig, bool loadImmediately = true, String? savedSearchName}) {
+    if (usesMacosSearchWorkspace) {
+      currentTabLogic.dismissSuggestions();
+    }
     DesktopSearchPageTabLogic newTabLogic = DesktopSearchPageTabLogic(
       NewSearchArgument(keyword: keyword, keywordSearchBehaviour: preferenceSetting.searchBehaviour.value, rewriteSearchConfig: rewriteSearchConfig),
       loadImmediately,
+      savedSearchName: savedSearchName,
     );
 
     state.tabLogics.add(newTabLogic);
     state.tabs.add(DesktopSearchPageTabView(key: ValueKey(newUUID()), logic: newTabLogic));
 
     state.currentTabIndex = state.tabs.length - 1;
+    if (usesMacosSearchWorkspace) {
+      _showCurrentTab();
+      return;
+    }
     state.pageController = PageController(initialPage: state.currentTabIndex);
     state.tabViewKey = Key(newUUID());
     updateSafely([pageId]);
@@ -67,8 +115,14 @@ class DesktopSearchPageLogic extends GetxController with Scroll2TopLogicMixin {
       return;
     }
 
-    state.tabLogics.removeAt(index).onClose();
+    state.tabLogics.removeAt(index).onDelete();
     state.tabs.removeAt(index);
+
+    if (usesMacosSearchWorkspace) {
+      state.currentTabIndex = index < state.currentTabIndex ? state.currentTabIndex - 1 : min(state.currentTabIndex, state.tabs.length - 1);
+      _showCurrentTab();
+      return;
+    }
 
     if (index == state.currentTabIndex) {
       state.currentTabIndex = min(state.tabs.length - 1, state.currentTabIndex);
@@ -88,5 +142,26 @@ class DesktopSearchPageLogic extends GetxController with Scroll2TopLogicMixin {
 
   void jump2Index(int index) {
     return state.pageController.jumpToPage(index);
+  }
+
+  void _showCurrentTab() {
+    updateSafely([tabBarId, tabViewId, scroll2TopButtonId]);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (isClosed || !state.tabController.hasClients) {
+        return;
+      }
+      final position = state.tabController.position;
+      if (!position.hasContentDimensions) {
+        return;
+      }
+      const width = UIConfig.desktopSearchTabWidth + UIConfig.desktopSearchTabDividerWidth;
+      final start = state.currentTabIndex * width;
+      final end = start + width;
+      if (start < position.pixels) {
+        position.jumpTo(start.clamp(0, position.maxScrollExtent));
+      } else if (end > position.pixels + position.viewportDimension) {
+        position.jumpTo((end - position.viewportDimension).clamp(0, position.maxScrollExtent));
+      }
+    });
   }
 }

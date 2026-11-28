@@ -18,7 +18,9 @@ import 'desktop_search_page_tab_logic.dart';
 class DesktopSearchPage extends StatelessWidget with Scroll2TopPageMixin {
   const DesktopSearchPage({Key? key}) : super(key: key);
 
-  DesktopSearchPageLogic get logic => Get.put<DesktopSearchPageLogic>(DesktopSearchPageLogic(), permanent: true);
+  DesktopSearchPageLogic get logic => Get.isRegistered<DesktopSearchPageLogic>()
+      ? Get.find<DesktopSearchPageLogic>()
+      : Get.put<DesktopSearchPageLogic>(DesktopSearchPageLogic(), permanent: true);
 
   DesktopSearchPageState get state => Get.find<DesktopSearchPageLogic>().state;
 
@@ -70,6 +72,8 @@ class DesktopSearchPage extends StatelessWidget with Scroll2TopPageMixin {
                 ),
               ),
               IconButton(
+                key: usesMacosSearchWorkspace ? const ValueKey('macos-search-add-tab') : null,
+                tooltip: usesMacosSearchWorkspace ? 'newSearchTab'.tr : null,
                 onPressed: () => logic.addNewTab(keyword: '', loadImmediately: false),
                 icon: const Icon(Icons.add),
                 constraints: const BoxConstraints.tightFor(width: UIConfig.desktopSearchTabHeight, height: UIConfig.desktopSearchTabHeight),
@@ -88,7 +92,7 @@ class DesktopSearchPage extends StatelessWidget with Scroll2TopPageMixin {
           (index, tabLogic) => FadeSlideWidget(
             key: ValueKey(tabLogic),
             show: true,
-            animateWhenInitialization: true,
+            animateWhenInitialization: !usesMacosSearchWorkspace,
             enableOpacityTransition: false,
             slideCurve: Curves.ease,
             axis: Axis.horizontal,
@@ -99,18 +103,15 @@ class DesktopSearchPage extends StatelessWidget with Scroll2TopPageMixin {
               builder: (_) => FutureBuilder(
                 future: tabLogic.state.searchConfigInitCompleter.future,
                 builder: (_, __) => _SearchTab(
-                  name: index == state.currentTabIndex
-                      ? (tabLogic.state.totalCount != null
-                          ? tabLogic.state.totalCount!.toPrintString()
-                          : tabLogic.state.searchConfig.computeFullKeywords().defaultIfEmpty('${'tab'.tr} ${index + 1}'))
-                      : tabLogic.state.searchConfig.computeFullKeywords().defaultIfEmpty('${'tab'.tr} ${index + 1}'),
+                  name: _tabName(index, tabLogic),
                   selected: index == state.currentTabIndex,
                   selectedColor: UIConfig.desktopSearchTabSelectedBackGroundColor(context),
                   unSelectedColor: UIConfig.desktopSearchTabUnSelectedBackGroundColor(context),
                   selectedTextColor: UIConfig.desktopSearchTabSelectedTextColor(context),
                   unSelectedTextColor: UIConfig.desktopSearchTabUnSelectedTextColor(context),
                   onTap: () => logic.handleTapTab(index),
-                  onDelete: () => logic.deleteTab(index),
+                  closeKey: usesMacosSearchWorkspace ? ValueKey('macos-search-close-tab-$index') : null,
+                  onDelete: usesMacosSearchWorkspace && state.tabs.length == 1 ? null : () => logic.deleteTab(index),
                 ),
               ),
             ),
@@ -132,24 +133,41 @@ class DesktopSearchPage extends StatelessWidget with Scroll2TopPageMixin {
         );
   }
 
+  String _tabName(int index, DesktopSearchPageTabLogic tabLogic) {
+    final keywords = tabLogic.state.searchConfig.computeFullKeywords();
+    final fallback = '${'tab'.tr} ${index + 1}';
+    if (usesMacosSearchWorkspace) {
+      if (tabLogic.isImageQuery) {
+        return 'searchByImage'.tr;
+      }
+      return tabLogic.savedSearchName ?? (keywords.isEmpty ? fallback : keywords);
+    }
+    if (index == state.currentTabIndex && tabLogic.state.totalCount != null) {
+      return tabLogic.state.totalCount!.toPrintString();
+    }
+    return keywords.defaultIfEmpty(fallback);
+  }
+
   Widget buildTabView() {
     return GetBuilder<DesktopSearchPageLogic>(
       id: logic.tabViewId,
-      builder: (_) => Expanded(
-        key: state.tabViewKey,
-        child: PageView(
-          controller: state.pageController,
-          physics: GetPlatform.isDesktop ? const NeverScrollableScrollPhysics() : null,
-          onPageChanged: logic.onPageChanged,
-          children: state.tabs,
-        ),
-      ),
+      builder: (_) => usesMacosSearchWorkspace
+          ? Expanded(child: state.tabs[state.currentTabIndex])
+          : Expanded(
+              key: state.tabViewKey,
+              child: PageView(
+                controller: state.pageController,
+                physics: GetPlatform.isDesktop ? const NeverScrollableScrollPhysics() : null,
+                onPageChanged: logic.onPageChanged,
+                children: state.tabs,
+              ),
+            ),
     );
   }
 }
 
 /// imitate chrome style
-class _SearchTab extends StatefulWidget {
+class _SearchTab extends StatelessWidget {
   const _SearchTab({
     Key? key,
     required this.name,
@@ -160,6 +178,7 @@ class _SearchTab extends StatefulWidget {
     required this.unSelectedTextColor,
     required this.onTap,
     required this.onDelete,
+    this.closeKey,
   }) : super(key: key);
 
   final String name;
@@ -169,58 +188,48 @@ class _SearchTab extends StatefulWidget {
   final Color selectedTextColor;
   final Color unSelectedTextColor;
   final VoidCallback onTap;
-  final VoidCallback onDelete;
-
-  @override
-  State<_SearchTab> createState() => _SearchTabState();
-}
-
-class _SearchTabState extends State<_SearchTab> {
-  bool selected = false;
-
-  @override
-  void initState() {
-    super.initState();
-    selected = widget.selected;
-  }
-
-  @override
-  void didUpdateWidget(covariant _SearchTab oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    selected = widget.selected;
-  }
+  final VoidCallback? onDelete;
+  final Key? closeKey;
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: widget.onTap,
-      child: Container(
-        width: UIConfig.desktopSearchTabWidth,
-        decoration: BoxDecoration(
-          color: selected ? widget.selectedColor : widget.unSelectedColor,
-        ),
-        child: Row(
-          children: [
-            Expanded(
-              child: Text(
-                widget.name,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: selected ? widget.selectedTextColor : widget.unSelectedTextColor, letterSpacing: 0.1),
-              ).marginOnly(left: 2),
-            ),
+    final content = Container(
+      width: UIConfig.desktopSearchTabWidth,
+      decoration: BoxDecoration(
+        color: selected ? selectedColor : unSelectedColor,
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: selected ? selectedTextColor : unSelectedTextColor, letterSpacing: 0.1),
+            ).marginOnly(left: 2),
+          ),
+          if (onDelete != null)
             IconButton(
-              onPressed: widget.onDelete,
+              key: closeKey,
+              tooltip: usesMacosSearchWorkspace ? MaterialLocalizations.of(context).closeButtonTooltip : null,
+              onPressed: onDelete,
               icon: Icon(
                 Icons.clear,
-                color: selected ? widget.selectedTextColor : widget.unSelectedTextColor,
+                color: selected ? selectedTextColor : unSelectedTextColor,
                 size: UIConfig.desktopSearchTabIconSize,
               ),
               constraints: const BoxConstraints.tightFor(width: UIConfig.desktopSearchTabHeight, height: UIConfig.desktopSearchTabHeight),
               padding: EdgeInsets.zero,
             ),
-          ],
-        ),
+        ],
       ),
+    );
+    if (!usesMacosSearchWorkspace) {
+      return GestureDetector(onTap: onTap, child: content);
+    }
+    return Semantics(
+      selected: selected,
+      child: Tooltip(message: name, child: InkWell(onTap: onTap, child: content)),
     );
   }
 }

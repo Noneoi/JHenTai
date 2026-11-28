@@ -42,7 +42,7 @@ class QuickSearchPage extends StatelessWidget {
                     icon: const Icon(Icons.settings),
                     onPressed: () => quickSearchService.handleUpdateQuickSearch(entries[index]),
                   ).marginOnly(right: GetPlatform.isDesktop ? 24 : 0),
-                  onTap: () => newSearch(rewriteSearchConfig: entries[index].value, forceNewRoute: true),
+                  onTap: () => newSearch(rewriteSearchConfig: entries[index].value, savedSearchName: entries[index].key, forceNewRoute: true),
                 ),
                 const Divider(thickness: 0.7, height: 2),
               ],

@@ -1,3 +1,4 @@
+import 'package:collection/collection.dart';
 import 'package:jhentai/src/consts/eh_consts.dart';
 import 'package:jhentai/src/database/database.dart';
 import 'package:json_annotation/json_annotation.dart';
@@ -10,9 +11,14 @@ enum SearchType {
   history,
 }
 
+enum PublishDateOrder { newestFirst, oldestFirst }
+
 @JsonSerializable()
 class SearchConfig {
   SearchType searchType = SearchType.gallery;
+
+  /// The displayed order for ordinary gallery searches.
+  PublishDateOrder publishDateOrder;
 
   bool includeDoujinshi = true;
   bool includeManga = true;
@@ -49,6 +55,7 @@ class SearchConfig {
 
   SearchConfig({
     this.searchType = SearchType.gallery,
+    this.publishDateOrder = PublishDateOrder.newestFirst,
     this.includeDoujinshi = true,
     this.includeManga = true,
     this.includeArtistCG = true,
@@ -75,6 +82,7 @@ class SearchConfig {
 
   SearchConfig.nonHOnly({
     this.searchType = SearchType.gallery,
+    this.publishDateOrder = PublishDateOrder.newestFirst,
     this.includeDoujinshi = false,
     this.includeManga = false,
     this.includeArtistCG = false,
@@ -194,6 +202,24 @@ class SearchConfig {
     return params;
   }
 
+  /// Compares the effective search parameters and the display order of gallery searches.
+  bool isSameQueryAs(SearchConfig other) {
+    return searchType == other.searchType &&
+        (searchType != SearchType.gallery || publishDateOrder == other.publishDateOrder) &&
+        const MapEquality<String, dynamic>().equals(_effectiveQueryParameters(), other._effectiveQueryParameters());
+  }
+
+  Map<String, dynamic> _effectiveQueryParameters() {
+    final parameters = toQueryParameters();
+    final query = (parameters['f_search'] as String?)?.trim();
+    if (query == null || query.isEmpty) {
+      parameters.remove('f_search');
+    } else {
+      parameters['f_search'] = query;
+    }
+    return parameters;
+  }
+
   String computeFullKeywordsWithLanguage() {
     if (language != null) {
       return 'language:"$language" ' + computeFullKeywords();
@@ -265,6 +291,7 @@ class SearchConfig {
   factory SearchConfig.fromJson(Map<String, dynamic> json) {
     return SearchConfig(
       searchType: SearchType.values[json["searchType"]],
+      publishDateOrder: json["publishDateOrder"] == PublishDateOrder.oldestFirst.name ? PublishDateOrder.oldestFirst : PublishDateOrder.newestFirst,
       includeDoujinshi: json["includeDoujinshi"],
       includeManga: json["includeManga"],
       includeArtistCG: json["includeArtistCG"],
@@ -293,6 +320,7 @@ class SearchConfig {
   Map<String, dynamic> toJson() {
     return {
       "searchType": searchType.index,
+      "publishDateOrder": publishDateOrder.name,
       "includeDoujinshi": includeDoujinshi,
       "includeManga": includeManga,
       "includeArtistCG": includeArtistCG,
@@ -320,6 +348,7 @@ class SearchConfig {
 
   SearchConfig copyWith({
     SearchType? searchType,
+    PublishDateOrder? publishDateOrder,
     bool? includeDoujinshi,
     bool? includeManga,
     bool? includeArtistCG,
@@ -344,6 +373,7 @@ class SearchConfig {
   }) {
     return SearchConfig(
       searchType: searchType ?? this.searchType,
+      publishDateOrder: publishDateOrder ?? this.publishDateOrder,
       includeDoujinshi: includeDoujinshi ?? this.includeDoujinshi,
       includeManga: includeManga ?? this.includeManga,
       includeArtistCG: includeArtistCG ?? this.includeArtistCG,
@@ -371,6 +401,6 @@ class SearchConfig {
 
   @override
   String toString() {
-    return 'SearchConfig{searchType: $searchType, includeDoujinshi: $includeDoujinshi, includeManga: $includeManga, includeArtistCG: $includeArtistCG, includeGameCg: $includeGameCg, includeWestern: $includeWestern, includeNonH: $includeNonH, includeImageSet: $includeImageSet, includeCosplay: $includeCosplay, includeAsianPorn: $includeAsianPorn, includeMisc: $includeMisc, keyword: $keyword, tags: $tags, language: $language, onlySearchExpungedGalleries: $onlySearchExpungedGalleries, onlyShowGalleriesWithTorrents: $onlyShowGalleriesWithTorrents, pageAtLeast: $pageAtLeast, pageAtMost: $pageAtMost, minimumRating: $minimumRating, disableFilterForLanguage: $disableFilterForLanguage, disableFilterForUploader: $disableFilterForUploader, disableFilterForTags: $disableFilterForTags, searchFavoriteCategoryIndex: $searchFavoriteCategoryIndex}';
+    return 'SearchConfig{searchType: $searchType, publishDateOrder: $publishDateOrder, includeDoujinshi: $includeDoujinshi, includeManga: $includeManga, includeArtistCG: $includeArtistCG, includeGameCg: $includeGameCg, includeWestern: $includeWestern, includeNonH: $includeNonH, includeImageSet: $includeImageSet, includeCosplay: $includeCosplay, includeAsianPorn: $includeAsianPorn, includeMisc: $includeMisc, keyword: $keyword, tags: $tags, language: $language, onlySearchExpungedGalleries: $onlySearchExpungedGalleries, onlyShowGalleriesWithTorrents: $onlyShowGalleriesWithTorrents, pageAtLeast: $pageAtLeast, pageAtMost: $pageAtMost, minimumRating: $minimumRating, disableFilterForLanguage: $disableFilterForLanguage, disableFilterForUploader: $disableFilterForUploader, disableFilterForTags: $disableFilterForTags, searchFavoriteCategoryIndex: $searchFavoriteCategoryIndex}';
   }
 }

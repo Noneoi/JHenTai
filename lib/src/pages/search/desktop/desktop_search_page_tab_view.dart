@@ -7,6 +7,7 @@ import '../../../config/ui_config.dart';
 import '../../base/base_page.dart';
 import '../mixin/search_page_mixin.dart';
 import '../mixin/search_page_state_mixin.dart';
+import 'macos_search_workspace.dart';
 
 class DesktopSearchPageTabView extends BasePage<DesktopSearchPageTabLogic, DesktopSearchPageTabState>
     with SearchPageMixin<DesktopSearchPageTabLogic, DesktopSearchPageTabState> {
@@ -23,6 +24,19 @@ class DesktopSearchPageTabView extends BasePage<DesktopSearchPageTabLogic, Deskt
 
   @override
   Widget buildBody(BuildContext context) {
+    if (usesMacosSearchWorkspace) {
+      return MacosSearchWorkspace(
+        logic: logic,
+        results: state.hasSearched
+            ? GetBuilder<DesktopSearchPageTabLogic>(
+                global: false,
+                init: logic,
+                id: logic.galleryBodyId,
+                builder: (_) => super.buildBody(context),
+              )
+            : const SizedBox.shrink(),
+      );
+    }
     return Column(
       children: [
         buildHeader(context),

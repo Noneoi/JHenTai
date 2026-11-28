@@ -52,8 +52,8 @@ class EHGalleryListCard extends StatelessWidget {
       onSecondaryTapDown: handleSecondaryTapCard == null ? null : (details) => handleSecondaryTapCard!(gallery, details.globalPosition),
       child: FadeIn(
         duration: const Duration(milliseconds: 100),
-        child: SizedBox(
-          height: withTags ? UIConfig.galleryCardHeight : UIConfig.galleryCardHeightWithoutTags,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: withTags ? UIConfig.galleryCardHeight : UIConfig.galleryCardHeightWithoutTags),
           child: listMode == ListMode.flat || listMode == ListMode.flatWithoutTags ? buildFlatGalleryCard(context) : buildRoundGalleryCard(context),
         ),
       ),
@@ -81,10 +81,18 @@ class EHGalleryListCard extends StatelessWidget {
   }
 
   Widget buildFlatGalleryCard(BuildContext context) {
+    const infoPadding = EdgeInsets.fromLTRB(6, 6, 10, 5);
+    final cardHeight = withTags ? UIConfig.galleryCardHeight : UIConfig.galleryCardHeightWithoutTags;
     List<Widget> children = [
       buildGalleryCardCover(context),
       Expanded(
-        child: buildGalleryCardInfo(context).paddingOnly(left: 6, right: 10, top: 6, bottom: 5),
+        child: Padding(
+          padding: infoPadding,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: cardHeight - infoPadding.vertical),
+            child: buildGalleryCardInfo(context),
+          ),
+        ),
       ),
     ];
 
@@ -198,21 +206,27 @@ class EHGalleryListCard extends StatelessWidget {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        OverflowBar(
+          alignment: MainAxisAlignment.spaceBetween,
+          overflowAlignment: OverflowBarAlignment.start,
           children: [
-            EHGalleryCategoryTag(category: gallery.category),
-            const Expanded(child: SizedBox()),
-            if (gallery.pageCount != null) _buildReadingProgress(context).marginOnly(right: 8),
-            if (downloaded) _buildDownloadIcon(context).marginOnly(right: 4),
-            if (gallery.isFavorite) _buildFavoriteIcon().marginOnly(right: 4),
-            if (gallery.language != null) _buildLanguage(context).marginOnly(right: 4),
-            if (gallery.pageCount != null) _buildPageCount(context),
+            IntrinsicWidth(child: EHGalleryCategoryTag(category: gallery.category)),
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (gallery.pageCount != null) _buildReadingProgress(context).marginOnly(right: 8),
+                if (downloaded) _buildDownloadIcon(context).marginOnly(right: 4),
+                if (gallery.isFavorite) _buildFavoriteIcon().marginOnly(right: 4),
+                if (gallery.language != null) _buildLanguage(context).marginOnly(right: 4),
+                if (gallery.pageCount != null) _buildPageCount(context),
+              ],
+            ),
           ],
         ),
         const SizedBox(height: 2),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        OverflowBar(
+          alignment: MainAxisAlignment.spaceBetween,
+          overflowAlignment: OverflowBarAlignment.start,
           children: [
             _buildRatingBar(context),
             _buildTime(context),
