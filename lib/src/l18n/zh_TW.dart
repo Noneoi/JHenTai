@@ -246,6 +246,8 @@ class zh_TW {
       'share': '分享',
       'copyImage': '複製圖片',
       'save': '儲存至相簿',
+      'saveImageAs': '另存新檔…',
+      'saveOriginalImageAs': '將原圖另存新檔…',
       'copyEHPageUrl': '複製E站頁面鏈接',
 
       /// setting page

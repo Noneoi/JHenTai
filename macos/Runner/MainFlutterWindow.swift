@@ -46,6 +46,34 @@ class MainFlutterWindow: NSWindow {
       }
     }
 
+    let saveAsChannel = FlutterMethodChannel(
+      name: "jhentai/single_image_save_as",
+      binaryMessenger: flutterViewController.engine.binaryMessenger
+    )
+    saveAsChannel.setMethodCallHandler { [weak self] call, result in
+      guard call.method == "save" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      guard let window = self else {
+        result(FlutterError(code: "window_unavailable", message: nil, details: nil))
+        return
+      }
+      guard let arguments = call.arguments as? [String: String],
+            let fileName = arguments["fileName"], let sourcePath = arguments["sourcePath"],
+            (sourcePath as NSString).isAbsolutePath else {
+        result(FlutterError(code: "invalid_arguments", message: nil, details: nil))
+        return
+      }
+
+      presentSingleImageSavePanel(for: window, source: URL(fileURLWithPath: sourcePath), fileName: fileName) { saved in
+        switch saved {
+        case .success(let didSave): result(didSave)
+        case .failure(let error): result(FlutterError(code: "single_image_save_as", message: error.localizedDescription, details: nil))
+        }
+      }
+    }
+
     super.awakeFromNib()
   }
   

@@ -251,6 +251,8 @@ class ru_RU {
       'share': 'Поделиться',
       'copyImage': 'Копировать',
       'save': 'Сохранить в Изображения',
+      'saveImageAs': 'Сохранить как…',
+      'saveOriginalImageAs': 'Сохранить оригинал как…',
       'copyEHPageUrl': 'Скопировать URL страницы E-hentai',
 
       /// setting page

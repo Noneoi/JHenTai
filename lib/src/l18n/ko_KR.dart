@@ -247,6 +247,8 @@ class ko_KR {
       'share': '공유',
       'copyImage': '이미지 복사',
       'save': '사진으로 저장',
+      'saveImageAs': '다른 이름으로 저장…',
+      'saveOriginalImageAs': '원본 이미지를 다른 이름으로 저장…',
       'copyEHPageUrl': 'E-hentai 페이지 URL 복사',
 
       /// setting page
@@ -432,7 +434,7 @@ class ko_KR {
       'proxyAddress': '프록시 주소',
       'proxyAddressHint': '프록시 서버를 사용한다면 정확하게 설정해야 합니다.',
       'saveSuccess': '저장 성공',
-      'saveFailed': 'Save failed',
+      'saveFailed': '저장 실패',
       'updateSuccess': '수정 성공',
       'connectTimeout': '연결 시간 초과',
       'receiveTimeout': '수신 시간 초과',

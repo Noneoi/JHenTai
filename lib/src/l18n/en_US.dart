@@ -247,6 +247,8 @@ class en_US {
       'share': 'Share',
       'copyImage': 'Copy Image',
       'save': 'Save to Pictures',
+      'saveImageAs': 'Save As…',
+      'saveOriginalImageAs': 'Save Original Image As…',
       'copyEHPageUrl': 'Copy E-Hentai Page URL',
 
       /// setting page
