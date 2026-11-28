@@ -1,9 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:extended_image/extended_image.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:jhentai/src/exception/eh_image_exception.dart';
 import 'package:jhentai/src/network/eh_request.dart';
 import 'package:jhentai/src/pages/read/layout/base/single_image_save.dart';
 import 'package:jhentai/src/service/path_service.dart';
@@ -11,6 +13,9 @@ import 'package:jhentai/src/utils/eh_spider_parser.dart';
 import 'package:path/path.dart';
 
 final _png = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8X8AAAAASUVORK5CYII=');
+
+final _webp = base64Decode('UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==');
+const _fixtures = 'test/fixtures/single_image_save';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -73,6 +78,152 @@ void main() {
     expect(await source.readAsString(), '<html>no image</html>');
   });
 
+  test(
+    'encoded AVIF and HEIF images are recognized by major or compatible brands',
+    () async {
+      // Both fixtures contain an encoded 8×8 image and have a compatible brand matching their major brand.
+      final avif = await File('$_fixtures/still.avif').readAsBytes();
+      final heic = await File('$_fixtures/still.heic').readAsBytes();
+      final compatibleAvif = Uint8List.fromList(avif)..setRange(8, 12, 'mif1'.codeUnits);
+      final compatibleHeic = Uint8List.fromList(heic)..setRange(8, 12, 'mif1'.codeUnits);
+      final genericHeif = Uint8List.fromList(compatibleHeic)..setRange(32, 36, 'mif1'.codeUnits);
+      final source = File(join(temporaryDirectory.path, 'page.jpg'));
+
+      for (final (data, suffix) in [
+        (avif, 'avif'),
+        (heic, 'heic'),
+        (compatibleAvif, 'avif'),
+        (compatibleHeic, 'heic'),
+        (genericHeif, 'heif'),
+      ]) {
+        await source.writeAsBytes(data);
+        final prepared = await prepareLocalSingleImageSave(source);
+        expect(prepared.fileName, 'page.$suffix');
+        expect(await File(prepared.sourcePath).readAsBytes(), data);
+      }
+
+      // A complete ftyp followed by EOF or error HTML has no image boxes.
+      final boxLength = ByteData.sublistView(avif).getUint32(0);
+      final headerOnly = avif.sublist(0, boxLength);
+      for (final data in [headerOnly, [...headerOnly, ...utf8.encode('<html>error</html>')]]) {
+        await source.writeAsBytes(data);
+        await expectLater(prepareLocalSingleImageSave(source), throwsFormatException);
+      }
+    },
+  );
+
+  test(
+    'WebP signatures and legitimate binary or text fallback formats remain usable',
+    () async {
+      final tga = await File('$_fixtures/still.tga').readAsBytes();
+      final svg = utf8.encode(
+        '<?xml version="1.0"?><!-- image --><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>',
+      );
+      for (final (name, data, savedName) in [
+        ('page.jpg', _webp, 'page.webp'),
+        ('page.tga', tga, 'page.tga'),
+        ('page.svg', svg, 'page.svg'),
+      ]) {
+        final source = await File(
+          join(temporaryDirectory.path, name),
+        ).writeAsBytes(data);
+        final prepared = await prepareLocalSingleImageSave(source);
+        expect(prepared.fileName, savedName);
+        expect(await File(prepared.sourcePath).readAsBytes(), data);
+      }
+    },
+  );
+
+  for (final (fileName, mediaType, errorBody) in [
+    (
+      'original.php',
+      'image/avif',
+      '\ufeff  <!DOCTYPE html><html>Upstream unavailable</html>',
+    ),
+    (
+      'original.avif',
+      'application/octet-stream',
+      '<html>Upstream unavailable</html>',
+    ),
+    ('original.php', 'image/x-tga', '{"error":"Upstream unavailable"}'),
+    ('original.svg', 'image/svg+xml', '<html><body><svg/></body></html>'),
+  ]) {
+    test(
+      'rejects an error response from $fileName ($mediaType) and allows the next save',
+      () async {
+        final avif = await File('$_fixtures/still.avif').readAsBytes();
+        var attempts = 0;
+        var panelCalls = 0;
+        final output = File(join(temporaryDirectory.path, 'chosen.avif'));
+        ehRequest = _OriginalImageRequest((url, file) async {
+          if (attempts++ == 0) {
+            await file.writeAsString(errorBody);
+            return _response(url, mediaType);
+          }
+          await file.writeAsBytes(avif);
+          return _response(url, 'application/octet-stream');
+        });
+
+        Future<void> save() => withPreparedOnlineSingleImageSave(
+              url: 'https://example.invalid/$fileName',
+              fileNameStem: '123_token_0_original',
+              refreshOriginalUrl: () async => fail('An unknown error does not refresh the original URL'),
+              use: (image) async {
+                panelCalls++;
+                expect(image.fileName, '123_token_0_original.avif');
+                await File(image.sourcePath).copy(output.path);
+              },
+            );
+
+        await expectLater(save(), throwsFormatException);
+        expect(panelCalls, 0);
+        expect(temporaryDirectory.listSync(), isEmpty);
+
+        await save();
+        expect(panelCalls, 1);
+        expect(await output.readAsBytes(), avif);
+        expect(temporaryDirectory.listSync().map((entry) => entry.path), [
+          output.path,
+        ]);
+      },
+    );
+  }
+
+  test(
+    'an original quota response mislabeled as HEIC preserves the site error',
+    () async {
+      ehRequest = _OriginalImageRequest((url, file) async {
+        await file.writeAsString(
+          '<html>You have reached the image limit, and do not have sufficient GP to buy a download quota.</html>',
+        );
+        return _response(url, 'image/heic');
+      });
+
+      await expectLater(
+        withPreparedOnlineSingleImageSave(
+          url: 'https://example.invalid/original.heic',
+          fileNameStem: '123_token_0_original',
+          refreshOriginalUrl: () async => fail('A quota error does not refresh the original URL'),
+          use: (_) async => fail('A quota error must never reach the save panel'),
+        ),
+        throwsA(
+          isA<EHImageException>()
+              .having(
+                (error) => error.type,
+                'type',
+                EHImageExceptionType.peakHours,
+              )
+              .having(
+                (error) => error.operation,
+                'operation',
+                EHImageExceptionAfterOperation.pauseAll,
+              ),
+        ),
+      );
+      expect(temporaryDirectory.listSync(), isEmpty);
+    },
+  );
+
   test('an expired original URL is refreshed and an extensionless response keeps its image bytes', () async {
     const originalUrl = 'https://example.invalid/original.php';
     const refreshedUrl = 'https://example.invalid/original.php?refresh=1';
@@ -81,7 +232,7 @@ void main() {
       requests.add(url);
       if (url == originalUrl) {
         await file.writeAsString('<html>Invalid token</html>');
-        return _response(url, 'text/html; charset=utf-8');
+        return _response(url, 'image/avif');
       }
       await file.writeAsBytes(_png);
       return _response(url, 'application/octet-stream');
@@ -162,6 +313,7 @@ Response<dynamic> _response(String url, String contentType) {
   return Response(
     requestOptions: RequestOptions(path: url),
     headers: headers,
+    statusCode: 200,
   );
 }
 
