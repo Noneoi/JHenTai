@@ -242,6 +242,11 @@ void main() {
     await _tap(tester, 'remove-tag-0');
     expect(saved.tags, original.tags);
     expect(cleanTab.state.searchConfig.tags, original.tags);
+    await tester.tap(find.text('Ink study'));
+    await _renderFrames(tester);
+    expect(tabs.currentTabLogic, same(cleanTab));
+    expect(_input(tester).controller!.text, 'unfinished draft');
+    expect(_control('panel'), findsNothing);
   }, variant: macOS);
 
   testWidgets('tag completion, pasted URLs and the existing search tools are reachable', (tester) async {
@@ -522,7 +527,9 @@ class _GalleryRequests extends EHRequest {
   Future<T> requestGalleryPage<T>(
       {String? url, String? prevGid, String? nextGid, DateTime? seek, SearchConfig? searchConfig, required HtmlParser<T> parser}) async {
     pages.add((query: searchConfig?.copyWith(), nextGid: nextGid, seek: seek, url: url));
-    if (pages.length == 1 && firstPage != null) await firstPage!.future;
+    if (pages.length == 1 && firstPage != null) {
+      await firstPage!.future;
+    }
     final start = nextGid == null ? 1 : 33;
     final galleries = List.generate(32, (i) {
       final id = start + i;
@@ -548,7 +555,9 @@ class _GalleryRequests extends EHRequest {
   Future<T> requestTagSuggestion<T>(String keyword, HtmlParser<T> parser) async {
     requestedTags.add(keyword);
     final pending = pendingTags[keyword];
-    if (pending != null) return await pending.future as T;
+    if (pending != null) {
+      return await pending.future as T;
+    }
     return (keyword == 'riv' ? [EHRawTag(namespace: 'artist', key: 'river')] : <EHRawTag>[]) as T;
   }
 }
