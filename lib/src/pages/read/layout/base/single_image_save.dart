@@ -35,13 +35,22 @@ Future<T> withPreparedOnlineSingleImageSave<T>({
 }) async {
   final temporaryDirectory = await pathService.tempDir.createTemp('jhentai-image-save-');
   final source = File(join(temporaryDirectory.path, 'image'));
+  late final T result;
   try {
-    final image =
-        refreshOriginalUrl == null ? await _prepareResampled(source, url, fileNameStem) : await _prepareOriginal(source, url, fileNameStem, refreshOriginalUrl);
-    return await use(image);
-  } finally {
-    await temporaryDirectory.delete(recursive: true);
+    final image = refreshOriginalUrl == null
+        ? await _prepareResampled(source, url, fileNameStem)
+        : await _prepareOriginal(source, url, fileNameStem, refreshOriginalUrl);
+    result = await use(image);
+  } catch (_) {
+    try {
+      await temporaryDirectory.delete(recursive: true);
+    } on FileSystemException {
+      // Keep the original preparation or save error if cleanup also fails.
+    }
+    rethrow;
   }
+  await temporaryDirectory.delete(recursive: true);
+  return result;
 }
 
 Future<PreparedSingleImageSave> _prepareResampled(File source, String url, String fileNameStem) async {
@@ -49,27 +58,13 @@ Future<PreparedSingleImageSave> _prepareResampled(File source, String url, Strin
   final displayUrl = galleryImageDisplayUrl(url);
   for (final cacheUrl in {displayUrl, url}) {
     final cache = File(join(pathService.tempDir.path, cacheImageFolderName, keyToMd5(cacheUrl)));
-    try {
-      if (!await stageReaderCacheImage(cache, source)) {
-        continue;
-      }
-      return await _prepareImage(source, sourceName: sourceName, fileNameStem: fileNameStem);
-    } on PathNotFoundException {
-      // The reader's cache can be cleared while an image is being saved.
-    } on FormatException {
-      // Fetch a fresh copy if the cached response had no usable image data.
-    } on FileSystemException {
-      if (!Platform.isMacOS) {
-        rethrow;
-      }
-      // An unreadable or replaced cache file may still have a usable network copy.
+    if (!await stageReaderCacheImage(cache, source)) {
+      continue;
     }
-    if (Platform.isMacOS) {
-      try {
-        await source.delete();
-      } on PathNotFoundException {
-        // A failed cache attempt may not have created a staged file.
-      }
+    try {
+      return await _prepareImage(source, sourceName: sourceName, fileNameStem: fileNameStem);
+    } on FormatException {
+      await discardStagedReaderCacheImage(source);
     }
   }
 
