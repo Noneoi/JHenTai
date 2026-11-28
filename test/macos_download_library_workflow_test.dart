@@ -1,0 +1,451 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:dio/dio.dart';
+import 'package:drift/drift.dart' show driftRuntimeOptions;
+import 'package:executor/executor.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:get/get.dart' hide Response;
+import 'package:jhentai/src/database/dao/gallery_dao.dart';
+import 'package:jhentai/src/database/dao/gallery_group_dao.dart';
+import 'package:jhentai/src/database/dao/gallery_image_dao.dart';
+import 'package:jhentai/src/database/database.dart';
+import 'package:jhentai/src/enum/config_enum.dart';
+import 'package:jhentai/src/model/jh_layout.dart';
+import 'package:jhentai/src/network/eh_request.dart';
+import 'package:jhentai/src/l18n/locale_text.dart';
+import 'package:jhentai/src/pages/download/download_base_page.dart';
+import 'package:jhentai/src/pages/download/grid/mixin/grid_download_page_mixin.dart' show GridGallery;
+import 'package:jhentai/src/service/gallery_download/download_path_resolver.dart';
+import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
+import 'package:jhentai/src/service/local_config_service.dart';
+import 'package:jhentai/src/service/log.dart';
+import 'package:jhentai/src/service/path_service.dart';
+import 'package:jhentai/src/service/super_resolution_service.dart';
+import 'package:jhentai/src/setting/download_setting.dart';
+import 'package:jhentai/src/utils/eh_executor.dart';
+import 'package:jhentai/src/utils/eh_spider_parser.dart';
+import 'package:jhentai/src/setting/style_setting.dart';
+import 'package:path/path.dart' as p;
+
+import 'fixtures/pump_io.dart';
+
+const _first = 'Folio';
+const _second = 'Sketches';
+final _png = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGOQ3+L6HwAEJgIYaXV4ogAAAABJRU5ErkJggg==');
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory root;
+  late _PageImages source;
+  late bool databaseClosed;
+  late GalleryDownloadService service;
+
+  setUp(() async {
+    databaseClosed = false;
+    root = Directory.systemTemp.createTempSync('jhentai-library-workflow-');
+    final previousDb = appDb;
+    final previousRequest = ehRequest;
+    final previousLayout = styleSetting.actualLayout;
+    styleSetting.actualLayout = LayoutMode.desktop;
+    source = _PageImages();
+    ehRequest = source;
+    final previousPath = pathService;
+    final previousService = galleryDownloadService;
+    final previousSettings = downloadSetting;
+    final previousLog = log;
+    final previousWarning = driftRuntimeOptions.dontWarnAboutMultipleDatabases;
+    driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+    pathService = PathService()
+      ..appDocDir = root
+      ..tempDir = root;
+    appDb = AppDb();
+    final downloads = Directory(p.join(root.path, 'download'))..createSync();
+    downloadSetting = DownloadSetting()
+      ..defaultDownloadPath = downloads.path
+      ..downloadPath = downloads.path.obs;
+    log = _QuietLog();
+    service = galleryDownloadService = GalleryDownloadService();
+    Get.put<SuperResolutionService>(superResolutionService, permanent: true);
+    addTearDown(() async {
+      for (final gallery in service.galleries) {
+        gallery.speedComputer.dispose();
+      }
+      Get.reset();
+      if (!databaseClosed) {
+        await appDb.close();
+      }
+      appDb = previousDb;
+      ehRequest = previousRequest;
+      styleSetting.actualLayout = previousLayout;
+      pathService = previousPath;
+      galleryDownloadService = previousService;
+      downloadSetting = previousSettings;
+      log = previousLog;
+      driftRuntimeOptions.dontWarnAboutMultipleDatabases = previousWarning;
+      root.deleteSync(recursive: true);
+    });
+
+    for (final (order, group) in [_first, _second].indexed) {
+      await GalleryGroupDao.insertGalleryGroup(GalleryGroupData(groupName: group, sortOrder: order));
+    }
+    for (final (gid, group, status) in [
+      (11, _first, DownloadStatus.paused),
+      (12, _first, DownloadStatus.downloaded),
+      (21, _second, DownloadStatus.downloading),
+      (22, _second, DownloadStatus.paused),
+    ]) {
+      final title = 'Book $gid';
+      final row = GalleryDownloadedData(
+        gid: gid,
+        token: '0123456789',
+        title: title,
+        sanitizedTitle: title,
+        category: 'Manga',
+        galleryUrl: 'https://e-hentai.org/g/$gid/0123456789/',
+        pageCount: 4,
+        publishTime: '2026-01-01 00:00',
+        downloadStatusIndex: status.index,
+        insertTime: '2026-01-01 00:00:00',
+        downloadOriginalImage: false,
+        priority: 4,
+        sortOrder: 0,
+        groupName: group,
+        tags: '',
+      );
+      await GalleryDao.insertGalleryIfAbsent(row);
+      final directory = Directory(DownloadPathResolver.computeGalleryDownloadAbsolutePath(row))..createSync();
+      for (var serial = 0; serial < row.pageCount; serial++) {
+        final file = File(p.join(directory.path, '$serial.png'));
+        if (serial != 1) {
+          file.writeAsBytesSync(serial == 3 ? [] : _png);
+        }
+        await GalleryImageDao.insertImage(ImageData(
+          gid: gid,
+          serialNo: serial,
+          url: 'https://example.invalid/$gid/$serial.png',
+          path: p.relative(file.path, from: root.path),
+          imageHash: 'fixture',
+          downloadStatusIndex: DownloadStatus.downloaded.index,
+        ));
+      }
+    }
+    await localConfigService.write(configKey: ConfigEnum.displayGalleryGroups, value: jsonEncode([_first, _second]));
+    await service.doInitBean();
+    // Exercise the ordinary queue transitions while holding background downloads off the network.
+    service.executor = _HeldExecutor();
+  });
+
+  Future<void> closeFixture(WidgetTester tester) async {
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 6));
+    await pumpOperation(tester, appDb.close());
+    databaseClosed = true;
+  }
+
+  for (final layout in DownloadPageBodyType.values) {
+    testWidgets('the $layout queue acts on its selected group and protects a replacement during confirmation', (tester) async {
+      final ui = _Library(tester);
+      try {
+        await ui.open(layout);
+        await ui.filter('paused');
+        if (layout == DownloadPageBodyType.grid) {
+          await ui.openFolder(_first, 1);
+        }
+        expect(ui.card(layout, 11), findsOneWidget);
+        expect(ui.card(layout, 12), findsNothing);
+        if (layout == DownloadPageBodyType.list) {
+          expect(ui.card(layout, 22), findsOneWidget);
+          expect(ui.card(layout, 21), findsNothing);
+        }
+        await ui.menu('multiSelect');
+        if (layout == DownloadPageBodyType.list) {
+          await ui.group(_first);
+        }
+        await ui.press('download-select-all');
+        ui.expectSelected(1);
+        await ui.filter('downloaded');
+        ui.expectSelected(0);
+        expect(ui.card(layout, 12), findsOneWidget);
+        await ui.filter('paused');
+        ui.expectSelected(0);
+        await ui.press('download-select-all');
+        ui.expectSelected(1);
+
+        if (layout == DownloadPageBodyType.grid) {
+          await ui.tap(find.byIcon(Icons.keyboard_return));
+          await ui.openFolder(_second, 1);
+          if (ui.button('download-select-all').evaluate().isEmpty) {
+            await ui.menu('multiSelect');
+          }
+        } else {
+          await ui.group(_second);
+        }
+        ui.expectSelected(0);
+        await ui.press('download-select-all');
+        await ui.press('download-batch-resume');
+        await ui.until(() => service.galleryDownloadInfos[22]!.downloadProgress.downloadStatus == DownloadStatus.downloading);
+        expect(await ui.rows(),
+            {11: DownloadStatus.paused, 12: DownloadStatus.downloaded, 21: DownloadStatus.downloading, 22: DownloadStatus.downloading});
+        await ui.until(() => ui.button('download-select-all').evaluate().isEmpty);
+
+        await ui.filter('downloading');
+        await ui.menu('multiSelect');
+        if (layout == DownloadPageBodyType.list) {
+          await ui.group(_second);
+        }
+        await ui.press('download-select-all');
+        ui.expectSelected(2);
+        await ui.press('download-batch-pause');
+        await ui.until(() => ui.button('download-select-all').evaluate().isEmpty);
+        expect(await ui.rows(), {11: DownloadStatus.paused, 12: DownloadStatus.downloaded, 21: DownloadStatus.paused, 22: DownloadStatus.paused});
+
+        await ui.filter('paused');
+        await ui.menu('multiSelect');
+        if (layout == DownloadPageBodyType.list) {
+          await ui.group(_second);
+        }
+        await ui.press('download-select-all');
+        await ui.press('download-batch-delete');
+        final confirmation = find.byType(AlertDialog);
+        final content = tester.widget<AlertDialog>(confirmation).content! as Text;
+        expect(content.data, allOf(contains('2'), contains(_second), contains(RegExp('local.*(image|file)', caseSensitive: false))));
+        await ui.tap(find.widgetWithText(TextButton, 'cancel'.tr));
+        expect((await ui.rows()).keys, unorderedEquals([11, 12, 21, 22]));
+        final untouched = File(p.join(root.path, 'download', '11 - Book 11', '0.png'));
+        final selected = File(p.join(root.path, 'download', '22 - Book 22', '0.png'));
+        expect(selected.readAsBytesSync(), _png);
+        await ui.press('download-batch-delete');
+
+        // A different downloader removes this task and queues the same gallery again while the dialog is open.
+        final old = service.galleryDownloadInfos[22]!;
+        await pumpOperation(tester, () async {
+          await service.deleteGallery(old, deleteImages: false);
+          await service.downloadGallery(GalleryDownloadRequest(
+            gid: old.gid,
+            token: old.token,
+            title: old.title,
+            category: old.category,
+            pageCount: old.pageCount,
+            galleryUrl: old.galleryUrl,
+            publishTime: old.publishTime,
+            downloadOriginalImage: false,
+            group: _second,
+            tags: '',
+          ));
+          await service.pauseDownloadGallery(service.galleryDownloadInfos[22]!);
+        }());
+        expect(service.galleryDownloadInfos[22], isNot(same(old)));
+        await ui.tap(find.widgetWithText(TextButton, 'delete'.tr));
+        await ui.until(() => find.text('downloadSelectionChanged'.tr).evaluate().isNotEmpty);
+        expect((await ui.rows()).keys, unorderedEquals([11, 12, 21, 22]));
+        expect(selected.readAsBytesSync(), _png);
+        expect(untouched.readAsBytesSync(), _png);
+
+        await ui.press('download-select-all');
+        await ui.press('download-batch-delete');
+        await ui.tap(find.widgetWithText(TextButton, 'delete'.tr));
+        await ui.until(() => ui.button('download-select-all').evaluate().isEmpty);
+        expect((await ui.rows()).keys, unorderedEquals([11, 12]));
+        expect(selected.existsSync(), isFalse);
+        expect(untouched.readAsBytesSync(), _png);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await closeFixture(tester);
+      }
+    }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
+
+    testWidgets('the $layout single-gallery menu verifies files, cancels cleanly and retries only the remaining page', (tester) async {
+      final ui = _Library(tester);
+      try {
+        await ui.open(layout);
+        if (layout == DownloadPageBodyType.grid) {
+          await ui.openFolder(_first, 2);
+        }
+        final directory = Directory(p.join(root.path, 'download', '12 - Book 12'));
+        final healthy = File(p.join(directory.path, '0.png'));
+        final missing = File(p.join(directory.path, '1.png'));
+        final empty = File(p.join(directory.path, '3.png'));
+        final other = File(p.join(root.path, 'download', '11 - Book 11', '0.png'));
+        final before = await ui.changeCount();
+        final initialFiles = directory.listSync().map((f) => p.basename(f.path)).toSet();
+        final initialTimestamps = {for (final f in directory.listSync().whereType<File>()) f.path: f.lastModifiedSync()};
+
+        Future<void> checkFiles() async {
+          final title = ui.card(layout, 12);
+          await ui.until(() => title.evaluate().isNotEmpty);
+          await tester.ensureVisible(title);
+          final mouse = await tester.startGesture(tester.getCenter(title), kind: PointerDeviceKind.mouse, buttons: kSecondaryMouseButton);
+          await mouse.up();
+          await tester.pump();
+          await ui.tap(find.text('galleryRepairMenu'.tr));
+        }
+
+        Finder confirm(int count) => find.text('galleryRepairConfirm'.trParams({'count': '$count'}));
+        final retry = find.text('galleryRepairRetry'.tr);
+        final missingLabel = 'galleryRepairMissingPage'.trParams({'page': '2'});
+        final emptyLabel = 'galleryRepairEmptyPage'.trParams({'page': '4'});
+        void expectOriginal() {
+          expect(directory.listSync().map((f) => p.basename(f.path)), unorderedEquals(initialFiles));
+          for (final entry in initialTimestamps.entries) {
+            expect(File(entry.key).lastModifiedSync(), entry.value);
+          }
+          expect(healthy.readAsBytesSync(), _png);
+          expect(missing.existsSync(), isFalse);
+          expect(empty.lengthSync(), 0);
+          expect(source.downloads, isEmpty);
+        }
+
+        await checkFiles();
+        await ui.until(() => confirm(2).evaluate().isNotEmpty);
+        expect(find.text(missingLabel), findsOneWidget);
+        expect(find.text(emptyLabel), findsOneWidget);
+        await ui.tap(find.widgetWithText(TextButton, 'cancel'.tr));
+        expect(await ui.changeCount(), before);
+        expectOriginal();
+
+        final absent = directory.renameSync('${directory.path}-offline');
+        await checkFiles();
+        await ui.until(() => find.text('galleryRepairDirectoryUnavailable'.tr).evaluate().isNotEmpty);
+        expect(confirm(2), findsNothing);
+        expect(directory.existsSync(), isFalse);
+        expect(await ui.changeCount(), before);
+        absent.renameSync(directory.path);
+        expectOriginal();
+        await ui.tap(retry);
+        await ui.until(() => confirm(2).evaluate().isNotEmpty);
+        await ui.tap(confirm(2));
+        await ui.until(() => retry.evaluate().isNotEmpty);
+        expect(find.textContaining(emptyLabel), findsOneWidget);
+        expect(find.textContaining(missingLabel), findsNothing);
+        expect(missing.readAsBytesSync(), _png);
+        expect(empty.lengthSync(), 0);
+        expect(healthy.lastModifiedSync(), initialTimestamps[healthy.path]);
+        expect(source.downloads, ['1.png', '3.png']);
+
+        source.allowLastPage = true;
+        await ui.tap(retry);
+        await ui.until(() => confirm(1).evaluate().isNotEmpty);
+        expect(empty.lengthSync(), 0, reason: 'Rechecking waits for a second confirmation');
+        await ui.tap(confirm(1));
+        await ui.until(() => find.text('galleryRepairHealthy'.trParams({'count': '4'})).evaluate().isNotEmpty);
+        expect(source.downloads, ['1.png', '3.png', '3.png']);
+        expect(empty.readAsBytesSync(), _png);
+        expect(healthy.lastModifiedSync(), initialTimestamps[healthy.path]);
+        expect(other.readAsBytesSync(), _png);
+        expect((await ui.rows())[12], DownloadStatus.downloaded);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await closeFixture(tester);
+      }
+    }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
+  }
+}
+
+Future<Map<int, DownloadStatus>> _rows() async => {
+      for (final row in await GalleryDao.selectGalleries()) row.gid: DownloadStatus.values[row.downloadStatusIndex],
+    };
+
+class _Library {
+  final WidgetTester tester;
+  _Library(this.tester);
+
+  Future<void> open(DownloadPageBodyType layout) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = Size(layout == DownloadPageBodyType.grid ? 320 : 420, 890);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await pumpOperation(tester, localConfigService.write(configKey: ConfigEnum.downloadPageBodyType, value: layout.index.toString()));
+    await tester.pumpWidget(GetMaterialApp(locale: const Locale('en', 'US'), translations: LocaleText(), home: const DownloadPage()));
+    await until(() => button('download-status-filter').evaluate().isNotEmpty);
+  }
+
+  Future<int> changeCount() => pumpOperation(tester, appDb.customSelect('SELECT total_changes() AS n').getSingle().then((row) => row.read<int>('n')));
+  Future<Map<int, DownloadStatus>> rows() => pumpOperation(tester, _rows());
+  Finder card(DownloadPageBodyType layout, int gid) =>
+      layout == DownloadPageBodyType.list ? find.text('Book $gid') : find.byWidgetPredicate((w) => w is GridGallery && w.gid == gid);
+  Finder button(String key) => find.byKey(ValueKey(key));
+  Future<void> press(String key) => tap(button(key));
+  Future<void> openFolder(String group, int count) => tap(find.text('$group($count)'));
+  Future<void> group(String label) async {
+    await press('download-selection-group');
+    await tap(find.descendant(of: find.byType(DropdownMenuItem<String>), matching: find.text(label)).hitTestable().last);
+  }
+
+  Future<void> filter(String label) async {
+    await press('download-status-filter');
+    await tap(find.descendant(of: find.byType(DropdownMenuItem<DownloadStatus>), matching: find.text(label.tr)).hitTestable().last);
+  }
+
+  Future<void> menu(String item) async {
+    await tap(find.descendant(of: find.byType(AppBar), matching: find.byWidgetPredicate((w) => w is PopupMenuButton)));
+    await tap(find.text(item.tr));
+  }
+
+  void expectSelected(int count) => expect(find.text('downloadSelectedCount'.trParams({'count': '$count'})), findsOneWidget);
+  Future<void> tap(Finder finder) async {
+    await tester.ensureVisible(finder);
+    await tester.tap(finder, kind: PointerDeviceKind.mouse);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 320));
+  }
+
+  Future<void> until(bool Function() condition) => pumpUntil(tester, condition);
+}
+
+class _PageImages extends EHRequest {
+  final downloads = <String>[];
+  bool allowLastPage = false;
+  @override
+  Future<T> download<T>(
+      {required String url,
+      required String path,
+      ProgressCallback? onReceiveProgress,
+      CancelToken? cancelToken,
+      bool appendMode = false,
+      bool preserveHeaderCase = true,
+      int? receiveTimeout,
+      String? range,
+      bool deleteOnError = true,
+      HtmlParser<T>? parser}) async {
+    final page = Uri.parse(url).pathSegments.last;
+    downloads.add(page);
+    if (page == '3.png' && !allowLastPage) {
+      throw StateError('Fixture image is temporarily unavailable');
+    }
+    await File(path).writeAsBytes(_png);
+    return Response<dynamic>(requestOptions: RequestOptions(path: url), statusCode: 200) as T;
+  }
+
+  @override
+  Future<T> requestDetailPage<T>(
+          {required String galleryUrl,
+          int thumbnailsPageIndex = 0,
+          bool useCacheIfAvailable = true,
+          CancelToken? cancelToken,
+          required HtmlParser<T> parser}) async =>
+      throw StateError('Offline fixture');
+}
+
+class _HeldExecutor implements EHExecutor {
+  @override
+  Future<R> scheduleTask<R>(int priority, AsyncTask<R> task) => Completer<R>().future;
+  @override
+  void cancelTask(AsyncTask task) {}
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _QuietLog extends LogService {
+  @override
+  void info(Object msg, [bool withStack = false]) {}
+  @override
+  void debug(Object msg, [bool withStack = false]) {}
+  @override
+  void error(Object msg, [Object? error, StackTrace? stackTrace]) {}
+  @override
+  void download(Object msg) {}
+}
