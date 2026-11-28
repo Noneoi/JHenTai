@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 
+import 'package:dio/dio.dart' show Headers;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/cupertino.dart' show CupertinoTextField;
 import 'package:flutter/material.dart';
@@ -34,6 +35,7 @@ import 'package:jhentai/src/service/local_block_rule_service.dart';
 import 'package:jhentai/src/service/local_config_service.dart';
 import 'package:jhentai/src/service/log.dart';
 import 'package:jhentai/src/service/quick_search_service.dart';
+import 'package:jhentai/src/service/read_progress_service.dart';
 import 'package:jhentai/src/service/search_history_service.dart';
 import 'package:jhentai/src/setting/advanced_setting.dart';
 import 'package:jhentai/src/setting/style_setting.dart';
@@ -41,6 +43,9 @@ import 'package:jhentai/src/utils/eh_spider_parser.dart';
 import 'package:jhentai/src/utils/toast_util.dart';
 import 'package:jhentai/src/widget/eh_gallery_list_card_.dart';
 import 'package:jhentai/src/widget/eh_search_config_dialog.dart';
+import 'package:jhentai/src/widget/loading_state_indicator.dart';
+
+import 'fixtures/publish_order_pages.dart';
 
 void main() {
   final macOS = TargetPlatformVariant.only(TargetPlatform.macOS);
@@ -53,6 +58,7 @@ void main() {
     final previousRules = localBlockRuleService;
     final previousHistory = searchHistoryService;
     final previousSaved = quickSearchService;
+    final previousReadProgress = readProgressService;
     final previousLog = log;
     final oldLayout = styleSetting.actualLayout;
     final noImages = advancedSetting.inNoImageMode.value;
@@ -64,6 +70,7 @@ void main() {
     localBlockRuleService = _NoBlockRules();
     searchHistoryService = SearchHistoryService();
     quickSearchService = Get.put(QuickSearchService(), permanent: true);
+    readProgressService = Get.put(ReadProgressService(), permanent: true);
     log = _QuietLog();
     styleSetting.actualLayout = LayoutMode.desktop;
     advancedSetting.inNoImageMode.value = true;
@@ -75,6 +82,7 @@ void main() {
       localBlockRuleService = previousRules;
       searchHistoryService = previousHistory;
       quickSearchService = previousSaved;
+      readProgressService = previousReadProgress;
       log = previousLog;
       styleSetting.actualLayout = oldLayout;
       advancedSetting.inNoImageMode.value = noImages;
@@ -293,6 +301,7 @@ void main() {
     requests.lookup.complete(redirected);
     await _renderFrames(tester);
     expect(requests.pages.last.url, redirected);
+    expect(_control('publish-order'), findsNothing);
     expect(_control('remove-language'), findsNothing);
     expect(_input(tester).controller!.text, isEmpty);
     await _tap(tester, 'more');
@@ -300,6 +309,262 @@ void main() {
     await _tap(tester, 'manage');
     expect(routes.last.name, Routes.quickSearch);
     expect(find.byType(QuickSearchPage), findsOneWidget);
+  }, variant: macOS);
+
+  testWidgets('the publish menu traverses filtered HTML results from Last to the newest page and back', (tester) async {
+    final config = SearchConfig.nonHOnly(keyword: 'atlas', minimumRating: 4);
+    quickSearchService.applyBeanConfig(jsonEncode({'Atlas': config}));
+    requests.html = _datedPage;
+    await _pumpWorkspace(tester);
+    await _tap(tester, 'input');
+    await _tap(tester, 'saved-Atlas');
+    expect(requests.pages, hasLength(1));
+    expect(_visibleCardTitles(tester), contains('Study 33'));
+    await _selectOrder(tester, 'newest');
+    expect(requests.pages, hasLength(1));
+
+    await _selectOrder(tester, 'oldest');
+    expect(requests.cursors, [(null, null), (null, null), ('42-17', null)]);
+    expect(_visibleCardTitles(tester), contains('Study 1'));
+    final state = Get.find<DesktopSearchPageLogic>().currentTabLogic.state;
+    expect(state.totalCount?.count, '33');
+    expect(state.galleries.map((g) => g.title), List.generate(11, (i) => 'Study ${i + 1}'));
+    await _scrollToEnd(tester);
+    expect(requests.cursors.last, ('215-6', null));
+    expect(state.galleries[10].publishTime, state.galleries[11].publishTime);
+    await _scrollToEnd(tester);
+    expect(requests.cursors.last, ('997-4', null));
+    expect(state.galleries.map((g) => g.title), List.generate(33, (i) => 'Study ${i + 1}'));
+    await _scrollToEnd(tester);
+    expect(_visibleCardTitles(tester), contains('Study 33'));
+    expect(state.loadingState, LoadingState.noMore);
+    expect(requests.pages, hasLength(5));
+
+    await _selectOrder(tester, 'newest');
+    expect(_visibleCardTitles(tester), contains('Study 33'));
+    expect(requests.cursors.last, (null, null));
+    await _scrollToEnd(tester);
+    expect(requests.cursors.last, (null, '706-9'));
+    expect(state.galleries.map((g) => g.title), List.generate(22, (i) => 'Study ${33 - i}'));
+    expect(requests.pages, hasLength(7));
+    expect(requests.pages.map((p) => p.query!.toQueryParameters()), everyElement({'f_search': 'atlas', 'f_cats': 767, 'f_srdd': 4}));
+    expect(tester.takeException(), isNull);
+  }, variant: macOS);
+
+  testWidgets('retrying a date jump in oldest order keeps the date and both server directions', (tester) async {
+    var failSeek = true;
+    requests.html = (page) {
+      if (page.seek != null && failSeek) {
+        failSeek = false;
+        throw EHSiteException(type: EHSiteExceptionType.ehServerError, message: 'Date temporarily unavailable');
+      }
+      return _datedPage(page);
+    };
+    await _pumpWorkspace(tester);
+    await tester.enterText(_control('input'), 'atlas');
+    await _tap(tester, 'submit');
+    await _selectOrder(tester, 'oldest');
+    final chosen = await _chooseDate(tester);
+    expect(requests.pages, hasLength(4));
+    expect(requests.pages.last.seek, chosen);
+    expect(requests.cursors.last, ('215-6', null));
+    final tab = Get.find<DesktopSearchPageLogic>().currentTabLogic;
+    expect(tab.state.loadingState, LoadingState.error);
+    final failed = requests.pages.last;
+    await tester.tap(find.byIcon(Icons.refresh));
+    await _renderFrames(tester);
+    final retry = requests.pages.last;
+    expect((retry.seek, retry.prevGid, retry.nextGid), (failed.seek, failed.prevGid, failed.nextGid));
+    expect(retry.query!.keyword, 'atlas');
+    expect(tab.state.seek, failed.seek);
+    expect(tab.state.galleries.first.title, 'Study 12');
+    expect((tab.state.prevGid, tab.state.nextGid), ('311-8', '997-4'));
+    await tab.handlePullDown();
+    await _renderFrames(tester);
+    expect(requests.cursors.last, (null, '311-8'));
+    await _scrollToEnd(tester);
+    expect(requests.cursors.last, ('997-4', null));
+    expect(tab.state.galleries.map((g) => g.title), List.generate(33, (i) => 'Study ${i + 1}'));
+    await tester.pump(const Duration(seconds: 6));
+  }, variant: macOS);
+
+  testWidgets('retrying a different query after a failed date jump starts at its own oldest page', (tester) async {
+    var failNextRead = false;
+    requests.html = (page) {
+      if (page.seek != null || failNextRead) {
+        failNextRead = false;
+        throw EHSiteException(type: EHSiteExceptionType.ehServerError, message: 'Try again');
+      }
+      return _datedPage(page);
+    };
+    await _pumpWorkspace(tester);
+    await tester.enterText(_control('input'), 'atlas');
+    await _tap(tester, 'submit');
+    await _selectOrder(tester, 'oldest');
+    await _chooseDate(tester);
+    expect(requests.pages.last.seek, isNotNull);
+    expect(find.byIcon(Icons.refresh), findsOneWidget);
+    failNextRead = true;
+    await tester.enterText(_control('input'), 'rivers');
+    await _tap(tester, 'submit');
+    expect(find.byIcon(Icons.refresh), findsOneWidget);
+    final start = requests.pages.length;
+    await tester.tap(find.byIcon(Icons.refresh));
+    await _renderFrames(tester);
+    expect(requests.pages.skip(start).map((p) => (p.query!.keyword, p.seek, p.prevGid, p.nextGid)), [
+      ('rivers', null, null, null),
+      ('rivers', null, '65-21', null),
+    ]);
+    expect(_visibleCardTitles(tester), contains('Study 1'));
+    await tester.pump(const Duration(seconds: 6));
+  }, variant: macOS);
+
+  testWidgets('a delayed Last lookup uses the submitted query and preserves later input', (tester) async {
+    final gate = Completer<void>();
+    requests.html = (page) async {
+      if (requests.pages.length == 2) {
+        await gate.future;
+      }
+      return _datedPage(page);
+    };
+    await _pumpWorkspace(tester);
+    await tester.enterText(_control('input'), 'atlas');
+    await _tap(tester, 'submit');
+    await tester.enterText(_control('input'), 'rivers');
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await _selectOrder(tester, 'oldest');
+    expect(requests.keywords, ['atlas', 'atlas']);
+    expect(_input(tester).controller!.text, 'rivers');
+    await _tap(tester, 'submit');
+    await _tap(tester, 'input');
+    const composing = TextEditingValue(text: '水cai', selection: TextSelection.collapsed(offset: 4), composing: TextRange(start: 1, end: 4));
+    tester.testTextInput.updateEditingValue(composing);
+    await tester.pump();
+    gate.complete();
+    await _renderFrames(tester);
+    expect(requests.keywords.last, 'rivers');
+    expect(requests.cursors.last, ('65-21', null));
+    for (final page in requests.pages.where((p) => p.prevGid == '42-17')) {
+      expect(page.query!.keyword, 'atlas');
+    }
+    expect(_input(tester).controller!.value, composing);
+    expect(_input(tester).focusNode!.hasFocus, isTrue);
+    expect(_control('panel'), findsOneWidget);
+    expect(Get.find<DesktopSearchPageLogic>().currentTabLogic.state.galleries.first.title, 'Study 1');
+    expect(tester.takeException(), isNull);
+  }, variant: macOS);
+
+  testWidgets('switching back to newest while Last is in flight discards the late oldest page', (tester) async {
+    final last = Completer<void>();
+    requests.html = (page) async {
+      if (page.prevGid == '42-17') {
+        await last.future;
+      }
+      return _datedPage(page);
+    };
+    await _pumpWorkspace(tester);
+    await tester.enterText(_control('input'), 'atlas');
+    await _tap(tester, 'submit');
+    await _selectOrder(tester, 'oldest');
+    expect(requests.cursors.last, ('42-17', null));
+    await _selectOrder(tester, 'newest');
+    await tester.enterText(_control('input'), 'later draft');
+    last.complete();
+    await _renderFrames(tester);
+    final state = Get.find<DesktopSearchPageLogic>().currentTabLogic.state;
+    expect(state.searchConfig.publishDateOrder, PublishDateOrder.newestFirst);
+    expect(state.galleries.map((g) => g.title), List.generate(11, (i) => 'Study ${33 - i}'));
+    expect(requests.cursors, [(null, null), (null, null), ('42-17', null), (null, null)]);
+    expect(_input(tester).controller!.text, 'later draft');
+    expect(_input(tester).focusNode!.hasFocus, isTrue);
+  }, variant: macOS);
+
+  testWidgets('opposite publish orders save and reopen as two different named searches', (tester) async {
+    final legacy = SearchConfig(keyword: 'atlas', language: 'chinese').toJson()..remove('publishDateOrder');
+    quickSearchService.applyBeanConfig(jsonEncode({'Original': legacy}));
+    requests.html = _datedPage;
+    await _pumpWorkspace(tester);
+    await _tap(tester, 'input');
+    await _tap(tester, 'saved-Original');
+    final tabs = Get.find<DesktopSearchPageLogic>();
+    expect(tabs.currentTabLogic.state.searchConfig.publishDateOrder, PublishDateOrder.newestFirst);
+    await _selectOrder(tester, 'oldest');
+    final oldestTab = tabs.currentTabLogic;
+    await _save(tester, 'From the start');
+    final persisted = await localConfigService.read(configKey: ConfigEnum.quickSearch);
+    quickSearchService.applyBeanConfig(persisted!);
+    expect(quickSearchService.quickSearchConfigs['Original']!.publishDateOrder, PublishDateOrder.newestFirst);
+    expect(quickSearchService.quickSearchConfigs['From the start']!.publishDateOrder, PublishDateOrder.oldestFirst);
+    await tester.pump(const Duration(seconds: 3));
+    await _tap(tester, 'input');
+    await _tap(tester, 'saved-Original');
+    final newestTab = tabs.currentTabLogic;
+    expect(newestTab, isNot(same(oldestTab)));
+    expect(_visibleCardTitles(tester), contains('Study 33'));
+    final reads = requests.pages.length;
+    await _tap(tester, 'input');
+    await _tap(tester, 'saved-From the start');
+    expect(tabs.currentTabLogic, same(oldestTab));
+    expect(requests.pages, hasLength(reads));
+    expect(_visibleCardTitles(tester), contains('Study 1'));
+    await _tap(tester, 'remove-language');
+    expect(requests.cursors.last, ('42-17', null));
+    expect(requests.pages.last.query!.toQueryParameters()['f_search'], 'atlas');
+    expect(newestTab.state.searchConfig.language, 'chinese');
+  }, variant: macOS);
+
+  testWidgets('missing Last exposes a retry and keeps the order menu readable without a count', (tester) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await _pumpWorkspace(tester, width: 320, locale: const Locale('zh', 'CN'));
+    await tester.enterText(_control('input'), 'atlas');
+    // Use a full page here so the list does not immediately load its continuation.
+    requests.html = (_) => galleryPageHtml(List.generate(11, (i) => 33 - i), next: '706-9');
+    await _tap(tester, 'submit');
+    expect(_control('count'), findsNothing);
+    expect(find.descendant(of: _control('publish-order'), matching: find.text('最新发布')), findsOneWidget);
+    await _tap(tester, 'publish-order');
+    for (final option in {'publish-newest': '最新发布', 'publish-oldest': '最早发布'}.entries) {
+      expect(find.descendant(of: _control(option.key), matching: find.text(option.value)), findsOneWidget);
+      expect(_control(option.key).hitTestable(), findsOneWidget);
+    }
+    final newest = tester.getRect(_control('publish-newest'));
+    final oldest = tester.getRect(_control('publish-oldest'));
+    expect(newest.overlaps(oldest), isFalse);
+    expect(oldest.left, greaterThanOrEqualTo(0));
+    expect(oldest.right, lessThanOrEqualTo(320));
+    await _tap(tester, 'publish-oldest');
+    final state = Get.find<DesktopSearchPageLogic>().currentTabLogic.state;
+    expect(state.loadingState, LoadingState.error);
+    expect(state.galleries, isEmpty);
+    expect(requests.pages, hasLength(2));
+    expect(_control('publish-order'), findsOneWidget);
+    requests.html = _datedPage;
+    await tester.tap(find.byIcon(Icons.refresh));
+    await _renderFrames(tester);
+    expect(requests.cursors.last, ('42-17', null));
+    expect(state.galleries.first.title, 'Study 1');
+    expect(tester.takeException(), isNull);
+  }, variant: macOS);
+
+  testWidgets('saved non-gallery searches keep their original order and pagination', (tester) async {
+    requests.html = _datedPage;
+    final types = [SearchType.popular, SearchType.favorite, SearchType.watched];
+    quickSearchService.applyBeanConfig(jsonEncode({
+      for (final type in types) type.name: SearchConfig(keyword: 'atlas', searchType: type, publishDateOrder: PublishDateOrder.oldestFirst),
+    }));
+    await _pumpWorkspace(tester);
+    for (final type in types) {
+      final reads = requests.pages.length;
+      await _tap(tester, 'input');
+      await _tap(tester, 'saved-${type.name}');
+      expect(_control('publish-order'), findsNothing);
+      expect(_visibleCardTitles(tester), contains('Study 33'));
+      await _scrollToEnd(tester);
+      expect(requests.pages, hasLength(reads + 2));
+      expect(requests.pages.last.query!.searchType, type);
+      expect(requests.cursors.last, (null, '706-9'));
+    }
   }, variant: macOS);
 
   testWidgets('a queued search leaves a subsequent edit focused when the previous request finishes', (tester) async {
@@ -341,6 +606,23 @@ void main() {
     expect(_input(tester).controller!.text, 'next draft');
     expect(_input(tester).focusNode!.hasFocus, isTrue);
     expect(_control('panel'), findsOneWidget);
+  }, variant: macOS);
+
+  testWidgets('choosing a date while an image uploads seeks inside the image results', (tester) async {
+    await _pumpWorkspace(tester);
+    imagePicker.file = PlatformFile(name: 'sample.png', size: 1, path: '/fixture/sample.png');
+    await _tap(tester, 'more');
+    await _tap(tester, 'image');
+    expect(requests.uploadedNames, ['sample.png']);
+    await _chooseDate(tester);
+    expect(requests.pages, isEmpty);
+    const redirect = 'https://example.invalid/image-results';
+    requests.lookup.complete(redirect);
+    await tester.pumpAndSettle();
+    expect(requests.pages.last.seek, isNotNull);
+    expect(requests.pages.last.url, redirect);
+    expect(requests.pages.last.query, isNull);
+    expect(_control('publish-order'), findsNothing);
   }, variant: macOS);
 
   testWidgets('a failed image search cannot replace an unfiltered saved search', (tester) async {
@@ -514,6 +796,34 @@ Future<void> _renderFrames(WidgetTester tester) async {
   await tester.pump();
 }
 
+Future<void> _selectOrder(WidgetTester tester, String direction) async {
+  await _tap(tester, 'publish-order');
+  await _tap(tester, 'publish-$direction');
+}
+
+Future<DateTime> _chooseDate(WidgetTester tester) async {
+  await _tap(tester, 'more');
+  await _tap(tester, 'date');
+  final picker = find.byType(DatePickerDialog);
+  final initial = tester.widget<DatePickerDialog>(picker).initialDate!;
+  final selected = DateTime(initial.year, initial.month - 1, 15);
+  final labels = MaterialLocalizations.of(tester.element(picker));
+  await tester.tap(find.byTooltip(labels.previousMonthTooltip));
+  await _renderFrames(tester);
+  await tester.tap(find.descendant(of: picker, matching: find.text(labels.formatDecimal(selected.day))));
+  await tester.tap(find.text(labels.okButtonLabel));
+  await _renderFrames(tester);
+  return selected;
+}
+
+Future<void> _scrollToEnd(WidgetTester tester) async {
+  final list = find.descendant(of: _control('results'), matching: find.byType(CustomScrollView));
+  final controller = tester.widget<CustomScrollView>(list).controller!;
+  controller.jumpTo(controller.position.maxScrollExtent);
+  await _renderFrames(tester);
+  await tester.pump(const Duration(milliseconds: 150)); // Finish the fade-in of newly laid-out cards.
+}
+
 Future<void> _save(WidgetTester tester, String name) async {
   await _tap(tester, 'more');
   await _tap(tester, 'save');
@@ -521,14 +831,19 @@ Future<void> _save(WidgetTester tester, String name) async {
   await _tap(tester, 'save-confirm');
 }
 
-Future<void> _pumpWorkspace(WidgetTester tester, {double width = 960, Brightness brightness = Brightness.light, List<RouteSettings>? routes}) async {
+Future<void> _pumpWorkspace(
+  WidgetTester tester, {
+  double width = 960,
+  Brightness brightness = Brightness.light,
+  List<RouteSettings>? routes,
+  Locale locale = const Locale('en', 'US'),
+}) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = Size(width, 720);
   addTearDown(tester.view.reset);
-  const locale = Locale('en', 'US');
   await tester.pumpWidget(GetMaterialApp(
     locale: locale,
-    supportedLocales: const [locale],
+    supportedLocales: [locale],
     localizationsDelegates: GlobalMaterialLocalizations.delegates,
     translations: LocaleText(),
     theme: ThemeConfig.theme(brightness == Brightness.light ? UIConfig.defaultLightThemeColor : UIConfig.defaultDarkThemeColor, brightness),
@@ -552,8 +867,19 @@ Future<void> _pumpWorkspace(WidgetTester tester, {double width = 960, Brightness
   initToast(tester.element(find.byType(Scaffold).first));
 }
 
+typedef _GalleryRequest = ({SearchConfig? query, String? prevGid, String? nextGid, DateTime? seek, String? url});
+
+String _datedPage(_GalleryRequest page) => datedResultsPage(
+      filters: page.query!.toQueryParameters().map((key, value) => MapEntry(key, value.toString())),
+      prev: page.prevGid,
+      next: page.nextGid,
+      seek: page.seek,
+    );
+
 class _GalleryRequests extends EHRequest {
-  final pages = <({SearchConfig? query, String? nextGid, DateTime? seek, String? url})>[];
+  final pages = <_GalleryRequest>[];
+  FutureOr<String> Function(_GalleryRequest)? html;
+  Iterable<(String?, String?)> get cursors => pages.map((p) => (p.prevGid, p.nextGid));
   Iterable<String?> get keywords => pages.map((page) => page.query?.keyword);
   late final lookup = Completer<String>();
   final uploadedNames = <String>[];
@@ -571,7 +897,11 @@ class _GalleryRequests extends EHRequest {
   @override
   Future<T> requestGalleryPage<T>(
       {String? url, String? prevGid, String? nextGid, DateTime? seek, SearchConfig? searchConfig, required HtmlParser<T> parser}) async {
-    pages.add((query: searchConfig?.copyWith(), nextGid: nextGid, seek: seek, url: url));
+    final page = (query: searchConfig?.copyWith(), prevGid: prevGid, nextGid: nextGid, seek: seek, url: url);
+    pages.add(page);
+    if (html != null) {
+      return parser(Headers(), await html!(page));
+    }
     if (pages.length == 1 && firstPage != null) {
       await firstPage!.future;
     }
