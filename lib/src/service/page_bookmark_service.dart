@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:collection/collection.dart';
 import 'package:drift/drift.dart';
 
@@ -24,15 +26,45 @@ class PageBookmarkService {
   /// Stored pages outside the current reader's bounds stay available to other readers.
   Future<List<int>> getPages(int gid, {required int pageCount}) async {
     _validateGallery(gid, pageCount);
-    final rows = await _selectPages(gid).get();
+    final rows = await _selectPages(_db, gid).get();
     return _visiblePages(rows, gid, pageCount);
   }
 
-  /// Emits the current bookmarks and subsequent changes on the app's database connection.
-  /// Read failures are reported as stream errors.
+  /// Emits the current bookmarks and follows changes on this database connection.
+  /// Committed changes from other connections to the same file are picked up on
+  /// the next successful check. A read failure ends the subscription with an error.
   Stream<List<int>> watchPages(int gid, {required int pageCount}) {
     _validateGallery(gid, pageCount);
-    return _selectPages(gid).watch().map((rows) => _visiblePages(rows, gid, pageCount)).distinct(const ListEquality<int>().equals);
+    final db = _db;
+    return Stream<List<int>>.multi((listener) {
+      late final StreamSubscription<Never> externalChanges;
+      late final StreamSubscription<List<int>> pages;
+
+      Future<void> cancel() async {
+        await Future.wait([externalChanges.cancel(), pages.cancel()]);
+      }
+
+      void finish() {
+        unawaited(cancel());
+        unawaited(listener.close());
+      }
+
+      void fail(Object error, StackTrace stackTrace) {
+        listener.addError(error, stackTrace);
+        finish();
+      }
+
+      externalChanges = _BookmarkVersionMonitor.forDatabase(db).status.listen(null, onError: fail, onDone: finish);
+      pages = _selectPages(db, gid)
+          .watch()
+          .map((rows) => _visiblePages(rows, gid, pageCount))
+          .distinct(const ListEquality<int>().equals)
+          .listen(listener.add, onError: fail, onDone: finish);
+      listener
+        ..onCancel = cancel
+        ..onPause = pages.pause
+        ..onResume = pages.resume;
+    }, isBroadcast: true);
   }
 
   /// Each page has its own row, so a duplicate add cannot overwrite other bookmarks.
@@ -62,8 +94,7 @@ class PageBookmarkService {
     await deletion.go();
   }
 
-  Selectable<LocalConfigData> _selectPages(int gid) {
-    final AppDb db = _db;
+  static Selectable<LocalConfigData> _selectPages(AppDb db, int gid) {
     final String prefix = _pageKeyPrefix(gid);
     // ':' follows '9' in SQLite's binary text order. The range uses the composite primary key.
     return db.select(db.localConfig)
@@ -91,5 +122,72 @@ class PageBookmarkService {
       throw ArgumentError.value(gid, 'gid', 'Must be positive');
     }
     RangeError.checkNotNegative(pageCount, 'pageCount');
+  }
+}
+
+/// Shares one SQLite version check across all bookmark listeners on one connection.
+class _BookmarkVersionMonitor {
+  _BookmarkVersionMonitor(this._db);
+
+  static final _monitors = Expando<_BookmarkVersionMonitor>();
+  static const _interval = Duration(milliseconds: 500);
+
+  static _BookmarkVersionMonitor forDatabase(AppDb db) => _monitors[db] ??= _BookmarkVersionMonitor(db);
+
+  final AppDb _db;
+  late final _status = StreamController<Never>.broadcast(onListen: _start, onCancel: _stop);
+  Timer? _timer;
+  StreamSubscription<Set<TableUpdate>>? _databaseUpdates;
+  int? _version;
+  bool _checking = false;
+
+  Stream<Never> get status => _status.stream;
+
+  void _start() {
+    // This subscription stays unpaused so closing Drift stops the timer even if
+    // every reader's bookmark stream is paused.
+    _databaseUpdates = _db.tableUpdates(TableUpdateQuery.onTable(_db.localConfig)).listen(null, onDone: _close);
+    final timer = _timer = Timer.periodic(_interval, (timer) => unawaited(_check(timer)));
+    unawaited(_check(timer));
+  }
+
+  void _stop() {
+    _timer?.cancel();
+    _timer = null;
+    unawaited(_databaseUpdates?.cancel());
+    _databaseUpdates = null;
+  }
+
+  void _close() {
+    _stop();
+    unawaited(_status.close());
+  }
+
+  Future<void> _check(Timer timer) async {
+    if (_checking) {
+      return;
+    }
+    _checking = true;
+    try {
+      final row = await _db.customSelect('PRAGMA main.data_version').getSingle();
+      if (_timer != timer) {
+        return;
+      }
+      final version = row.read<int>('data_version');
+      if (version != _version) {
+        _version = version;
+        // Also invalidate once after the first check in case a commit landed
+        // between the initial bookmark read and the version snapshot.
+        _db.markTablesUpdated([_db.localConfig]);
+      }
+    } catch (error, stackTrace) {
+      if (_timer == timer) {
+        _monitors[_db] = null;
+        _status.addError(error, stackTrace);
+        _close();
+      }
+    } finally {
+      _checking = false;
+    }
   }
 }
