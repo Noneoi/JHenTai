@@ -109,6 +109,11 @@ class ko_KR {
 
       /// gallery card
       'filtered': 'Filtered',
+      'downloadToDefaultGroup': '기본 그룹에 다운로드',
+      'addingToDownloads': '다운로드 목록에 추가하는 중…',
+      'addedToDownloads': '다운로드 목록에 추가했습니다',
+      'alreadyInDownloads': '이미 다운로드 목록에 있습니다',
+      'addToDownloadsFailed': '다운로드 목록에 추가할 수 없습니다. 다시 시도해 주세요.',
 
       /// gallery page
       'getGalleriesFailed': "갤러리 가져오기 실패",

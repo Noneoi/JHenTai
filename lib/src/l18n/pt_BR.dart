@@ -110,6 +110,11 @@ class pt_BR {
 
       /// gallery card
       'filtered': 'Filtered',
+      'downloadToDefaultGroup': 'Baixar para o grupo padrão',
+      'addingToDownloads': 'Adicionando à lista de downloads…',
+      'addedToDownloads': 'Download adicionado',
+      'alreadyInDownloads': 'Já está na lista de downloads',
+      'addToDownloadsFailed': 'Não foi possível adicionar à lista de downloads. Tente novamente.',
 
       /// gallery page
       'getGalleriesFailed': "Falha ao obter galerias",

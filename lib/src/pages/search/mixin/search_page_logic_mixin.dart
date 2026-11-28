@@ -23,6 +23,7 @@ import 'package:throttling/throttling.dart';
 import '../../../exception/eh_site_exception.dart';
 import '../../../model/gallery.dart';
 import '../../../model/gallery_page.dart';
+import '../../../model/search_config.dart';
 import '../../../network/eh_request.dart';
 import '../../../service/local_config_service.dart';
 import '../../../service/tag_translation_service.dart';
@@ -35,6 +36,8 @@ import '../../../widget/loading_state_indicator.dart';
 mixin SearchPageLogicMixin on BasePageLogic {
   @override
   SearchPageStateMixin get state;
+
+  bool get isGalleryQuery => state.redirectUrl == null && state.searchConfig.searchType == SearchType.gallery;
 
   @override
   bool get autoLoadForFirstTime => false;

@@ -109,6 +109,11 @@ class zh_TW {
 
       /// gallery card
       'filtered': '已過濾',
+      'downloadToDefaultGroup': '下載到預設分組',
+      'addingToDownloads': '正在加入下載清單…',
+      'addedToDownloads': '已加入下載清單',
+      'alreadyInDownloads': '已在下載清單中',
+      'addToDownloadsFailed': '無法加入下載清單，請再試一次。',
 
       /// gallery page
       'getGalleriesFailed': "獲取畫廊資料失敗",

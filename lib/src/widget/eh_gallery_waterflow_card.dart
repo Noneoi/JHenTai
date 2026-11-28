@@ -24,6 +24,7 @@ class EHGalleryWaterFlowCard extends StatelessWidget {
   final bool downloaded;
   final ListMode listMode;
   final CardCallback handleTapCard;
+  final GalleryCoverBuilder? decorateCover;
   final CardContextMenuCallback? handleLongPressCard;
   final CardContextMenuCallback? handleSecondaryTapCard;
 
@@ -33,6 +34,7 @@ class EHGalleryWaterFlowCard extends StatelessWidget {
     required this.downloaded,
     required this.listMode,
     required this.handleTapCard,
+    this.decorateCover,
     this.handleLongPressCard,
     this.handleSecondaryTapCard,
   }) : super(key: key);
@@ -93,20 +95,7 @@ class EHGalleryWaterFlowCard extends StatelessWidget {
             Positioned(bottom: 4, right: 4, child: _buildLanguageChip()),
           ],
         ),
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                _buildRatingBar(context),
-                const Expanded(child: SizedBox()),
-                if (downloaded) _buildDownloadIcon().marginOnly(right: 2),
-                if (gallery.isFavorite) _buildFavoriteIcon().marginOnly(right: 2),
-                if (gallery.pageCount != null) _buildPageCount(),
-              ],
-            ),
-          ],
-        ).paddingOnly(top: 2, bottom: 2, left: 6, right: 6),
+        _buildRatingAndDetails(context).paddingOnly(top: 2, bottom: 2, left: 6, right: 6),
       ],
     );
   }
@@ -120,21 +109,34 @@ class EHGalleryWaterFlowCard extends StatelessWidget {
         Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                _buildRatingBar(context),
-                const Expanded(child: SizedBox()),
-                if (downloaded) _buildDownloadIcon(),
-                if (gallery.isFavorite) _buildFavoriteIcon().marginOnly(left: 2),
-                _buildCategory().marginOnly(left: 4, right: 4),
-                if (gallery.language != null) _buildLanguage().marginOnly(right: 2),
-                if (gallery.pageCount != null) _buildPageCount(),
-              ],
-            ),
+            _buildRatingAndDetails(context),
             _buildTitle().marginOnly(top: 4, left: 2),
             if (gallery.tags.isNotEmpty) _buildTags().marginOnly(top: 4),
           ],
         ).paddingOnly(bottom: 6, left: 6, right: 6)
+      ],
+    );
+  }
+
+  Widget _buildRatingAndDetails(BuildContext context) {
+    final big = listMode == ListMode.waterfallFlowBig;
+    final rating = _buildRatingBar(context);
+    final details = [
+      if (downloaded) _buildDownloadIcon().marginOnly(right: big ? 0 : 2),
+      if (gallery.isFavorite) _buildFavoriteIcon().marginOnly(left: big ? 2 : 0, right: big ? 0 : 2),
+      if (big) _buildCategory().marginOnly(left: 4, right: 4),
+      if (big && gallery.language != null) _buildLanguage().marginOnly(right: 2),
+      if (gallery.pageCount != null) _buildPageCount(),
+    ];
+    if (decorateCover == null) {
+      return Row(children: [rating, const Spacer(), ...details]);
+    }
+    return OverflowBar(
+      alignment: MainAxisAlignment.spaceBetween,
+      overflowSpacing: 2,
+      children: [
+        rating,
+        Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: details),
       ],
     );
   }
@@ -154,7 +156,7 @@ class EHGalleryWaterFlowCard extends StatelessWidget {
           ),
         );
 
-        return EHImage(
+        final cover = EHImage(
           galleryImage: gallery.cover,
           containerHeight: fittedSizes.destination.height,
           containerWidth: fittedSizes.destination.width,
@@ -167,6 +169,7 @@ class EHGalleryWaterFlowCard extends StatelessWidget {
             bottomRight: Radius.circular(listMode == ListMode.waterfallFlowBig || listMode == ListMode.waterfallFlowMedium ? 0 : 8),
           ),
         );
+        return decorateCover?.call(gallery, cover) ?? cover;
       },
     );
   }
@@ -207,11 +210,12 @@ class EHGalleryWaterFlowCard extends StatelessWidget {
   }
 
   Widget _buildCategory() {
-    return EHGalleryCategoryTag(
+    final category = EHGalleryCategoryTag(
       category: gallery.category,
       textStyle: const TextStyle(fontSize: 8, color: UIConfig.galleryCategoryTagTextColor),
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
     );
+    return decorateCover == null ? category : IntrinsicWidth(child: category);
   }
 
   Widget _buildTitle() {

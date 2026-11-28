@@ -1,4 +1,5 @@
 import 'package:animate_do/animate_do.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/config/ui_config.dart';
@@ -14,12 +15,15 @@ import '../../../database/database.dart';
 import '../../../model/gallery_tag.dart';
 import '../../../model/search_history.dart';
 import '../../../routes/routes.dart';
+import '../../../service/gallery_download/gallery_download_service.dart';
 import '../../../service/search_history_service.dart';
 import '../../../service/tag_translation_service.dart';
 import '../../../utils/route_util.dart';
+import '../../../widget/eh_gallery_list_card_.dart';
 import '../../../widget/eh_search_config_dialog.dart';
 import '../../../widget/eh_tag.dart';
 import '../../../widget/eh_wheel_speed_controller.dart';
+import '../macos_search_card_download.dart';
 
 mixin SearchPageMixin<L extends SearchPageLogicMixin, S extends SearchPageStateMixin> on BasePage<L, S> {
   @override
@@ -27,6 +31,35 @@ mixin SearchPageMixin<L extends SearchPageLogicMixin, S extends SearchPageStateM
 
   @override
   S get state;
+
+  bool get _showCardDownloads => !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS && logic.isGalleryQuery;
+
+  @override
+  GalleryCoverBuilder? get decorateGalleryCover => _showCardDownloads ? buildMacosSearchCardCover : null;
+
+  @override
+  Widget buildListBody(BuildContext context) {
+    final results = super.buildListBody(context);
+    if (!_showCardDownloads) {
+      return results;
+    }
+    // Keep download feedback with these results, including in a split-view search pane.
+    return ScaffoldMessenger(child: Scaffold(backgroundColor: Colors.transparent, body: results));
+  }
+
+  @override
+  Widget buildGalleryCollection(BuildContext context) {
+    if (!_showCardDownloads) {
+      return super.buildGalleryCollection(context);
+    }
+    return GetBuilder<GalleryDownloadService>(
+      init: galleryDownloadService,
+      global: false,
+      autoRemove: false,
+      id: galleryDownloadService.galleryCountChangedId,
+      builder: (_) => super.buildGalleryCollection(context),
+    );
+  }
 
   List<Widget> buildActionButtons({VisualDensity? visualDensity, double? compactSize, double? spacing}) {
     final BoxConstraints? buttonConstraints = compactSize == null ? null : BoxConstraints.tightFor(width: compactSize, height: compactSize);

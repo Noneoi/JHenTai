@@ -111,6 +111,11 @@ class ru_RU {
 
       /// gallery card
       'filtered': 'Отфильтровано',
+      'downloadToDefaultGroup': 'Скачать в группу по умолчанию',
+      'addingToDownloads': 'Добавление в список загрузок…',
+      'addedToDownloads': 'Добавлено в список загрузок',
+      'alreadyInDownloads': 'Уже в списке загрузок',
+      'addToDownloadsFailed': 'Не удалось добавить в список загрузок. Попробуйте ещё раз.',
 
       /// gallery page
       'getGalleriesFailed': "Не удалось получить галереи",

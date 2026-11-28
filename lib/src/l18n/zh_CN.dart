@@ -109,6 +109,11 @@ class zh_CN {
 
       /// gallery card
       'filtered': '已过滤',
+      'downloadToDefaultGroup': '下载到默认分组',
+      'addingToDownloads': '正在加入下载列表…',
+      'addedToDownloads': '已加入下载列表',
+      'alreadyInDownloads': '已在下载列表中',
+      'addToDownloadsFailed': '无法加入下载列表，请重试。',
 
       /// gallery page
       'getGalleriesFailed': "获取画廊数据失败",

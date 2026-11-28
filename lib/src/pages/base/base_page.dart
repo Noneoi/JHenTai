@@ -11,6 +11,7 @@ import '../../mixin/scroll_to_top_logic_mixin.dart';
 import '../../mixin/scroll_to_top_page_mixin.dart';
 import '../../mixin/scroll_to_top_state_mixin.dart';
 import '../../widget/eh_gallery_collection.dart';
+import '../../widget/eh_gallery_list_card_.dart';
 import '../../widget/loading_state_indicator.dart';
 import 'base_page_logic.dart';
 import 'base_page_state.dart';
@@ -37,6 +38,8 @@ abstract class BasePage<L extends BasePageLogic, S extends BasePageState> extend
   L get logic;
 
   S get state;
+
+  GalleryCoverBuilder? get decorateGalleryCover => null;
 
   @override
   Scroll2TopLogicMixin get scroll2TopLogic => logic;
@@ -170,6 +173,7 @@ abstract class BasePage<L extends BasePageLogic, S extends BasePageState> extend
         listMode: styleSetting.pageListMode[state.route] ?? styleSetting.listMode.value,
         loadingState: state.loadingState,
         handleTapCard: logic.handleTapGalleryCard,
+        decorateCover: decorateGalleryCover,
         handleLongPressCard: (gallery, position) => logic.handleLongPressCard(context, gallery, position: position),
         handleSecondaryTapCard: (gallery, position) => logic.handleSecondaryTapCard(context, gallery, position: position),
         handleLoadMore: logic.loadMore,

@@ -22,12 +22,14 @@ import '../service/read_progress_service.dart';
 
 typedef CardCallback = FutureOr<void> Function(Gallery gallery);
 typedef CardContextMenuCallback = void Function(Gallery gallery, Offset position);
+typedef GalleryCoverBuilder = Widget Function(Gallery gallery, Widget cover);
 
 class EHGalleryListCard extends StatelessWidget {
   final Gallery gallery;
   final bool downloaded;
   final ListMode listMode;
   final CardCallback handleTapCard;
+  final GalleryCoverBuilder? decorateCover;
   final CardContextMenuCallback? handleLongPressCard;
   final CardContextMenuCallback? handleSecondaryTapCard;
   final bool withTags;
@@ -38,6 +40,7 @@ class EHGalleryListCard extends StatelessWidget {
     required this.downloaded,
     required this.listMode,
     required this.handleTapCard,
+    this.decorateCover,
     this.withTags = true,
     this.handleLongPressCard,
     this.handleSecondaryTapCard,
@@ -125,7 +128,7 @@ class EHGalleryListCard extends StatelessWidget {
   }
 
   Widget buildGalleryCardCover(BuildContext context) {
-    return EHImage(
+    final cover = EHImage(
       galleryImage: gallery.cover,
       containerColor: UIConfig.galleryCardBackGroundColor(context),
       containerHeight: withTags ? UIConfig.galleryCardHeight : UIConfig.galleryCardHeightWithoutTags,
@@ -133,6 +136,7 @@ class EHGalleryListCard extends StatelessWidget {
       heroTag: gallery.blockedByLocalRules ? null : gallery.cover,
       fit: BoxFit.fitWidth,
     );
+    return decorateCover?.call(gallery, cover) ?? cover;
   }
 
   Widget buildGalleryCardInfo(BuildContext context) {
