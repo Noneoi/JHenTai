@@ -267,15 +267,18 @@ class TagTranslationService with JHLifeCircleBeanErrorCatch implements JHLifeCir
     List<String> namespaceWithKeys = tagDatas.map((tag) => '${tag.namespace}:${tag.key}').toList();
     List<TagCountData> tagCountDatas = await TagCountDao.batchSelectTagCount(namespaceWithKeys);
 
-    Map<TagData, int> tagCountMap = tagDatas.fold({}, (Map<TagData, int> map, tag) {
-      map[tag] = tagCountDatas.firstWhereOrNull((tagCount) => tagCount.namespaceWithKey == '${tag.namespace}:${tag.key}')?.count ?? 0;
-      return map;
-    });
+    final tagCountsByKey = <String, int>{};
+    // Walk backward so the first row wins if a key appears more than once.
+    for (int i = tagCountDatas.length - 1; i >= 0; i--) {
+      final tagCount = tagCountDatas[i];
+      tagCountsByKey[tagCount.namespaceWithKey] = tagCount.count;
+    }
 
     String firstChar = searchText.characters.skip(matchStart).first;
     String? operator = firstChar == '-' || firstChar == '~' ? firstChar : null;
 
-    return tagDatas.map((tagData) {
+    return List.generate(tagDatas.length, (index) {
+      final tagData = tagDatas[index];
       int keyIndex = tagData.key.indexOf(sKey.toLowerCase());
       int tagNameIndex = tagData.tagName?.indexOf(sKey.toLowerCase()) ?? -1;
       return (
@@ -284,13 +287,13 @@ class TagTranslationService with JHLifeCircleBeanErrorCatch implements JHLifeCir
         matchEnd: matchEnd,
         tagData: tagData,
         operator: operator,
-        score: tagCountMap[tagData]!.toDouble(),
+        score: (tagCountsByKey[namespaceWithKeys[index]] ?? 0).toDouble(),
         namespaceMatch: sNamespace != null ? (start: 0, end: tagData.namespace.length) : null,
         translatedNamespaceMatch: sNamespace != null ? (start: 0, end: tagData.translatedNamespace!.length) : null,
         keyMatch: keyIndex != -1 ? (start: keyIndex, end: keyIndex + sKey.length) : null,
         tagNameMatch: tagNameIndex != -1 ? (start: tagNameIndex, end: tagNameIndex + sKey.length) : null
       );
-    }).toList();
+    });
   }
 
   /// https://github.com/EhTagTranslation/EhSyringe/blob/15a8ec2a8e52d8730099ec2193cf66bb0a2721ca/src/plugin/suggest.ts#L57
