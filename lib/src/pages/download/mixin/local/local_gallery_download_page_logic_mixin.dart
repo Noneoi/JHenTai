@@ -8,7 +8,7 @@ import 'package:path/path.dart';
 import '../../../../config/ui_config.dart';
 import '../../../../routes/routes.dart';
 import '../../../../service/local_gallery_service.dart';
-import '../../../../service/storage_service.dart';
+import '../../../../service/log.dart';
 import '../../../../setting/read_setting.dart';
 import '../../../../utils/process_util.dart';
 import '../../../../utils/read_page_info_util.dart';
@@ -94,11 +94,17 @@ mixin LocalGalleryDownloadPageLogicMixin on GetxController {
 
     int preCount = localGalleryService.allGalleries.length;
 
-    localGalleryService.refreshLocalGalleries().then((_) {
-      currentPath = LocalGalleryService.rootPath;
-      update([bodyId]);
-      toast('${'newGalleryCount'.tr}: ${localGalleryService.allGalleries.length - preCount}');
-    });
+    try {
+      await localGalleryService.refreshLocalGalleries();
+    } catch (e, stack) {
+      log.error('Failed to refresh local galleries', e, stack);
+      toast('refreshGalleryFailed'.tr);
+      return;
+    }
+
+    currentPath = LocalGalleryService.rootPath;
+    update([bodyId]);
+    toast('${'newGalleryCount'.tr}: ${localGalleryService.allGalleries.length - preCount}');
   }
 
   void showBottomSheet(LocalGallery gallery, BuildContext context, {Offset? position}) {

@@ -51,12 +51,12 @@ class LocalGalleryGridPage extends StatelessWidget with Scroll2TopPageMixin, Gri
               ),
             ];
           },
-          onSelected: (value) {
+          onSelected: (value) async {
             if (value == 0) {
               DownloadPageBodyTypeChangeNotification(bodyType: DownloadPageBodyType.list).dispatch(context);
             }
             if (value == 1) {
-              logic.handleRefreshLocalGallery();
+              await logic.handleRefreshLocalGallery();
             }
           },
         ),

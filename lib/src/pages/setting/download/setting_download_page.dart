@@ -352,7 +352,7 @@ class _SettingDownloadPageState extends State<SettingDownloadPage> {
       log.error('Pick download path failed', e);
     }
 
-    if (newDownloadPath == null || newDownloadPath == oldDownloadPath) {
+    if (!mounted || newDownloadPath == null || newDownloadPath == oldDownloadPath) {
       return;
     }
 
@@ -378,18 +378,23 @@ class _SettingDownloadPageState extends State<SettingDownloadPage> {
         toast('internalError'.tr);
       }
 
-      downloadSetting.saveDownloadPath(newDownloadPath);
+      await downloadSetting.saveDownloadPath(newDownloadPath);
 
       /// to be compatible with the previous version, update the database.
       await galleryDownloadService.updateImagePathAfterDownloadPathChanged();
 
-      await localGalleryService.refreshLocalGalleries();
+      try {
+        await localGalleryService.refreshLocalGalleries();
+      } catch (e, stack) {
+        log.error('Failed to refresh local galleries after changing the download path', e, stack);
+        toast('refreshGalleryFailed'.tr);
+      }
     } on Exception catch (e) {
       log.error('_handleChangeDownloadPath failed!', e);
       log.uploadError(e);
       toast('internalError'.tr);
     } finally {
-      setState(() => changeDownloadPathState = LoadingState.idle);
+      setStateSafely(() => changeDownloadPathState = LoadingState.idle);
     }
   }
 
