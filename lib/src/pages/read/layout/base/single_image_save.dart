@@ -13,6 +13,7 @@ import '../../../../network/eh_request.dart';
 import '../../../../service/gallery_download/eh_image_exception_matcher.dart';
 import '../../../../service/path_service.dart';
 import '../../../../utils/image_file_type.dart';
+import 'reader_cache_snapshot.dart';
 
 class PreparedSingleImageSave {
   const PreparedSingleImageSave({required this.fileName, required this.sourcePath});
@@ -48,16 +49,27 @@ Future<PreparedSingleImageSave> _prepareResampled(File source, String url, Strin
   final displayUrl = galleryImageDisplayUrl(url);
   for (final cacheUrl in {displayUrl, url}) {
     final cache = File(join(pathService.tempDir.path, cacheImageFolderName, keyToMd5(cacheUrl)));
-    if (!await cache.exists()) {
-      continue;
-    }
     try {
-      await cache.copy(source.path);
+      if (!await stageReaderCacheImage(cache, source)) {
+        continue;
+      }
       return await _prepareImage(source, sourceName: sourceName, fileNameStem: fileNameStem);
     } on PathNotFoundException {
       // The reader's cache can be cleared while an image is being saved.
     } on FormatException {
       // Fetch a fresh copy if the cached response had no usable image data.
+    } on FileSystemException {
+      if (!Platform.isMacOS) {
+        rethrow;
+      }
+      // An unreadable or replaced cache file may still have a usable network copy.
+    }
+    if (Platform.isMacOS) {
+      try {
+        await source.delete();
+      } on PathNotFoundException {
+        // A failed cache attempt may not have created a staged file.
+      }
     }
   }
 

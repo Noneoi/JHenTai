@@ -51,6 +51,10 @@ class MainFlutterWindow: NSWindow {
       binaryMessenger: flutterViewController.engine.binaryMessenger
     )
     saveAsChannel.setMethodCallHandler { [weak self] call, result in
+      if call.method == "cloneCache" {
+        cloneSingleImageCache(call.arguments, result: result)
+        return
+      }
       guard call.method == "save" else {
         result(FlutterMethodNotImplemented)
         return
