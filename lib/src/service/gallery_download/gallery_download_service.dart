@@ -78,7 +78,8 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
 
   List<String> allGroups = [];
   Map<int, GalleryDownloadInfo> galleryDownloadInfos = {};
-  final Map<int, Future<GalleryEnqueueResult>> _defaultEnqueues = {};
+  final Map<int, Completer<GalleryEnqueueResult>> _defaultEnqueues = {};
+  final Map<int, Future<void>> _queueMutations = {};
 
   /// Cached sorted snapshot of [galleryDownloadInfos]. Invalidated on any
   /// mutation that affects order (add / delete / group rename / group change
@@ -183,20 +184,26 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
     // Share the card's lookup while keeping the regular download entry point available.
     final pending = _defaultEnqueues[gid];
     if (pending != null) {
-      final result = await pending;
+      final result = await pending.future;
       return result == GalleryEnqueueResult.queued ? GalleryEnqueueResult.alreadyExists : result;
     }
 
-    final enqueue = _enqueueGalleryWithDefaults(gallery, galleryUrl);
+    final enqueue = Completer<GalleryEnqueueResult>();
     _defaultEnqueues[gid] = enqueue;
-    try {
-      return await enqueue;
-    } finally {
-      _defaultEnqueues.remove(gid);
-    }
+    unawaited(_enqueueGalleryWithDefaults(gallery, galleryUrl, enqueue).then((result) {
+      if (identical(_defaultEnqueues[gid], enqueue)) {
+        _defaultEnqueues.remove(gid);
+        enqueue.complete(result);
+      }
+    }));
+    return enqueue.future;
   }
 
-  Future<GalleryEnqueueResult> _enqueueGalleryWithDefaults(Gallery gallery, GalleryUrl galleryUrl) async {
+  Future<GalleryEnqueueResult> _enqueueGalleryWithDefaults(
+    Gallery gallery,
+    GalleryUrl galleryUrl,
+    Completer<GalleryEnqueueResult> enqueue,
+  ) async {
     try {
       if (!_completer.isCompleted) {
         throw StateError('Gallery download service is not ready');
@@ -211,6 +218,9 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
         if (await GalleryDao.containsGallery(galleryUrl.gid)) {
           return GalleryEnqueueResult.alreadyExists;
         }
+        if (enqueue.isCompleted) {
+          return GalleryEnqueueResult.cancelled;
+        }
 
         try {
           final page = await ehRequest.requestDetailPage(
@@ -218,6 +228,9 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
             useCacheIfAvailable: false,
             parser: EHSpiderParser.detailPage2GalleryAndDetailAndApikey,
           );
+          if (enqueue.isCompleted) {
+            return GalleryEnqueueResult.cancelled;
+          }
           detail = page.galleryDetails;
           if (detail.galleryUrl.gid != galleryUrl.gid) {
             throw StateError('Gallery details have a different GID');
@@ -234,7 +247,7 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
             throw StateError('Missing required gallery download metadata');
           }
         } catch (_) {
-          if (containGallery(galleryUrl.gid) || await GalleryDao.containsGallery(galleryUrl.gid)) {
+          if (!enqueue.isCompleted && (containGallery(galleryUrl.gid) || await GalleryDao.containsGallery(galleryUrl.gid))) {
             return GalleryEnqueueResult.alreadyExists;
           }
           rethrow;
@@ -257,14 +270,21 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
           tagRefreshTime: DateTime.now().toString(),
         ),
         detail: detail,
+        defaultEnqueue: enqueue,
       );
     } catch (e, stackTrace) {
+      if (enqueue.isCompleted) {
+        return GalleryEnqueueResult.cancelled;
+      }
       log.error('Could not enqueue gallery ${galleryUrl.gid}', e, stackTrace);
       return GalleryEnqueueResult.failed;
     }
   }
 
   Future<void> downloadGallery(GalleryDownloadRequest request) async {
+    if (containGallery(request.gid)) {
+      return;
+    }
     try {
       await _enqueueGallery(request);
     } on io.FileSystemException catch (e) {
@@ -281,35 +301,64 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
     }
   }
 
-  Future<GalleryEnqueueResult> _enqueueGallery(GalleryDownloadRequest request, {GalleryDetail? detail}) async {
-    if (containGallery(request.gid)) {
-      return GalleryEnqueueResult.alreadyExists;
+  // Serialize SQLite writes and their corresponding in-memory changes for one GID.
+  // Card metadata lookups run before entering this queue.
+  Future<T> _mutateQueue<T>(int gid, Future<T> Function() mutate) async {
+    final previous = _queueMutations[gid];
+    final done = Completer<void>();
+    _queueMutations[gid] = done.future;
+    try {
+      if (previous != null) {
+        await previous;
+      }
+      return await mutate();
+    } finally {
+      if (identical(_queueMutations[gid], done.future)) {
+        _queueMutations.remove(gid);
+      }
+      done.complete();
     }
+  }
 
-    final GalleryDownloadedData gallery = _toGalleryDownloadedData(request, DownloadStatus.downloading);
-    final GalleryDownloadInfo? info = await appDb.transaction(() async {
-      if (!await _insertGalleryAndGroup(gallery)) {
-        return null;
+  Future<GalleryEnqueueResult> _enqueueGallery(
+    GalleryDownloadRequest request, {
+    GalleryDetail? detail,
+    Completer<GalleryEnqueueResult>? defaultEnqueue,
+  }) {
+    return _mutateQueue(request.gid, () async {
+      // A delete may have retired this card's request while it waited to write.
+      if (defaultEnqueue?.isCompleted ?? false) {
+        return GalleryEnqueueResult.cancelled;
+      }
+      if (containGallery(request.gid)) {
+        return GalleryEnqueueResult.alreadyExists;
       }
 
-      // Finish local preparation before committing an entry the user can see.
-      io.Directory(downloadSetting.downloadPath.value).createSync(recursive: true);
-      final GalleryDownloadInfo info = _createGalleryInfo(gallery);
-      await info.ensureImagesLoaded();
-      return info;
+      final GalleryDownloadedData gallery = _toGalleryDownloadedData(request, DownloadStatus.downloading);
+      final GalleryDownloadInfo? info = await appDb.transaction(() async {
+        if (!await _insertGalleryAndGroup(gallery)) {
+          return null;
+        }
+
+        // Finish local preparation before committing an entry the user can see.
+        io.Directory(downloadSetting.downloadPath.value).createSync(recursive: true);
+        final GalleryDownloadInfo info = _createGalleryInfo(gallery);
+        await info.ensureImagesLoaded();
+        return info;
+      });
+
+      if (info == null) {
+        return GalleryEnqueueResult.alreadyExists;
+      }
+
+      _registerGalleryInfo(info);
+      _submitGalleryDownloadTask(info);
+      _saveGalleryMetadataInDisk(info);
+      unawaited(_generateComicInfoInDisk(info, detail: detail));
+
+      log.info('Begin to download gallery: ${gallery.title}, original: ${gallery.downloadOriginalImage}');
+      return GalleryEnqueueResult.queued;
     });
-
-    if (info == null) {
-      return GalleryEnqueueResult.alreadyExists;
-    }
-
-    _registerGalleryInfo(info);
-    _submitGalleryDownloadTask(info);
-    _saveGalleryMetadataInDisk(info);
-    unawaited(_generateComicInfoInDisk(info, detail: detail));
-
-    log.info('Begin to download gallery: ${gallery.title}, original: ${gallery.downloadOriginalImage}');
-    return GalleryEnqueueResult.queued;
   }
 
   Future<void> _startDownloadTask(GalleryDownloadInfo info) async {
@@ -616,18 +665,28 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
     }
   }
 
-  Future<void> deleteGallery(GalleryDownloadInfo gallery, {bool deleteImages = true}) async {
-    await pauseDownloadGallery(gallery);
+  Future<void> deleteGallery(GalleryDownloadInfo gallery, {bool deleteImages = true}) {
+    return _mutateQueue(gallery.gid, () async {
+      if (!identical(_findGalleryByGid(gallery.gid), gallery)) {
+        return;
+      }
+      await pauseDownloadGallery(gallery);
 
-    log.info('Delete download gallery: ${gallery.title}, deleteImages:$deleteImages');
+      log.info('Delete download gallery: ${gallery.title}, deleteImages:$deleteImages');
 
-    await superResolutionService.deleteSuperResolve(gallery.gid, SuperResolutionType.gallery);
+      await superResolutionService.deleteSuperResolve(gallery.gid, SuperResolutionType.gallery);
 
-    await _clearGalleryDownloadInfoInDatabase(gallery.gid);
-    if (deleteImages) {
-      _clearDownloadedImageInDisk(gallery);
-    }
-    _clearGalleryInfoInMemory(gallery);
+      await _clearGalleryDownloadInfoInDatabase(gallery.gid);
+      try {
+        if (deleteImages) {
+          _clearDownloadedImageInDisk(gallery);
+        }
+      } finally {
+        // Deletion has committed. Release the card even if its lookup is still running.
+        _defaultEnqueues.remove(gallery.gid)?.complete(GalleryEnqueueResult.cancelled);
+        _clearGalleryInfoInMemory(gallery);
+      }
+    });
   }
 
   /// Update local downloaded gallery if there's a new version.
@@ -1631,7 +1690,14 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
   }
 }
 
-enum GalleryEnqueueResult { queued, alreadyExists, failed }
+enum GalleryEnqueueResult {
+  queued,
+  alreadyExists,
+  failed,
+
+  /// A deletion superseded the card's pending action.
+  cancelled,
+}
 
 enum DownloadStatus {
   none,
