@@ -1,9 +1,10 @@
-import 'package:flutter/rendering.dart';
+import 'dart:async';
+
 import 'package:animate_do/animate_do.dart';
-import 'package:collection/collection.dart';
-import 'package:dio/dio.dart';
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/extension/widget_extension.dart';
@@ -16,14 +17,12 @@ import 'package:jhentai/src/utils/route_util.dart';
 import 'package:jhentai/src/utils/toast_util.dart';
 import 'package:jhentai/src/widget/eh_alert_dialog.dart';
 import 'package:jhentai/src/widget/eh_wheel_speed_controller.dart';
-import 'package:throttling/throttling.dart';
 
 import '../config/ui_config.dart';
 import '../consts/locale_consts.dart';
 import '../database/database.dart';
-import '../model/eh_raw_tag.dart';
-import '../network/eh_request.dart';
-import '../utils/eh_spider_parser.dart';
+import '../pages/search/desktop/macos_search_filter_label.dart';
+import '../pages/search/mixin/search_page_logic_mixin.dart' show fetchSearchTagSuggestions;
 import '../service/log.dart';
 import 'eh_gallery_category_tag.dart';
 
@@ -47,14 +46,16 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
   final ScrollController _bodyScrollController = ScrollController();
   final ScrollController _suggestionScrollController = ScrollController();
 
-  bool _isShowingSuggestions = false;
-  List<TagAutoCompletionMatch> suggestions = [];
-  Debouncing debouncing = Debouncing(duration: const Duration(milliseconds: 300));
+  late final TextEditingController _keywordController;
+  Timer? _suggestionTimer;
+  int _suggestionRevision = 0;
 
-  LayerLink layerLink = LayerLink();
+  final LayerLink layerLink = LayerLink();
   OverlayEntry? overlayEntry;
-  FocusNode focusNode = FocusNode();
+  final FocusNode focusNode = FocusNode();
   bool isDoubleBackspace = false;
+
+  bool get _macFilter => !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS && widget.type == EHSearchConfigDialogType.filter;
 
   @override
   void initState() {
@@ -67,24 +68,27 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
     }
 
     quickSearchName = widget.quickSearchName;
+    final keyword = searchConfig.keyword ?? '';
+    _keywordController = TextEditingController.fromValue(TextEditingValue(text: keyword, selection: TextSelection.collapsed(offset: keyword.length)));
   }
 
   @override
   void dispose() {
-    super.dispose();
+    hideSuggestions();
+    _keywordController.dispose();
     _bodyScrollController.dispose();
     _suggestionScrollController.dispose();
-    overlayEntry?.remove();
-    overlayEntry?.dispose();
     focusNode.dispose();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     return Dialog(
+      insetPadding: _macFilter ? const EdgeInsets.symmetric(horizontal: 16, vertical: 24) : null,
       child: Container(
         height: searchConfig.searchType == SearchType.favorite ? 400 : 500,
-        width: 200,
+        width: _macFilter ? 400 : 200,
         padding: const EdgeInsets.only(top: 24, bottom: 24, left: 12, right: 12),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -109,13 +113,14 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
       }
     }();
 
+    final heading = Text(title, textAlign: TextAlign.center, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold));
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
         if (widget.type == EHSearchConfigDialogType.update) IconButton(icon: const Icon(Icons.delete), onPressed: _handleDeleteConfig),
         if (widget.type == EHSearchConfigDialogType.filter) IconButton(icon: const Icon(Icons.refresh), onPressed: _resetAllConfig),
         if (widget.type == EHSearchConfigDialogType.add) const IconButton(icon: Icon(Icons.close), onPressed: backRoute),
-        Text(title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+        _macFilter ? Flexible(child: heading) : heading,
         IconButton(icon: const Icon(Icons.check), onPressed: checkAndBack),
       ],
     );
@@ -126,7 +131,7 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
       controller: _bodyScrollController,
       child: ListView(
         controller: _bodyScrollController,
-        scrollCacheExtent: ScrollCacheExtent.pixels(3000),
+        scrollCacheExtent: const ScrollCacheExtent.pixels(3000),
         padding: const EdgeInsets.symmetric(horizontal: 10),
         children: [
           if (widget.type != EHSearchConfigDialogType.filter) _buildSearchConfigName(),
@@ -228,7 +233,8 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
   }
 
   Widget _buildKeywordTextField() {
-    return CompositedTransformTarget(
+    final field = CompositedTransformTarget(
+      key: const ValueKey('search-config-keyword'),
       link: layerLink,
       child: KeyboardListener(
         focusNode: focusNode,
@@ -239,19 +245,12 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
             alignLabelWithHint: true,
             labelText: 'keyword'.tr,
             labelStyle: const TextStyle(fontSize: 12),
-            helperText: searchConfig.computeTagKeywords(withTranslation: true, separator: '  /  '),
+            helperText: _macFilter ? null : searchConfig.computeTagKeywords(withTranslation: true, separator: '  /  '),
             helperMaxLines: 99,
-            hintText: searchConfig.tags?.isEmpty ?? true ? null : 'backspace2DeleteTag'.tr,
+            hintText: _macFilter || (searchConfig.tags?.isEmpty ?? true) ? null : 'backspace2DeleteTag'.tr,
             hintStyle: TextStyle(fontSize: 12, color: UIConfig.searchConfigDialogFieldHintTextColor(context)),
           ),
-          controller: TextEditingController.fromValue(
-            TextEditingValue(
-              text: searchConfig.keyword ?? '',
-
-              /// make cursor stay at last letter
-              selection: TextSelection.fromPosition(TextPosition(offset: searchConfig.keyword?.length ?? 0)),
-            ),
-          ),
+          controller: _keywordController,
           onTap: hideSuggestions,
           onChanged: (keyword) {
             searchConfig.keyword = keyword;
@@ -259,6 +258,7 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
           },
           onSubmitted: (keyword) {
             searchConfig.keyword = '';
+            _keywordController.clear();
             hideSuggestions();
 
             if (keyword.isEmpty) {
@@ -270,6 +270,36 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
           },
         ),
       ),
+    );
+    if (!_macFilter) {
+      return field;
+    }
+    final tags = searchConfig.tags;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (tags != null && tags.isNotEmpty) ...[
+          Wrap(
+            spacing: 4,
+            runSpacing: 4,
+            children: [
+              for (int i = 0; i < tags.length; i++)
+                InputChip(
+                  label: Text(macosSearchTagLabel(tags[i]), maxLines: 1, overflow: TextOverflow.ellipsis),
+                  deleteIcon: Icon(Icons.close, key: ValueKey('macos-search-dialog-remove-tag-$i'), size: 16),
+                  deleteButtonTooltipMessage: 'removeSearchFilter'.trParams({'filter': macosSearchTagLabel(tags[i])}),
+                  visualDensity: VisualDensity.compact,
+                  onDeleted: () {
+                    hideSuggestions();
+                    setState(() => tags.removeAt(i));
+                  },
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+        ],
+        field,
+      ],
     );
   }
 
@@ -284,16 +314,17 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
     );
   }
 
-  OverlayEntry _buildSuggestions(String keyword) {
+  OverlayEntry _buildSuggestions(String keyword, List<TagAutoCompletionMatch> suggestions) {
     return OverlayEntry(
       builder: (BuildContext overlayContext) => UnconstrainedBox(
         child: CompositedTransformFollower(
           link: layerLink,
+          showWhenUnlinked: false,
           targetAnchor: Alignment.bottomLeft,
           followerAnchor: Alignment.topLeft,
           child: Material(
             child: Container(
-              constraints: const BoxConstraints(maxWidth: 280 - 24 - 20, maxHeight: 150),
+              constraints: BoxConstraints(maxWidth: layerLink.leaderSize?.width ?? 236, maxHeight: 150),
               decoration: BoxDecoration(
                 boxShadow: [
                   BoxShadow(
@@ -310,6 +341,7 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
                 onTapSuggestion: (TagData tagData) {
                   hideSuggestions();
                   searchConfig.keyword = '';
+                  _keywordController.clear();
                   addSearchTag(tagData);
                 },
               ),
@@ -524,24 +556,32 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
   }
 
   Widget _buildLanguageSelector() {
+    final languages = LocaleConsts.language2Abbreviation.keys.where((language) => language != 'japanese').toList();
+    final currentLanguage = searchConfig.language;
+    if (_macFilter && currentLanguage != null && !languages.contains(currentLanguage)) {
+      languages.add(currentLanguage);
+    }
+    final dropdown = DropdownButton<String?>(
+      value: currentLanguage,
+      elevation: 4,
+      isExpanded: _macFilter,
+      alignment: AlignmentDirectional.centerEnd,
+      onChanged: (String? value) => setState(() => searchConfig.language = value),
+      menuMaxHeight: 200,
+      items: [
+        DropdownMenuItem(value: null, child: Text((_macFilter ? 'none' : 'nope').tr)),
+        for (final language in languages)
+          DropdownMenuItem(
+            value: language,
+            child: Text(_macFilter ? macosSearchLanguageName(language) : language.capitalizeFirst!, maxLines: 1, overflow: TextOverflow.ellipsis),
+          ),
+      ],
+    );
     return ListTile(
       dense: true,
       contentPadding: EdgeInsets.zero,
       title: Text('language'.tr, style: const TextStyle(fontSize: 15)),
-      trailing: DropdownButton<String?>(
-        value: searchConfig.language,
-        elevation: 4,
-        alignment: AlignmentDirectional.centerEnd,
-        onChanged: (String? newValue) => setState(() => searchConfig.language = newValue),
-        menuMaxHeight: 200,
-        items: [
-          DropdownMenuItem(child: Text('nope'.tr), value: null),
-          ...LocaleConsts.language2Abbreviation.keys
-              .where((language) => language != 'japanese')
-              .map((language) => DropdownMenuItem(child: Text(language.capitalizeFirst!), value: language))
-              .toList(),
-        ],
-      ),
+      trailing: _macFilter ? FractionallySizedBox(widthFactor: 0.55, child: dropdown) : dropdown,
     );
   }
 
@@ -570,47 +610,49 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
   }
 
   Widget _buildPageRangeSelector() {
+    final label = [
+      Text('pagesBetween'.tr, style: const TextStyle(fontSize: 15)),
+      GestureDetector(
+        child: const Icon(Icons.help, size: 15).marginOnly(left: 4),
+        onTap: () => toast('pageRangeSelectHint'.tr, isShort: false),
+      ),
+    ];
+    final fields = [
+      _pageRangeField(searchConfig.pageAtLeast, (value) => searchConfig.pageAtLeast = value),
+      Text('to'.tr),
+      _pageRangeField(searchConfig.pageAtMost, (value) => searchConfig.pageAtMost = value),
+    ];
+    if (_macFilter) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Wrap(
+          spacing: 12,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: label),
+            Wrap(spacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: fields),
+          ],
+        ),
+      );
+    }
     return ListTile(
       dense: true,
       contentPadding: EdgeInsets.zero,
-      title: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text('pagesBetween'.tr, style: const TextStyle(fontSize: 15)),
-          GestureDetector(
-            child: const Icon(Icons.help, size: 15).marginOnly(left: 4),
-            onTap: () => toast('pageRangeSelectHint'.tr, isShort: false),
-          ),
-        ],
-      ),
-      trailing: SizedBox(
-        width: 110,
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            SizedBox(
-              width: 40,
-              child: CupertinoTextField(
-                controller: TextEditingController(text: searchConfig.pageAtLeast?.toString()),
-                inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'\d'))],
-                textAlign: TextAlign.center,
-                style: TextStyle(color: Theme.of(context).textTheme.bodyLarge?.color),
-                onChanged: (value) => searchConfig.pageAtLeast = value.isEmpty ? null : int.parse(value),
-              ),
-            ),
-            Text('to'.tr),
-            SizedBox(
-              width: 40,
-              child: CupertinoTextField(
-                controller: TextEditingController(text: searchConfig.pageAtMost?.toString()),
-                inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'\d'))],
-                textAlign: TextAlign.center,
-                style: TextStyle(color: Theme.of(context).textTheme.bodyLarge?.color),
-                onChanged: (value) => searchConfig.pageAtMost = value.isEmpty ? null : int.parse(value),
-              ),
-            ),
-          ],
-        ),
+      title: Row(mainAxisSize: MainAxisSize.min, children: label),
+      trailing: SizedBox(width: 110, child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: fields)),
+    );
+  }
+
+  Widget _pageRangeField(int? initial, ValueChanged<int?> onChanged) {
+    return SizedBox(
+      width: 40,
+      child: CupertinoTextField(
+        controller: TextEditingController(text: initial?.toString()),
+        inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+        textAlign: TextAlign.center,
+        style: TextStyle(color: Theme.of(context).textTheme.bodyLarge?.color),
+        onChanged: (value) => onChanged(int.tryParse(value)),
       ),
     );
   }
@@ -621,10 +663,11 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
       contentPadding: EdgeInsets.zero,
       title: Text('minimumRating'.tr, style: const TextStyle(fontSize: 15)),
       trailing: SizedBox(
-        width: 50,
+        width: _macFilter ? 32 + MediaQuery.textScalerOf(context).scale(18) : 50,
         child: DropdownButton<int>(
           value: searchConfig.minimumRating,
           elevation: 4,
+          isExpanded: _macFilter,
           onChanged: (int? newValue) {
             setState(() {
               searchConfig.minimumRating = newValue!;
@@ -686,31 +729,42 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
     VoidCallback? onLongPress,
     VoidCallback? onSecondaryTap,
   }) {
-    return EHGalleryCategoryTag(
-      category: category,
-      width: 115,
-      height: 30,
+    final tag = EHGalleryCategoryTag(
+      category: _macFilter && color == null ? category.tr : category,
+      width: _macFilter ? null : 115,
+      height: _macFilter ? null : 30,
       enabled: enabled,
-      color: color,
+      color: color ?? UIConfig.galleryCategoryColor[category],
       textStyle: const TextStyle(height: 1, fontSize: 16, color: UIConfig.galleryCategoryTagTextColor),
       onTap: onTap,
       onLongPress: onLongPress,
       onSecondaryTap: onSecondaryTap,
     );
+    if (!_macFilter) {
+      return tag;
+    }
+    return Expanded(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 2),
+        child: ConstrainedBox(constraints: const BoxConstraints(minHeight: 30), child: tag),
+      ),
+    );
   }
 
   void _resetAllConfig() {
+    hideSuggestions();
+    _keywordController.clear();
     setState(() {
       searchConfig = SearchConfig(searchType: searchConfig.searchType);
-      suggestions.clear();
       isDoubleBackspace = false;
     });
   }
 
   Future<void> _handleDeleteConfig() async {
+    hideSuggestions();
     bool? result = await Get.dialog(EHDialog(title: 'delete'.tr + '?'));
 
-    if (result == true) {
+    if (mounted && result == true) {
       quickSearchService.removeQuickSearch(quickSearchName!);
       backRoute();
     }
@@ -738,84 +792,38 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
     setState(() => searchConfig.tags!.removeLast());
   }
 
-  /// search only if there's no timer active (300ms)
-  Future<void> waitAndSearchTags(String keyword) async {
-    if (keyword.isEmpty) {
-      hideSuggestions();
+  void waitAndSearchTags(String keyword) {
+    hideSuggestions();
+    if (keyword.trim().isEmpty) {
       return;
     }
 
-    /// only search after 300ms
-    debouncing.debounce(() => searchTags(keyword));
-  }
-
-  Future<void> searchTags(String keyword) async {
-    log.info('search for ${searchConfig.keyword}');
-
-    /// chinese => database; other => EH api
-    if (tagTranslationService.isReady) {
-      suggestions = await tagTranslationService.searchTags(keyword, limit: 100);
-    } else {
+    final revision = _suggestionRevision;
+    _suggestionTimer = Timer(const Duration(milliseconds: 300), () async {
       try {
-        String lastPart = keyword.split(' ').last;
-        String effectivePart = lastPart;
-        String? operator;
-        if (lastPart.startsWith('-') || lastPart.startsWith('~')) {
-          operator = lastPart[0];
-          effectivePart = lastPart.substring(1);
+        final matches = await fetchSearchTagSuggestions(keyword);
+        if (!mounted || revision != _suggestionRevision || matches.isEmpty || ModalRoute.of(context)?.isCurrent != true) {
+          return;
         }
-
-        if (effectivePart.isEmpty) {
-          suggestions = [];
-        } else {
-          List<EHRawTag> tags = await ehRequest.requestTagSuggestion(effectivePart, EHSpiderParser.tagSuggestion2TagList);
-          suggestions = tags
-              .map((t) => (
-                    searchText: keyword,
-                    matchStart: keyword.length - lastPart.length,
-                    matchEnd: keyword.length,
-                    tagData: TagData(namespace: t.namespace, key: t.key),
-                    operator: operator,
-                    score: 0.0,
-                    namespaceMatch: t.namespace.contains(effectivePart)
-                        ? (start: t.namespace.indexOf(effectivePart), end: t.namespace.indexOf(effectivePart) + effectivePart.length)
-                        : null,
-                    translatedNamespaceMatch: null,
-                    keyMatch:
-                        t.key.contains(effectivePart) ? (start: t.key.indexOf(effectivePart), end: t.key.indexOf(effectivePart) + effectivePart.length) : null,
-                    tagNameMatch: null,
-                  ))
-              .toList();
-        }
-      } on DioException catch (e) {
-        log.error('Request tag suggestion failed', e);
-        suggestions = [];
+        overlayEntry = _buildSuggestions(keyword, matches);
+        Overlay.of(context).insert(overlayEntry!);
+      } catch (error, stack) {
+        log.error('Could not load tag suggestions', error, stack);
       }
-    }
-
-    showSuggestions(keyword);
-  }
-
-  void showSuggestions(String keyword) {
-    if (_isShowingSuggestions) {
-      overlayEntry?.remove();
-    }
-
-    overlayEntry = _buildSuggestions(keyword);
-    Overlay.of(context).insert(overlayEntry!);
-
-    _isShowingSuggestions = true;
+    });
   }
 
   void hideSuggestions() {
+    _suggestionTimer?.cancel();
+    _suggestionRevision++;
     overlayEntry?.remove();
+    overlayEntry?.dispose();
     overlayEntry = null;
-    _isShowingSuggestions = false;
   }
 
   void addSearchTag(TagData tag) {
     searchConfig.tags ??= [];
-    if (searchConfig.tags!.singleWhereOrNull((t) => t.namespace == tag.namespace && t.key == tag.key) != null) {
+    if (searchConfig.tags!.any((t) => t.namespace == tag.namespace && t.key == tag.key)) {
       return;
     }
 
@@ -825,6 +833,7 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
   }
 
   void checkAndBack() {
+    hideSuggestions();
     if (widget.type == EHSearchConfigDialogType.filter) {
       backRoute(result: {'searchConfig': searchConfig, 'quickSearchName': quickSearchName});
       return;
