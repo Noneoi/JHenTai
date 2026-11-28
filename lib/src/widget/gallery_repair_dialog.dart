@@ -38,7 +38,21 @@ Future<void> showGalleryRepairDialog(
 
 final _openRepairDialogs = <NavigatorState>{};
 
-enum _RepairStep { checking, review, downloading, result, error, stale }
+enum _RepairStep { checking, review, repairing, result, error, stale }
+
+extension on GalleryRepairIssueKind {
+  String get countKey => switch (this) {
+        GalleryRepairIssueKind.missing => 'galleryRepairMissingCount',
+        GalleryRepairIssueKind.empty => 'galleryRepairEmptyCount',
+        GalleryRepairIssueKind.interrupted => 'galleryRepairInterruptedCount',
+      };
+
+  String get pageKey => switch (this) {
+        GalleryRepairIssueKind.missing => 'galleryRepairMissingPage',
+        GalleryRepairIssueKind.empty => 'galleryRepairEmptyPage',
+        GalleryRepairIssueKind.interrupted => 'galleryRepairInterruptedPage',
+      };
+}
 
 class _GalleryRepairDialog extends StatefulWidget {
   const _GalleryRepairDialog({
@@ -64,7 +78,7 @@ class _GalleryRepairDialogState extends State<_GalleryRepairDialog> {
   GalleryRepairCheck? _check;
   GalleryRepairResult? _result;
   Set<int> _failedPages = const {};
-  int _emptyFiles = 0;
+  final _issueCounts = <GalleryRepairIssueKind, int>{};
   int _processed = 0;
   CancelToken? _cancelToken;
   bool _leaving = false;
@@ -141,7 +155,7 @@ class _GalleryRepairDialogState extends State<_GalleryRepairDialog> {
   }
 
   void _checkAgain() {
-    if (!_canContinue || _step == _RepairStep.checking || _step == _RepairStep.downloading) {
+    if (!_canContinue || _step == _RepairStep.checking || _step == _RepairStep.repairing) {
       return;
     }
     _scrollToStart();
@@ -175,10 +189,13 @@ class _GalleryRepairDialogState extends State<_GalleryRepairDialog> {
 
   void _showCheck(GalleryRepairCheck? check) {
     _check = check;
-    _emptyFiles = check?.issues.where((issue) => issue.kind == GalleryRepairIssueKind.empty).length ?? 0;
+    _issueCounts.clear();
+    for (final issue in check?.issues ?? const <GalleryRepairIssue>[]) {
+      _issueCounts[issue.kind] = (_issueCounts[issue.kind] ?? 0) + 1;
+    }
   }
 
-  Future<void> _download() async {
+  Future<void> _repair() async {
     final check = _check;
     if (!_canContinue || _step != _RepairStep.review || check == null || check.status != GalleryRepairCheckStatus.checked || check.issues.isEmpty) {
       return;
@@ -186,7 +203,7 @@ class _GalleryRepairDialogState extends State<_GalleryRepairDialog> {
     _scrollToStart();
     final token = CancelToken();
     setState(() {
-      _step = _RepairStep.downloading;
+      _step = _RepairStep.repairing;
       _cancelToken = token;
       _processed = 0;
     });
@@ -195,7 +212,7 @@ class _GalleryRepairDialogState extends State<_GalleryRepairDialog> {
         check,
         cancelToken: token,
         onProgress: (progress) {
-          if (_canContinue && _step == _RepairStep.downloading) {
+          if (_canContinue && _step == _RepairStep.repairing) {
             setState(() => _processed = progress.processedPages);
           }
         },
@@ -246,7 +263,7 @@ class _GalleryRepairDialogState extends State<_GalleryRepairDialog> {
     switch (_step) {
       case _RepairStep.checking:
         return ['galleryRepairChecking'.tr];
-      case _RepairStep.downloading:
+      case _RepairStep.repairing:
         final total = _check!.issues.length;
         if (_cancelToken!.isCancelled) {
           return ['galleryRepairStopping'.tr];
@@ -276,21 +293,38 @@ class _GalleryRepairDialogState extends State<_GalleryRepairDialog> {
                 'failed': '${result.failedPageNumbers.length}',
               }),
             if (check.issues.isEmpty)
-              'galleryRepairHealthy'.trParams({'count': '${check.pageCount}'})
-            else
-              'galleryRepairCounts'.trParams({'missing': '${check.issues.length - _emptyFiles}', 'empty': '$_emptyFiles'}),
+              'galleryRepairHealthy'.trParams({'count': '${check.pageCount}'}),
           ],
         ];
     }
+  }
+
+  Widget _buildIssueCounts() {
+    final labels = [
+      for (final kind in GalleryRepairIssueKind.values)
+        if (_issueCounts.containsKey(kind)) kind.countKey.trParams({'count': '${_issueCounts[kind]}'}),
+    ];
+    return Semantics(
+      container: true,
+      liveRegion: true,
+      excludeSemantics: true,
+      label: labels.join(' · '),
+      child: Wrap(
+        spacing: 12,
+        runSpacing: 4,
+        children: [for (final label in labels) Text(label)],
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final check = _check;
     final reviewing = _step == _RepairStep.review;
-    final downloading = _step == _RepairStep.downloading;
+    final repairing = _step == _RepairStep.repairing;
     final showIssues = (reviewing || _step == _RepairStep.result) && check?.status == GalleryRepairCheckStatus.checked && check!.issues.isNotEmpty;
-    final canDownload = reviewing && showIssues;
+    final canRepair = reviewing && showIssues;
+    final resumeOnly = canRepair && _issueCounts[GalleryRepairIssueKind.interrupted] == check.issues.length;
     final canRetry = _step == _RepairStep.error ||
         (reviewing && check?.status != GalleryRepairCheckStatus.checked) ||
         (_step == _RepairStep.result &&
@@ -298,12 +332,12 @@ class _GalleryRepairDialogState extends State<_GalleryRepairDialog> {
     final theme = Theme.of(context);
 
     return PopScope<void>(
-      canPop: !downloading,
+      canPop: !repairing,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) {
           _leaving = true;
           _cancelToken?.cancel();
-        } else if (downloading) {
+        } else if (repairing) {
           _stop();
         }
       },
@@ -322,6 +356,7 @@ class _GalleryRepairDialogState extends State<_GalleryRepairDialog> {
                   child: CustomScrollView(
                     primary: true,
                     shrinkWrap: true,
+                    semanticChildCount: showIssues ? check.issues.length : null,
                     slivers: [
                       SliverToBoxAdapter(
                         child: Column(
@@ -334,11 +369,16 @@ class _GalleryRepairDialogState extends State<_GalleryRepairDialog> {
                             for (final message in _messages())
                               Padding(
                                 padding: const EdgeInsets.only(bottom: 6),
-                                child: Semantics(liveRegion: true, child: Text(message)),
+                                child: Semantics(container: true, liveRegion: true, child: Text(message)),
                               ),
-                            if (_step == _RepairStep.checking || downloading)
+                            if (showIssues)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 6),
+                                child: _buildIssueCounts(),
+                              ),
+                            if (_step == _RepairStep.checking || repairing)
                               LinearProgressIndicator(
-                                value: downloading && _processed < check!.issues.length ? _processed / check.issues.length : null,
+                                value: repairing && _processed < check!.issues.length ? _processed / check.issues.length : null,
                               ),
                           ],
                         ),
@@ -348,8 +388,7 @@ class _GalleryRepairDialogState extends State<_GalleryRepairDialog> {
                           itemCount: check.issues.length,
                           itemBuilder: (_, index) {
                             final issue = check.issues[index];
-                            final page = (issue.kind == GalleryRepairIssueKind.missing ? 'galleryRepairMissingPage' : 'galleryRepairEmptyPage')
-                                .trParams({'page': '${issue.pageNumber}'});
+                            final page = issue.kind.pageKey.trParams({'page': '${issue.pageNumber}'});
                             final outcome = _failedPages.contains(issue.pageNumber) ? 'galleryRepairUnrestored' : 'galleryRepairNewIssue';
                             return Padding(
                               padding: const EdgeInsets.symmetric(vertical: 4),
@@ -365,18 +404,21 @@ class _GalleryRepairDialogState extends State<_GalleryRepairDialog> {
                   alignment: MainAxisAlignment.spaceBetween,
                   spacing: 8,
                   children: [
-                    if (downloading)
+                    if (repairing)
                       TextButton(autofocus: true, onPressed: _cancelToken!.isCancelled ? null : _stop, child: Text('stop'.tr))
                     else
                       TextButton(
                         autofocus: true,
                         onPressed: () => Navigator.of(context).pop(),
-                        child: Text(canDownload || _step == _RepairStep.checking ? 'cancel'.tr : 'galleryRepairClose'.tr),
+                        child: Text(canRepair || _step == _RepairStep.checking ? 'cancel'.tr : 'galleryRepairClose'.tr),
                       ),
-                    if (canDownload)
+                    if (canRepair)
                       FilledButton(
-                        onPressed: _download,
-                        child: Text('galleryRepairConfirm'.trParams({'count': '${check.issues.length}'})),
+                        onPressed: _repair,
+                        child: Text(
+                          (resumeOnly ? 'galleryRepairResume' : 'galleryRepairConfirm').trParams({'count': '${check.issues.length}'}),
+                          textAlign: TextAlign.center,
+                        ),
                       ),
                     if (canRetry) FilledButton(onPressed: _checkAgain, child: Text('galleryRepairRetry'.tr)),
                   ],

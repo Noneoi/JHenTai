@@ -98,11 +98,14 @@ void main() {
   for (final grid in [false, true]) {
     testWidgets('${grid ? 'grid keyboard menu' : 'list context menu'} checks a single gallery and Escape cancels without downloads', (tester) async {
       await open(tester, grid: grid, keyboard: grid);
-      service.checks.single.complete(_Check(issues: [_Issue(1), _Issue(37, empty: true)]));
+      service.checks.single.complete(_Check(issues: [_Issue(1), _Issue(37, GalleryRepairIssueKind.empty)]));
       await _frames(tester);
       expect(find.text('Page 1 · Missing file'), findsOneWidget);
       expect(find.text('Page 37 · Empty file'), findsOneWidget);
-      expect(find.text('Missing files (1) · Empty files (1)'), findsOneWidget);
+      expect(find.bySemanticsLabel('Missing files (1) · Empty files (1)'), findsOneWidget);
+      expect(find.text('Missing files (1)'), findsOneWidget);
+      expect(find.text('Empty files (1)'), findsOneWidget);
+      expect(find.text('Repair listed pages (2)'), findsOneWidget);
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await _frames(tester);
       expect(find.byType(Dialog), findsNothing);
@@ -110,6 +113,25 @@ void main() {
       expect(tester.takeException(), isNull);
     }, variant: mac);
   }
+
+  testWidgets('a single interrupted repair names the original page and can be cancelled without submitting it', (tester) async {
+    await open(tester, locale: const Locale('zh', 'CN'));
+    service.checks.single.complete(_Check(issues: [_Issue(417, GalleryRepairIssueKind.interrupted)]));
+    await _frames(tester);
+    const summary = '修补中断（1 页）';
+    const page = '第 417 页 · 上次修补中断';
+    const resume = '继续修补 1 页';
+    expect(tester.semantics.find(find.bySemanticsLabel(summary)), isSemantics(label: summary, isLiveRegion: true));
+    expect(tester.semantics.find(find.text(page)), isSemantics(label: page));
+    expect(tester.semantics.find(find.text(resume)), isSemantics(label: resume, isButton: true, hasTapAction: true));
+    expect(find.textContaining('缺失'), findsNothing);
+    expect(find.textContaining('空文件'), findsNothing);
+    await tester.tap(find.text('cancel'.tr));
+    await _frames(tester);
+    expect(find.byType(Dialog), findsNothing);
+    expect(service.checks, hasLength(1));
+    expect(service.submitted, isEmpty);
+  }, variant: mac);
 
   testWidgets('a disconnected directory can be checked again, and a healthy result has no download button', (tester) async {
     await open(tester);
@@ -127,16 +149,29 @@ void main() {
     expect(service.submitted, isEmpty);
   }, variant: mac);
 
-  testWidgets('only the confirmed snapshot reaches the service and the disk result distinguishes failed and newly missing pages', (tester) async {
+  testWidgets('a mixed repair uses the confirmed snapshot and shows the verified page numbers and reasons on recheck', (tester) async {
     await open(tester);
-    final snapshot = _Check(issues: [_Issue(2), _Issue(9, empty: true)]);
+    final snapshot = _Check(issues: [
+      _Issue(2, GalleryRepairIssueKind.interrupted),
+      _Issue(9, GalleryRepairIssueKind.empty),
+      _Issue(17),
+      _Issue(65, GalleryRepairIssueKind.interrupted),
+    ]);
     service.checks.single.complete(snapshot);
     await _frames(tester);
-    final confirm = tester.widget<FilledButton>(find.byType(FilledButton)).onPressed!;
+    expect(find.bySemanticsLabel('Missing files (1) · Empty files (1) · Interrupted repairs (2)'), findsOneWidget);
+    expect(find.text('Page 2 · Previous repair interrupted'), findsOneWidget);
+    expect(find.text('Page 9 · Empty file'), findsOneWidget);
+    expect(find.text('Page 17 · Missing file'), findsOneWidget);
+    expect(find.text('Page 65 · Previous repair interrupted'), findsOneWidget);
+    final confirm = tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Repair listed pages (4)')).onPressed!;
     confirm();
     confirm();
     expect(service.submitted, [same(snapshot)]);
+    service.progress!(_Progress(2, 4));
     await _frames(tester);
+    expect(find.text('Processing pages (2/4)…'), findsOneWidget);
+    expect(tester.widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator)).value, 0.5);
     expect(find.text('stop'.tr), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pump();
@@ -144,20 +179,31 @@ void main() {
     expect(find.text('galleryRepairStopping'.tr), findsOneWidget);
     service.result.complete(_Result(
       GalleryRepairResultStatus.cancelled,
-      restoredPageNumbers: [2],
-      failedPageNumbers: [9],
-      verification: _Check(issues: [_Issue(9, empty: true), _Issue(11)]),
+      restoredPageNumbers: [2, 17],
+      failedPageNumbers: [9, 65],
+      verification: _Check(issues: [
+        _Issue(9, GalleryRepairIssueKind.empty),
+        _Issue(11),
+        _Issue(31),
+        _Issue(65, GalleryRepairIssueKind.interrupted),
+        _Issue(72, GalleryRepairIssueKind.interrupted),
+      ]),
     ));
     await _frames(tester);
     expect(find.text('galleryRepairStopped'.tr), findsOneWidget);
     expect(find.text('Page 9 · Empty file · Unrepaired'), findsOneWidget);
     expect(find.text('Page 11 · Missing file · Found on recheck'), findsOneWidget);
-    expect(find.text('galleryRepairVerified'.trParams({'restored': '1', 'present': '0', 'failed': '1'})), findsOneWidget);
+    expect(find.text('Page 65 · Previous repair interrupted · Unrepaired'), findsOneWidget);
+    expect(find.text('Page 72 · Previous repair interrupted · Found on recheck'), findsOneWidget);
+    expect(find.bySemanticsLabel('Missing files (2) · Empty files (1) · Interrupted repairs (2)'), findsOneWidget);
+    expect(find.text('Disk recheck of listed pages · Repaired (2) · Already present (0) · Still need repair (2)'), findsOneWidget);
     await tester.tap(find.text('galleryRepairRetry'.tr));
     await _frames(tester);
-    service.checks.last.complete(_Check(issues: [_Issue(11)]));
+    service.checks.last.complete(_Check(issues: [_Issue(65, GalleryRepairIssueKind.interrupted)]));
     await _frames(tester);
-    expect(find.text('galleryRepairConfirm'.trParams({'count': '1'})), findsOneWidget);
+    expect(find.text('Interrupted repairs (1)'), findsOneWidget);
+    expect(find.text('Page 65 · Previous repair interrupted'), findsOneWidget);
+    expect(find.text('Resume repairs (1)'), findsOneWidget);
     expect(service.submitted, hasLength(1));
   }, variant: mac);
 
@@ -171,7 +217,7 @@ void main() {
     await _frames(tester);
     expect(find.text('galleryRepairIoError'.tr), findsOneWidget);
     expect(find.text('galleryRepairUnverified'.tr), findsOneWidget);
-    expect(find.textContaining('Verified on disk.'), findsNothing);
+    expect(find.textContaining('Disk recheck of listed pages'), findsNothing);
     expect(find.textContaining('Page 3'), findsNothing);
     expect(find.text('galleryRepairRetry'.tr), findsOneWidget);
   }, variant: mac);
@@ -184,7 +230,7 @@ void main() {
     service.progress!(_Progress(1, 1));
     await _frames(tester);
     expect(find.text('galleryRepairVerifying'.tr), findsOneWidget);
-    expect(find.textContaining('Verified on disk.'), findsNothing);
+    expect(find.textContaining('Disk recheck of listed pages'), findsNothing);
     service.result.complete(_Result(GalleryRepairResultStatus.completed, alreadyPresentPageNumbers: [3], verification: _Check()));
     await _frames(tester);
     expect(find.text('galleryRepairHealthy'.trParams({'count': '2000'})), findsOneWidget);
@@ -258,18 +304,25 @@ void main() {
     expect(tester.takeException(), isNull);
   }, variant: mac);
 
-  testWidgets('a long issue list is built lazily in a narrow window and can be scrolled from the keyboard', (tester) async {
+  testWidgets('a long mixed issue list remains readable and keyboard-scrollable in a narrow window', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(320, 440);
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     await open(tester, locale: const Locale('ru', 'RU'));
-    service.checks.single.complete(_Check(issues: List.generate(2000, (i) => _Issue(i + 1))));
+    service.checks.single.complete(_Check(issues: [
+      ...List.generate(1998, (i) => _Issue(i + 1)),
+      _Issue(1999, GalleryRepairIssueKind.empty),
+      _Issue(2000, GalleryRepairIssueKind.interrupted),
+    ]));
     await _frames(tester);
     final pageOne = find.text('galleryRepairMissingPage'.trParams({'page': '1'}));
-    final lastPage = find.text('galleryRepairMissingPage'.trParams({'page': '2000'}));
+    const lastLabel = 'Страница 2000 · Предыдущее восстановление прервано';
+    final lastPage = find.text(lastLabel);
     expect(pageOne, findsOneWidget);
     expect(lastPage, findsNothing);
+    expect(find.widgetWithText(FilledButton, 'Восстановить страницы (2000)').hitTestable(), findsOneWidget);
+    expect(tester.widget<CustomScrollView>(find.descendant(of: find.byType(Dialog), matching: find.byType(CustomScrollView))).semanticChildCount, 2000);
     final viewport = tester.widget<Scrollable>(find.descendant(of: find.byType(Dialog), matching: find.byType(Scrollable)).first);
     final position = viewport.controller!.position;
     expect(position.pixels, 0);
@@ -278,7 +331,13 @@ void main() {
     expect(position.pixels, greaterThan(0));
     position.jumpTo(position.maxScrollExtent);
     await _frames(tester);
-    expect(lastPage, findsOneWidget);
+    await tester.ensureVisible(lastPage);
+    await _frames(tester);
+    expect(tester.semantics.find(lastPage), isSemantics(label: lastLabel));
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await _frames(tester);
+    expect(service.submitted, isEmpty);
+    expect(find.byType(Dialog), findsNothing);
     expect(tester.takeException(), isNull);
   }, variant: mac);
 }
@@ -350,7 +409,7 @@ class _RepairService extends GalleryDownloadService {
 }
 
 class _Issue extends Fake implements GalleryRepairIssue {
-  _Issue(this.pageNumber, {bool empty = false}) : kind = empty ? GalleryRepairIssueKind.empty : GalleryRepairIssueKind.missing;
+  _Issue(this.pageNumber, [this.kind = GalleryRepairIssueKind.missing]);
 
   @override
   final int pageNumber;
