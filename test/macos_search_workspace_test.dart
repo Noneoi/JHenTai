@@ -38,6 +38,7 @@ import 'package:jhentai/src/service/quick_search_service.dart';
 import 'package:jhentai/src/service/read_progress_service.dart';
 import 'package:jhentai/src/service/search_history_service.dart';
 import 'package:jhentai/src/setting/advanced_setting.dart';
+import 'package:jhentai/src/setting/eh_setting.dart';
 import 'package:jhentai/src/setting/style_setting.dart';
 import 'package:jhentai/src/utils/eh_spider_parser.dart';
 import 'package:jhentai/src/utils/toast_util.dart';
@@ -477,6 +478,36 @@ void main() {
     expect(requests.cursors, [(null, null), (null, null), ('42-17', null), (null, null)]);
     expect(_input(tester).controller!.text, 'later draft');
     expect(_input(tester).focusNode!.hasFocus, isTrue);
+  }, variant: macOS);
+
+  testWidgets('a pending Last cursor stays on the site that issued it', (tester) async {
+    final originalSite = ehSetting.site.value;
+    addTearDown(() => ehSetting.site.value = originalSite);
+    ehSetting.site.value = 'EH';
+    final firstPage = Completer<void>();
+    final calls = <(String, String?)>[];
+    requests.html = (page) async {
+      final host = Uri.parse(page.url ?? page.query!.toPath()).host;
+      calls.add((host, page.prevGid));
+      if (calls.length == 2) {
+        await firstPage.future;
+      }
+      if (host == 'exhentai.org') {
+        return galleryPageHtml([1], total: 1);
+      }
+      return _datedPage(page);
+    };
+    await _pumpWorkspace(tester);
+    await tester.enterText(_control('input'), 'atlas');
+    await _tap(tester, 'submit');
+    await _selectOrder(tester, 'oldest');
+    expect(calls, [('e-hentai.org', null), ('e-hentai.org', null)]);
+    await ehSetting.saveSite('EX');
+    firstPage.complete();
+    await _renderFrames(tester);
+    expect(calls, isNot(contains(('exhentai.org', '42-17'))));
+    expect(Get.find<DesktopSearchPageLogic>().currentTabLogic.state.loadingState, isNot(LoadingState.loading));
+    await tester.pump(const Duration(seconds: 6));
   }, variant: macOS);
 
   testWidgets('opposite publish orders save and reopen as two different named searches', (tester) async {
@@ -956,6 +987,9 @@ class _NoBlockRules extends LocalBlockRuleService {
 }
 
 class _QuietLog extends LogService {
+  @override
+  void debug(Object msg, [bool withStack = false]) {}
+
   @override
   void info(Object msg, [bool withStack = false]) {}
 
