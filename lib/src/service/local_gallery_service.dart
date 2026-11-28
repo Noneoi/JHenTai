@@ -119,16 +119,20 @@ class LocalGalleryService extends GetxController with GridBasePageServiceMixin, 
 
   Future<void> _loadGalleriesFromDisk() async {
     try {
-      await Future.wait(downloadSetting.extraGalleryScanPath.map((path) => _parseDirectory(Directory(path), true)));
+      final compareDirectoryPaths = FileUtil.cachedNaturalComparator(basenameWithoutExtension);
+      await Future.wait(downloadSetting.extraGalleryScanPath.map((path) => _parseDirectory(Directory(path), true, compareDirectoryPaths)));
     } finally {
-      allGalleries.sort((a, b) => FileUtil.naturalCompare(a.title, b.title));
+      final compareTitles = FileUtil.cachedNaturalComparator();
+      int compareGalleries(LocalGallery a, LocalGallery b) => compareTitles(a.title, b.title);
+
+      allGalleries.sort(compareGalleries);
       for (List<LocalGallery> dirs in path2GalleryDir.values) {
-        dirs.sort((a, b) => FileUtil.naturalCompare(a.title, b.title));
+        dirs.sort(compareGalleries);
       }
     }
   }
 
-  Future<LocalGalleryParseResult> _parseDirectory(Directory directory, bool isRootDir) async {
+  Future<LocalGalleryParseResult> _parseDirectory(Directory directory, bool isRootDir, Comparator<String> compareDirectoryPaths) async {
     final result = LocalGalleryParseResult();
     final children = <Future<void>>[];
     AsyncError? childFailure;
@@ -145,7 +149,7 @@ class LocalGalleryService extends GetxController with GridBasePageServiceMixin, 
 
     Future<void> scanChild(Directory child) async {
       try {
-        final parsed = await _parseDirectory(child, false);
+        final parsed = await _parseDirectory(child, false, compareDirectoryPaths);
         if (parsed.isLegalGalleryDir || parsed.isLegalNestedGalleryDir) {
           result.isLegalNestedGalleryDir = true;
         }
@@ -189,7 +193,8 @@ class LocalGalleryService extends GetxController with GridBasePageServiceMixin, 
     if (result.isLegalNestedGalleryDir) {
       final subDirectories = path2SubDir[parentPath] ??= [];
       subDirectories.addIfNotExists(directory.path);
-      subDirectories.sort((a, b) => FileUtil.naturalCompare(basenameWithoutExtension(a), basenameWithoutExtension(b)));
+      // Keep the incremental order when sibling paths have equal keys.
+      subDirectories.sort(compareDirectoryPaths);
     }
     return result;
   }

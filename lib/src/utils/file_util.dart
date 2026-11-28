@@ -4,9 +4,12 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart';
 
+typedef _NaturalSortPart = (String, int?);
+
 class FileUtil {
   static final RegExp _galleryPathPattern = RegExp(r'\d+ - .*');
   static final RegExp _archivePathPattern = RegExp(r'Archive - \d+ - .*');
+  static final RegExp _naturalSortPattern = RegExp(r'(\d+|\D+)');
 
   static bool isImageExtension(String path) {
     String s = path.toLowerCase();
@@ -26,8 +29,8 @@ class FileUtil {
   }
 
   static int naturalCompare(String a, String b) {
-    List<RegExpMatch> aParts = RegExp(r'(\d+|\D+)').allMatches(a).toList();
-    List<RegExpMatch> bParts = RegExp(r'(\d+|\D+)').allMatches(b).toList();
+    List<RegExpMatch> aParts = _naturalSortPattern.allMatches(a).toList();
+    List<RegExpMatch> bParts = _naturalSortPattern.allMatches(b).toList();
 
     var minParts = aParts.length < bParts.length ? aParts.length : bParts.length;
 
@@ -39,19 +42,52 @@ class FileUtil {
         continue;
       }
 
-      int? aNum = int.tryParse(aPart);
-      int? bNum = int.tryParse(bPart);
-
-      if (aNum != null && bNum != null && aNum - bNum != 0) {
-        return aNum - bNum;
-      }
-
-      if (aPart.compareTo(bPart) != 0) {
-        return aPart.compareTo(bPart);
+      final order = _compareNaturalPart(aPart, bPart, int.tryParse(aPart), int.tryParse(bPart));
+      if (order != 0) {
+        return order;
       }
     }
 
     return aParts.length - bParts.length;
+  }
+
+  /// Reuses lazily prepared keys over one scan or sort. [sortText] must return
+  /// the same comparison text for a given input within that scope.
+  static Comparator<String> cachedNaturalComparator([String Function(String)? sortText]) {
+    final keys = <String, List<_NaturalSortPart>>{};
+    List<_NaturalSortPart> keyFor(String value) => keys[value] ??= _naturalSortKey(sortText == null ? value : sortText(value));
+    return (a, b) => _compareNaturalParts(keyFor(a), keyFor(b));
+  }
+
+  static List<_NaturalSortPart> _naturalSortKey(String value) {
+    return _naturalSortPattern.allMatches(value).map((match) {
+      final text = match.group(0)!;
+      return (text, int.tryParse(text));
+    }).toList(growable: false);
+  }
+
+  static int _compareNaturalParts(List<_NaturalSortPart> aParts, List<_NaturalSortPart> bParts) {
+    final minParts = aParts.length < bParts.length ? aParts.length : bParts.length;
+    for (var i = 0; i < minParts; i++) {
+      final (aPart, aNum) = aParts[i];
+      final (bPart, bNum) = bParts[i];
+      if (aPart == bPart) {
+        continue;
+      }
+      final order = _compareNaturalPart(aPart, bPart, aNum, bNum);
+      if (order != 0) {
+        return order;
+      }
+    }
+
+    return aParts.length - bParts.length;
+  }
+
+  static int _compareNaturalPart(String aPart, String bPart, int? aNum, int? bNum) {
+    if (aNum != null && bNum != null && aNum - bNum != 0) {
+      return aNum - bNum;
+    }
+    return aPart.compareTo(bPart);
   }
 
   static Future<String> computeSha1Hash(File file) {
