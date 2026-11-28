@@ -748,8 +748,11 @@ class pt_BR {
       /// macOS search
       'newSearchTab': 'Nova aba de pesquisa',
       'searchMoreActions': 'Mais',
+      'searchPublishOrder': 'Ordenar por data de publicação',
+      'searchNewestPublished': 'Publicações mais recentes',
+      'searchOldestPublished': 'Publicações mais antigas',
       'saveAsQuickSearch': 'Salvar como pesquisa rápida',
-      'quickSearchTextFiltersOnly': 'As pesquisas rápidas salvam apenas o texto e os filtros.',
+      'quickSearchTextFiltersOnly': 'As pesquisas rápidas salvam o texto, os filtros e a ordem dos resultados.',
       'searchByImage': 'Pesquisar por imagem',
       'jumpToDate': 'Ir para a data',
       'manageQuickSearches': 'Gerenciar pesquisas rápidas',

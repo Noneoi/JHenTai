@@ -755,7 +755,7 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
     hideSuggestions();
     _keywordController.clear();
     setState(() {
-      searchConfig = SearchConfig(searchType: searchConfig.searchType);
+      searchConfig = SearchConfig(searchType: searchConfig.searchType, publishDateOrder: searchConfig.publishDateOrder);
       isDoubleBackspace = false;
     });
   }

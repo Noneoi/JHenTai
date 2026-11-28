@@ -11,10 +11,13 @@ import 'package:jhentai/src/pages/search/desktop/desktop_search_page_tab_state.d
 import 'package:jhentai/src/pages/search/mixin/new_search_argument.dart';
 
 import '../../../enum/config_enum.dart';
+import '../../../model/gallery.dart';
+import '../../../model/gallery_page.dart';
 import '../../../model/search_config.dart';
 import '../../../service/local_config_service.dart';
 import '../../../setting/preference_setting.dart';
 import '../../../widget/eh_search_config_dialog.dart';
+import '../../../widget/loading_state_indicator.dart';
 import '../../base/base_page_logic.dart';
 import '../mixin/search_page_logic_mixin.dart';
 import '../mixin/search_page_state_mixin.dart';
@@ -34,11 +37,15 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
   late final Future<void> initialQueryReady = _initializeQuery();
   late SearchConfig? _openingConfig = newSearchArgument.rewriteSearchConfig;
   bool _initialQueryApplied = false;
-  bool _atSelectedDate = false;
+  DateTime? _selectedDate;
+  ({DateTime date, String? prevGid, String? nextGid})? _failedDateJump;
   bool _searchingByImage = false;
   bool _imageQuery = false;
+  String? _galleryQueryUrl;
+  Future<void>? _pendingImageSearch;
   Future<void>? _resultRequest;
   int _queryRevision = 0;
+  int _activeRevision = 0;
 
   DesktopSearchPageTabLogic(this.newSearchArgument, this.loadImmediately, {this.savedSearchName}) {
     if (usesMacosSearchWorkspace) {
@@ -70,6 +77,9 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
     } else if (searchBehaviour == SearchBehaviour.none) {
       state.searchConfig = SearchConfig(keyword: keyword);
     }
+    if (usesMacosSearchWorkspace && rewriteSearchConfig == null) {
+      state.searchConfig.publishDateOrder = PublishDateOrder.newestFirst;
+    }
 
     _initialQueryApplied = true;
     _openingConfig = null;
@@ -82,6 +92,13 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
 
   bool get isImageQuery => _imageQuery;
 
+  bool get _isGalleryQuery => !_imageQuery && state.redirectUrl == null && state.searchConfig.searchType == SearchType.gallery;
+
+  bool get canChoosePublishDateOrder => usesMacosSearchWorkspace && state.hasSearched && _isGalleryQuery;
+
+  @override
+  bool get acceptsGalleryPage => super.acceptsGalleryPage && _activeRevision == _queryRevision;
+
   bool get hasComposingDraft {
     final value = draftController.value;
     return value.isComposingRangeValid && !value.composing.isCollapsed;
@@ -91,11 +108,12 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
     // A second click can arrive before a newly created saved tab is mounted.
     final query = _initialQueryApplied ? state.searchConfig : _openingConfig;
     return (_initialQueryApplied ? state.hasSearched : loadImmediately) &&
-        !_atSelectedDate &&
+        _selectedDate == null &&
         !_searchingByImage &&
         !_imageQuery &&
         state.redirectUrl == null &&
         query != null &&
+        (_galleryQueryUrl == null || _galleryQueryUrl == config.toPath()) &&
         !hasComposingDraft &&
         draftController.text == (query.keyword ?? '') &&
         query.isSameQueryAs(config);
@@ -160,7 +178,10 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
       return;
     }
     final behaviour = preferenceSetting.searchBehaviour.value;
-    final next = config?.copyWith() ?? (behaviour == SearchBehaviour.none ? SearchConfig(keyword: keyword) : state.searchConfig.copyWith(keyword: keyword));
+    final next = config?.copyWith() ??
+        (behaviour == SearchBehaviour.none
+            ? SearchConfig(keyword: keyword, publishDateOrder: state.searchConfig.publishDateOrder)
+            : state.searchConfig.copyWith(keyword: keyword));
     if (config == null && behaviour == SearchBehaviour.inheritPartially) {
       next.tags?.clear();
       next.language = null;
@@ -210,21 +231,43 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
     await Future.wait([_refreshCommittedSearch(), saveSearchConfig(updated)]);
   }
 
+  Future<void> changePublishDateOrder(PublishDateOrder order) async {
+    if (isClosed || !canChoosePublishDateOrder || state.searchConfig.publishDateOrder == order) {
+      return;
+    }
+    _replaceQuery(state.searchConfig.copyWith(publishDateOrder: order));
+    await _refreshCommittedSearch(orderOnly: true);
+  }
+
   // The base gallery loader shares cursors and a result list. Finish an outstanding
   // page before refreshing it, and coalesce rapid edits to the latest query.
-  Future<void> _afterCurrentRequest(Future<void> Function() action) async {
+  Future<void> _afterCurrentRequest(Future<void> Function() action, {bool clearResults = false}) async {
     final revision = ++_queryRevision;
+    _failedDateJump = null;
     final pending = _resultRequest;
     if (pending != null) {
+      if (clearResults) {
+        clearGalleryResults();
+        state.loadingState = LoadingState.loading;
+      }
       updateSafely();
       await pending;
     }
     if (!isClosed && revision == _queryRevision) {
-      await action();
+      _activeRevision = revision;
+      if (pending != null) {
+        state.loadingState = LoadingState.idle;
+        state.refreshState = LoadingState.idle;
+      }
+      await _track(action());
     }
   }
 
   Future<void> _track(Future<void> request) {
+    // The image lookup owns the queue until its redirected page has also finished.
+    if (_resultRequest != null) {
+      return request;
+    }
     _resultRequest = request;
     return request.whenComplete(() {
       if (identical(_resultRequest, request)) {
@@ -242,10 +285,59 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
     return _refreshCommittedSearch();
   }
 
-  Future<void> _refreshCommittedSearch() {
-    _atSelectedDate = false;
+  Future<void> _refreshCommittedSearch({bool orderOnly = false}) {
+    _selectedDate = null;
     _imageQuery = false;
-    return _afterCurrentRequest(refreshSearchResults);
+    state.redirectUrl = null;
+    if (!orderOnly) {
+      _galleryQueryUrl = _isGalleryQuery ? state.searchConfig.toPath() : null;
+    }
+    return _afterCurrentRequest(() => refreshSearchResults(recordHistory: !orderOnly), clearResults: true);
+  }
+
+  @override
+  Future<GalleryPageInfo> getGalleryPage({String? prevGid, String? nextGid, DateTime? seek}) async {
+    if (!usesMacosSearchWorkspace) {
+      return super.getGalleryPage(prevGid: prevGid, nextGid: nextGid, seek: seek);
+    }
+    final revision = _queryRevision;
+
+    void checkActive() {
+      if (!acceptsGalleryPage || revision != _queryRevision) {
+        throw StateError('Search is no longer active');
+      }
+    }
+
+    await state.searchConfigInitCompleter.future;
+    checkActive();
+    if (!_isGalleryQuery) {
+      return super.getGalleryPage(prevGid: prevGid, nextGid: nextGid, seek: seek);
+    }
+
+    // Last and subsequent cursors belong to the site that served this query.
+    final query = state.searchConfig.copyWith();
+    final site = _galleryQueryUrl ??= query.toPath();
+    return fetchGalleryPageInPublishOrder(
+      order: query.publishDateOrder,
+      prevGid: prevGid,
+      nextGid: nextGid,
+      seek: seek,
+      fetchPage: ({prevGid, nextGid, seek}) {
+        checkActive();
+        return getGalleryPageForConfig(query, url: site == query.toPath() ? null : site, prevGid: prevGid, nextGid: nextGid, seek: seek);
+      },
+    );
+  }
+
+  @override
+  Future<List<Gallery>> postHandleNewGalleries(List<Gallery> galleries, {bool cleanDuplicate = true}) {
+    if (usesMacosSearchWorkspace && _isGalleryQuery && cleanDuplicate) {
+      // Adjacent pages can overlap as the site's results change between requests.
+      final seen = state.galleries.map((gallery) => gallery.galleryUrl.url).toSet();
+      final unique = galleries.where((gallery) => seen.add(gallery.galleryUrl.url)).toList();
+      return super.postHandleNewGalleries(unique, cleanDuplicate: false);
+    }
+    return super.postHandleNewGalleries(galleries, cleanDuplicate: cleanDuplicate);
   }
 
   @override
@@ -253,21 +345,33 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
     if (!usesMacosSearchWorkspace) {
       return super.loadMore(checkLoadingState: checkLoadingState);
     }
-    if (isClosed || (checkLoadingState && _resultRequest != null)) {
+    if (!acceptsGalleryPage || (checkLoadingState && (_resultRequest != null || state.loadingState == LoadingState.noMore))) {
       return Future.value();
+    }
+    final retry = _failedDateJump;
+    if (checkLoadingState && retry != null && state.loadingState == LoadingState.error) {
+      state.prevGid = retry.prevGid;
+      state.nextGid = retry.nextGid;
+      return jumpPage(retry.date);
     }
     return _track(super.loadMore(checkLoadingState: checkLoadingState));
   }
 
   @override
-  Future<void> handlePullDown() {
+  Future<void> handleRefresh({String? updateId}) => _loadWhenIdle(() => super.handleRefresh(updateId: updateId));
+
+  @override
+  Future<void> loadBefore() => _loadWhenIdle(super.loadBefore);
+
+  Future<void> _loadWhenIdle(Future<void> Function() load) {
     if (!usesMacosSearchWorkspace) {
-      return super.handlePullDown();
+      return load();
     }
-    if (_resultRequest != null || isClosed) {
+    if (_resultRequest != null || !acceptsGalleryPage) {
       return Future.value();
     }
-    return _track(super.handlePullDown());
+    _failedDateJump = null;
+    return _track(load());
   }
 
   @override
@@ -279,8 +383,23 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
     if (isClosed) {
       return;
     }
-    _atSelectedDate = true;
-    return _afterCurrentRequest(() => _track(super.jumpPage(dateTime)));
+    _selectedDate = dateTime;
+    final imageSearch = _pendingImageSearch;
+    if (_imageQuery && state.redirectUrl == null && imageSearch != null) {
+      // Seeking image results needs the URL from the upload that is still running.
+      final revision = _queryRevision;
+      await imageSearch;
+      if (isClosed || revision != _queryRevision || _selectedDate != dateTime || state.redirectUrl == null) {
+        return;
+      }
+    }
+    return _afterCurrentRequest(() async {
+      final jump = (date: dateTime, prevGid: state.prevGid, nextGid: state.nextGid);
+      await super.jumpPage(dateTime);
+      if (acceptsGalleryPage && state.loadingState == LoadingState.error) {
+        _failedDateJump = jump;
+      }
+    });
   }
 
   @override
@@ -310,17 +429,27 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
     if (isClosed) {
       return;
     }
-    await _afterCurrentRequest(() async {
-      _imageQuery = true;
-      savedSearchName = null;
-      // Image results paginate a lookup URL, which has no SearchConfig filters.
-      state.searchConfig = SearchConfig();
-      state.redirectUrl = null;
-      await _track(super.searchFile(file));
-      if (!state.hasSearched) {
+    _imageQuery = true;
+    _galleryQueryUrl = null;
+    _selectedDate = null;
+    savedSearchName = null;
+    // Image requests have their own URL. Keep only the order for a later text search.
+    state.searchConfig = SearchConfig(publishDateOrder: state.searchConfig.publishDateOrder);
+    state.redirectUrl = null;
+    final imageSearch = _afterCurrentRequest(() async {
+      await super.searchFile(file);
+      if (acceptsGalleryPage && !state.hasSearched) {
         _imageQuery = false;
       }
-    });
+    }, clearResults: true);
+    _pendingImageSearch = imageSearch;
+    try {
+      await imageSearch;
+    } finally {
+      if (identical(_pendingImageSearch, imageSearch)) {
+        _pendingImageSearch = null;
+      }
+    }
   }
 
   @override
@@ -338,7 +467,7 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
     await localConfigService.write(
       configKey: ConfigEnum.searchConfig,
       subConfigKey: searchConfigKey,
-      value: jsonEncode(searchConfig.copyWith(keyword: '', tags: [])),
+      value: jsonEncode(searchConfig.copyWith(keyword: '', tags: [], publishDateOrder: PublishDateOrder.newestFirst)),
     );
   }
 }

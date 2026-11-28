@@ -747,8 +747,11 @@ class en_US {
       /// macOS search
       'newSearchTab': 'New search tab',
       'searchMoreActions': 'More',
+      'searchPublishOrder': 'Sort by publication date',
+      'searchNewestPublished': 'Newest releases first',
+      'searchOldestPublished': 'Oldest releases first',
       'saveAsQuickSearch': 'Save as quick search',
-      'quickSearchTextFiltersOnly': 'Quick searches save text and filters.',
+      'quickSearchTextFiltersOnly': 'Quick searches save the search text, filters, and sort order.',
       'searchByImage': 'Search by image',
       'jumpToDate': 'Jump to date',
       'manageQuickSearches': 'Manage quick searches',

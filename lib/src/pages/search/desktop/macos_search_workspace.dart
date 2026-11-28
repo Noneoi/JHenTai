@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 
 import '../../../model/active_search_filter.dart';
+import '../../../model/search_config.dart';
 import '../../../routes/routes.dart';
 import '../../../service/quick_search_service.dart';
 import '../../../utils/route_util.dart';
@@ -116,10 +117,19 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     if (filters.isNotEmpty) _filterRow(context, filters),
-                    if (count != null)
+                    if (count != null || logic.canChoosePublishDateOrder)
                       Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
-                        child: Text(count.toPrintString(), key: const ValueKey('macos-search-count'), style: Theme.of(context).textTheme.bodySmall),
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+                        child: Wrap(
+                          alignment: count == null ? WrapAlignment.end : WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 12,
+                          children: [
+                            if (count != null)
+                              Text(count.toPrintString(), key: const ValueKey('macos-search-count'), style: Theme.of(context).textTheme.bodySmall),
+                            if (logic.canChoosePublishDateOrder) _publishOrderMenu(context),
+                          ],
+                        ),
                       ),
                     Expanded(key: const ValueKey('macos-search-results'), child: widget.results),
                   ],
@@ -132,6 +142,56 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _publishOrderMenu(BuildContext context) {
+    final current = logic.state.searchConfig.publishDateOrder;
+    final labels = {
+      PublishDateOrder.newestFirst: 'searchNewestPublished'.tr,
+      PublishDateOrder.oldestFirst: 'searchOldestPublished'.tr,
+    };
+    final theme = Theme.of(context);
+    return Semantics(
+      button: true,
+      child: PopupMenuButton<PublishDateOrder>(
+        key: const ValueKey('macos-search-publish-order'),
+        tooltip: 'searchPublishOrder'.tr,
+        position: PopupMenuPosition.under,
+        requestFocus: true,
+        onOpened: _dismiss,
+        onSelected: logic.changePublishDateOrder,
+        itemBuilder: (_) => [
+          for (final order in PublishDateOrder.values)
+            PopupMenuItem(
+              key: ValueKey(order == PublishDateOrder.newestFirst ? 'macos-search-publish-newest' : 'macos-search-publish-oldest'),
+              value: order,
+              child: Semantics(
+                selected: order == current,
+                child: Row(
+                  children: [
+                    SizedBox(width: 20, child: order == current ? const Icon(Icons.check, size: 18) : null),
+                    const SizedBox(width: 8),
+                    Flexible(child: Text(labels[order]!)),
+                  ],
+                ),
+              ),
+            ),
+        ],
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 32),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(child: Text(labels[current]!, style: theme.textTheme.labelMedium?.copyWith(color: theme.colorScheme.primary))),
+                Icon(Icons.arrow_drop_down, size: 18, color: theme.colorScheme.primary),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

@@ -747,8 +747,11 @@ class ko_KR {
       /// macOS search
       'newSearchTab': '새 검색 탭',
       'searchMoreActions': '더 보기',
+      'searchPublishOrder': '게시 날짜순 정렬',
+      'searchNewestPublished': '최신 게시순',
+      'searchOldestPublished': '오래된 게시순',
       'saveAsQuickSearch': '빠른 검색으로 저장',
-      'quickSearchTextFiltersOnly': '빠른 검색에는 검색어와 필터만 저장됩니다.',
+      'quickSearchTextFiltersOnly': '빠른 검색에는 검색어, 필터, 정렬 순서가 저장됩니다.',
       'searchByImage': '이미지로 검색',
       'jumpToDate': '날짜로 이동',
       'manageQuickSearches': '빠른 검색 관리',

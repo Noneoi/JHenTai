@@ -78,7 +78,7 @@ mixin SearchPageLogicMixin on BasePageLogic {
   }
 
   @protected
-  Future<void> refreshSearchResults() {
+  Future<void> refreshSearchResults({bool recordHistory = true}) {
     state.hasSearched = true;
 
     if (state.bodyType == SearchPageBodyType.suggestionAndHistory) {
@@ -86,7 +86,9 @@ mixin SearchPageLogicMixin on BasePageLogic {
     }
     state.redirectUrl = null;
 
-    writeHistory();
+    if (recordHistory) {
+      writeHistory();
+    }
 
     /// reset scroll offset
     state.pageStorageKey = PageStorageKey('$runtimeType::${Random().nextInt(9999999)}');
@@ -145,12 +147,12 @@ mixin SearchPageLogicMixin on BasePageLogic {
         imageName: file.name,
         parser: EHSpiderParser.imageLookup2RedirectUrl,
       );
-      if (isClosed) {
+      if (!acceptsGalleryPage) {
         return;
       }
       state.redirectUrl = redirectUrl;
     } on DioException catch (e) {
-      if (isClosed) {
+      if (!acceptsGalleryPage) {
         return;
       }
       log.error('fileSearchFailed'.tr, e.errorMsg);
@@ -160,7 +162,7 @@ mixin SearchPageLogicMixin on BasePageLogic {
       updateSafely();
       return;
     } on EHSiteException catch (e) {
-      if (isClosed) {
+      if (!acceptsGalleryPage) {
         return;
       }
       log.error('fileSearchFailed'.tr, e.message);
@@ -170,7 +172,7 @@ mixin SearchPageLogicMixin on BasePageLogic {
       updateSafely();
       return;
     } on CheckException catch (_) {
-      if (isClosed) {
+      if (!acceptsGalleryPage) {
         return;
       }
       state.hasSearched = false;

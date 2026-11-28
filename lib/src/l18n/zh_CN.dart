@@ -753,8 +753,11 @@ favnote：匹配收藏备注
       /// macOS search
       'newSearchTab': '新建搜索页签',
       'searchMoreActions': '更多',
+      'searchPublishOrder': '按发布时间排序',
+      'searchNewestPublished': '最新发布',
+      'searchOldestPublished': '最早发布',
       'saveAsQuickSearch': '保存为快捷搜索',
-      'quickSearchTextFiltersOnly': '快捷搜索仅保存关键词和筛选条件',
+      'quickSearchTextFiltersOnly': '快捷搜索保存关键词、筛选条件和排序方式',
       'searchByImage': '以图搜图',
       'jumpToDate': '按日期跳转',
       'manageQuickSearches': '管理快捷搜索',

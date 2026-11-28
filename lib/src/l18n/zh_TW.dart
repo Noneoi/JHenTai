@@ -753,8 +753,11 @@ favnote：配對收藏備註
       /// macOS search
       'newSearchTab': '新增搜尋分頁',
       'searchMoreActions': '更多',
+      'searchPublishOrder': '依發布時間排序',
+      'searchNewestPublished': '最新發布',
+      'searchOldestPublished': '最早發布',
       'saveAsQuickSearch': '儲存為快速搜尋',
-      'quickSearchTextFiltersOnly': '快速搜尋只會儲存關鍵字與篩選條件',
+      'quickSearchTextFiltersOnly': '快速搜尋會儲存關鍵字、篩選條件與排序方式',
       'searchByImage': '以圖搜圖',
       'jumpToDate': '跳到指定日期',
       'manageQuickSearches': '管理快速搜尋',

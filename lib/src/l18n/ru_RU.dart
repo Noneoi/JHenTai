@@ -756,8 +756,11 @@ class ru_RU {
       /// macOS search
       'newSearchTab': 'Новая вкладка поиска',
       'searchMoreActions': 'Ещё',
+      'searchPublishOrder': 'Сортировка по дате публикации',
+      'searchNewestPublished': 'Сначала новые публикации',
+      'searchOldestPublished': 'Сначала старые публикации',
       'saveAsQuickSearch': 'Сохранить как быстрый поиск',
-      'quickSearchTextFiltersOnly': 'Быстрый поиск сохраняет только текст запроса и фильтры.',
+      'quickSearchTextFiltersOnly': 'Быстрый поиск сохраняет текст запроса, фильтры и порядок сортировки.',
       'searchByImage': 'Поиск по изображению',
       'jumpToDate': 'Перейти к дате',
       'manageQuickSearches': 'Управление быстрым поиском',
