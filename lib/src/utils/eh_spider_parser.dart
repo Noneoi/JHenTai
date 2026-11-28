@@ -64,10 +64,8 @@ class EHSpiderParser {
     return map;
   }
 
-  /// [galleries, pageCount, prevPageIndex, nextPageIndex]
   static GalleryPageInfo galleryPage2GalleryPageInfo(Headers headers, dynamic data) {
-    String html = data as String;
-    Document document = parse(data);
+    final document = parse(data as String);
 
     if (document.querySelector('.itg.gltm') != null) {
       return _minimalGalleryPageDocument2GalleryPageInfo(document);
@@ -96,8 +94,9 @@ class EHSpiderParser {
           .where((element) => element.children.length != 1 && element.querySelector('th') == null)
           .map(_parseMinimalGallery)
           .toList(),
-      prevGid: _galleryPageDocument2PrevGid(document),
-      nextGid: _galleryPageDocument2NextGid(document),
+      prevGid: _galleryPageDocument2Cursor(document, 'prev'),
+      nextGid: _galleryPageDocument2Cursor(document, 'next'),
+      lastGid: _galleryPageDocument2Cursor(document, 'last'),
       favoriteSortOrder: sortOrderText == 'Published Time'
           ? FavoriteSortOrder.publishedTime
           : sortOrderText == 'Favorited Time'
@@ -118,8 +117,9 @@ class EHSpiderParser {
           .where((element) => element.children.length != 1)
           .map(_parseExtendedGallery)
           .toList(),
-      prevGid: _galleryPageDocument2PrevGid(document),
-      nextGid: _galleryPageDocument2NextGid(document),
+      prevGid: _galleryPageDocument2Cursor(document, 'prev'),
+      nextGid: _galleryPageDocument2Cursor(document, 'next'),
+      lastGid: _galleryPageDocument2Cursor(document, 'last'),
       favoriteSortOrder: sortOrderText == 'Published Time'
           ? FavoriteSortOrder.publishedTime
           : sortOrderText == 'Favorited Time'
@@ -140,8 +140,9 @@ class EHSpiderParser {
           .where((element) => element.children.length != 1 && element.querySelector('th') == null)
           .map(_parseCompactGallery)
           .toList(),
-      prevGid: _galleryPageDocument2PrevGid(document),
-      nextGid: _galleryPageDocument2NextGid(document),
+      prevGid: _galleryPageDocument2Cursor(document, 'prev'),
+      nextGid: _galleryPageDocument2Cursor(document, 'next'),
+      lastGid: _galleryPageDocument2Cursor(document, 'last'),
       favoriteSortOrder: sortOrderText == 'Published Time'
           ? FavoriteSortOrder.publishedTime
           : sortOrderText == 'Favorited Time'
@@ -157,8 +158,9 @@ class EHSpiderParser {
 
     return GalleryPageInfo(
       galleries: galleryListElements.map(_parseThumbnailGallery).toList(),
-      prevGid: _galleryPageDocument2PrevGid(document),
-      nextGid: _galleryPageDocument2NextGid(document),
+      prevGid: _galleryPageDocument2Cursor(document, 'prev'),
+      nextGid: _galleryPageDocument2Cursor(document, 'next'),
+      lastGid: _galleryPageDocument2Cursor(document, 'last'),
       favoriteSortOrder: sortOrderText == 'Published Time'
           ? FavoriteSortOrder.publishedTime
           : sortOrderText == 'Favorited Time'
@@ -168,18 +170,41 @@ class EHSpiderParser {
     );
   }
 
-  static String? _galleryPageDocument2NextGid(Document document) {
-    /// https://exhentai.org/?next=2367467
-    String? href = document.querySelector('#unext')?.attributes['href'];
+  static final _galleryPageCursorPattern = RegExp(r'^-*\d[\d-]*$');
 
-    return RegExp(r'next=([\d-]+)').firstMatch(href ?? '')?.group(1);
+  static String? _galleryPageDocument2Cursor(Document document, String direction) {
+    final parameter = direction == 'last' ? 'prev' : direction;
+    for (final link in document.querySelectorAll('a#u$direction[href], a#d$direction[href]')) {
+      final uri = Uri.tryParse(link.attributes['href']!.trim());
+      if (uri == null || (direction == 'last' && !_isGalleryIndexLink(uri))) {
+        continue;
+      }
+
+      try {
+        final values = uri.queryParametersAll[parameter];
+        if (values != null && values.length == 1 && _galleryPageCursorPattern.hasMatch(values.single)) {
+          return values.single;
+        }
+      } on FormatException {
+        // The other navigation bar may still contain a usable link.
+        continue;
+      }
+    }
+    return null;
   }
 
-  static String? _galleryPageDocument2PrevGid(Document document) {
-    /// https://exhentai.org/?prev=2367467
-    String? href = document.querySelector('#uprev')?.attributes['href'];
-
-    return RegExp(r'prev=([\d-]+)').firstMatch(href ?? '')?.group(1);
+  // A Last link supplies a cursor only. The request still uses the submitted search and its filters.
+  static bool _isGalleryIndexLink(Uri uri) {
+    if (uri.path.isNotEmpty && uri.path != '/') {
+      return false;
+    }
+    if (!uri.hasAuthority) {
+      return !uri.hasScheme;
+    }
+    return (uri.scheme.isEmpty || uri.scheme == 'https') &&
+        uri.userInfo.isEmpty &&
+        (!uri.hasPort || uri.port == 443) &&
+        (uri.host == 'e-hentai.org' || uri.host == 'exhentai.org');
   }
 
   static GalleryCount? _galleryPageDocument2TotalCount(Document document) {

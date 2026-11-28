@@ -11,9 +11,14 @@ enum SearchType {
   history,
 }
 
+enum PublishDateOrder { newestFirst, oldestFirst }
+
 @JsonSerializable()
 class SearchConfig {
   SearchType searchType = SearchType.gallery;
+
+  /// The displayed order for ordinary gallery searches.
+  PublishDateOrder publishDateOrder;
 
   bool includeDoujinshi = true;
   bool includeManga = true;
@@ -50,6 +55,7 @@ class SearchConfig {
 
   SearchConfig({
     this.searchType = SearchType.gallery,
+    this.publishDateOrder = PublishDateOrder.newestFirst,
     this.includeDoujinshi = true,
     this.includeManga = true,
     this.includeArtistCG = true,
@@ -76,6 +82,7 @@ class SearchConfig {
 
   SearchConfig.nonHOnly({
     this.searchType = SearchType.gallery,
+    this.publishDateOrder = PublishDateOrder.newestFirst,
     this.includeDoujinshi = false,
     this.includeManga = false,
     this.includeArtistCG = false,
@@ -195,9 +202,10 @@ class SearchConfig {
     return params;
   }
 
-  /// Compares search types and the parameters each configuration sends.
+  /// Compares the effective search parameters and the display order of gallery searches.
   bool isSameQueryAs(SearchConfig other) {
     return searchType == other.searchType &&
+        (searchType != SearchType.gallery || publishDateOrder == other.publishDateOrder) &&
         const MapEquality<String, dynamic>().equals(_effectiveQueryParameters(), other._effectiveQueryParameters());
   }
 
@@ -283,6 +291,7 @@ class SearchConfig {
   factory SearchConfig.fromJson(Map<String, dynamic> json) {
     return SearchConfig(
       searchType: SearchType.values[json["searchType"]],
+      publishDateOrder: json["publishDateOrder"] == PublishDateOrder.oldestFirst.name ? PublishDateOrder.oldestFirst : PublishDateOrder.newestFirst,
       includeDoujinshi: json["includeDoujinshi"],
       includeManga: json["includeManga"],
       includeArtistCG: json["includeArtistCG"],
@@ -311,6 +320,7 @@ class SearchConfig {
   Map<String, dynamic> toJson() {
     return {
       "searchType": searchType.index,
+      "publishDateOrder": publishDateOrder.name,
       "includeDoujinshi": includeDoujinshi,
       "includeManga": includeManga,
       "includeArtistCG": includeArtistCG,
@@ -338,6 +348,7 @@ class SearchConfig {
 
   SearchConfig copyWith({
     SearchType? searchType,
+    PublishDateOrder? publishDateOrder,
     bool? includeDoujinshi,
     bool? includeManga,
     bool? includeArtistCG,
@@ -362,6 +373,7 @@ class SearchConfig {
   }) {
     return SearchConfig(
       searchType: searchType ?? this.searchType,
+      publishDateOrder: publishDateOrder ?? this.publishDateOrder,
       includeDoujinshi: includeDoujinshi ?? this.includeDoujinshi,
       includeManga: includeManga ?? this.includeManga,
       includeArtistCG: includeArtistCG ?? this.includeArtistCG,
@@ -389,6 +401,6 @@ class SearchConfig {
 
   @override
   String toString() {
-    return 'SearchConfig{searchType: $searchType, includeDoujinshi: $includeDoujinshi, includeManga: $includeManga, includeArtistCG: $includeArtistCG, includeGameCg: $includeGameCg, includeWestern: $includeWestern, includeNonH: $includeNonH, includeImageSet: $includeImageSet, includeCosplay: $includeCosplay, includeAsianPorn: $includeAsianPorn, includeMisc: $includeMisc, keyword: $keyword, tags: $tags, language: $language, onlySearchExpungedGalleries: $onlySearchExpungedGalleries, onlyShowGalleriesWithTorrents: $onlyShowGalleriesWithTorrents, pageAtLeast: $pageAtLeast, pageAtMost: $pageAtMost, minimumRating: $minimumRating, disableFilterForLanguage: $disableFilterForLanguage, disableFilterForUploader: $disableFilterForUploader, disableFilterForTags: $disableFilterForTags, searchFavoriteCategoryIndex: $searchFavoriteCategoryIndex}';
+    return 'SearchConfig{searchType: $searchType, publishDateOrder: $publishDateOrder, includeDoujinshi: $includeDoujinshi, includeManga: $includeManga, includeArtistCG: $includeArtistCG, includeGameCg: $includeGameCg, includeWestern: $includeWestern, includeNonH: $includeNonH, includeImageSet: $includeImageSet, includeCosplay: $includeCosplay, includeAsianPorn: $includeAsianPorn, includeMisc: $includeMisc, keyword: $keyword, tags: $tags, language: $language, onlySearchExpungedGalleries: $onlySearchExpungedGalleries, onlyShowGalleriesWithTorrents: $onlyShowGalleriesWithTorrents, pageAtLeast: $pageAtLeast, pageAtMost: $pageAtMost, minimumRating: $minimumRating, disableFilterForLanguage: $disableFilterForLanguage, disableFilterForUploader: $disableFilterForUploader, disableFilterForTags: $disableFilterForTags, searchFavoriteCategoryIndex: $searchFavoriteCategoryIndex}';
   }
 }
