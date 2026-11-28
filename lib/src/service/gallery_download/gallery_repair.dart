@@ -646,7 +646,7 @@ Future<bool> _stillNeedsRepair(_RepairDirectoryId id, int pageCount, int serial,
       final directory = _RepairDirectory.open(id.path, expected: id);
       try {
         directory.lock(exclusive: false);
-        final entries = directory.pageEntries(pageCount, {if (storedPath != null) serial: storedPath});
+        final entries = directory.pageEntries(pageCount, {if (storedPath != null) serial: storedPath}, onlySerial: serial);
         if (entries.pending.contains(serial)) {
           throw const _RepairTaskChanged();
         }

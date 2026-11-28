@@ -755,7 +755,7 @@ END
     await pending.arrived.future;
     try {
       expect((await service.repairGalleryPages(check)).status, GalleryRepairResultStatus.alreadyUsed);
-      await page(directory, 0, 'PNG').writeAsBytes(_healthy);
+      await page(directory, 0, 'preview.HEIC').writeAsBytes(_healthy);
     } finally {
       pending.release.complete();
     }
@@ -766,7 +766,7 @@ END
     expect(result.alreadyPresentPageNumbers, [1]);
     expect(result.failedPageNumbers, [2]);
     expect(result.verification?.issues.single.kind, GalleryRepairIssueKind.missing);
-    expect(await page(directory, 0, 'PNG').readAsBytes(), _healthy);
+    expect(await page(directory, 0, 'preview.HEIC').readAsBytes(), _healthy);
     expect(await page(directory, 0).exists(), isFalse);
     expect(await page(directory, 1).exists(), isFalse);
     expect(network.requests.where((request) => request.startsWith('/fullimg.php?page=1')).length, 2);
@@ -775,6 +775,27 @@ END
     final retry = await service.checkGalleryRepair(gallery);
     expect(retry.issues.map((issue) => issue.pageNumber), [2]);
     expect((await service.repairGalleryPages(retry)).restoredPageNumbers, [2]);
+  }, skip: !Platform.isMacOS);
+
+  test('rejects an unknown copy marker for another page before fetching the next image', () async {
+    final row = await insertGallery(pages: 2);
+    final directory = await createDirectory(row);
+    await addRow(directory, 0);
+    await addRow(directory, 1);
+    await service.doInitBean();
+    final check = await service.checkGalleryRepair(service.galleries.single);
+    expect(check.issues.map((issue) => issue.pageNumber), [1, 2]);
+    final unknown = Directory(path.join(directory.path, '.JHENTAI-REPAIR-PENDING-0'));
+    final result = await service.repairGalleryPages(check, onProgress: (progress) {
+      if (progress.pageNumber == 1) {
+        unknown.createSync();
+      }
+    });
+    expect(result.status, GalleryRepairResultStatus.ioError);
+    expect(network.requests, ['/fullimg.php?page=0']);
+    expect(await page(directory, 0).readAsBytes(), _newImage);
+    expect(await page(directory, 1).exists(), isFalse);
+    expect(await unknown.exists(), isTrue);
   }, skip: !Platform.isMacOS);
 
   test('a cancellation reports only pages verified on disk', () async {
