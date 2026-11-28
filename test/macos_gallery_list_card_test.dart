@@ -79,7 +79,7 @@ void main() {
   testWidgets('closed rows keep the first cover ready through keyboard expansion, dragging and dismissal', (tester) async {
     await open(tester);
     expect(find.text('Empty(0)'), findsOneWidget);
-    expect(find.byType(Slidable, skipOffstage: false), findsNothing);
+    expect(find.text('Book 1', skipOffstage: false), findsNothing);
     expect(find.bySemanticsLabel('Book 1'), findsNothing);
     finishCover(1);
     await pumpUntil(tester, () => width(tester, 1) == 1);
@@ -164,6 +164,66 @@ void main() {
     await tester.pump();
     expect(tester.getSize(row(1)).height, 0);
     expect(inside(1, EHImage), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  }, variant: mac);
+
+  testWidgets('group and filter updates preserve a surviving row across the hidden-card budget', (tester) async {
+    service.allGroups.add('Third');
+    for (var gid = 3; gid <= 48; gid++) {
+      final inShelf = gid <= 10;
+      final book = _book(gid, inShelf ? DownloadStatus.paused : DownloadStatus.downloaded);
+      if (!inShelf) {
+        book.group = gid.isEven ? 'Second' : 'Third';
+      }
+      service.galleryDownloadInfos[gid] = book;
+    }
+    await open(tester);
+    expect(inside(1, Slidable), findsNothing);
+    await tester.tap(find.text('Shelf(10)'));
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 160));
+    page.state.scrollController.jumpTo(24);
+    await tester.pump();
+    final title = find.text('Book 1');
+    final focus = Focus.of(tester.element(title))..requestFocus();
+    await tester.pump();
+    await tester.drag(title, const Offset(-240, 0));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    final slidable = Slidable.of(tester.element(title))!;
+    final ratio = slidable.ratio;
+    expect(ratio, lessThan(0));
+    void expectSameRow() {
+      expect(Focus.of(tester.element(title)), same(focus));
+      expect(focus.hasPrimaryFocus, isTrue);
+      expect(Slidable.of(tester.element(title)), same(slidable));
+      expect(slidable.ratio, ratio);
+      expect(page.state.scrollController.offset, 24);
+    }
+
+    // With Shelf open there are 38 hidden rows, split evenly between Second and Third.
+    final moved = service.galleryDownloadInfos.values.where((book) => book.group == 'Third').toList();
+    service.allGroups.remove('Third');
+    for (final book in moved) {
+      book.group = 'Shelf';
+    }
+    service.update([service.galleryCountChangedId]);
+    await tester.pump();
+    expectSameRow();
+    service.allGroups.add('Third');
+    for (final book in moved) {
+      book.group = 'Third';
+    }
+    service.update([service.galleryCountChangedId]);
+    await tester.pump();
+    expectSameRow();
+    page.logic.setStatusFilter(DownloadStatus.paused);
+    await tester.pump();
+    expectSameRow();
+    page.logic.setStatusFilter(null);
+    await tester.pump();
+    expectSameRow();
     await tester.pumpWidget(const SizedBox());
   }, variant: mac);
 

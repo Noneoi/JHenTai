@@ -34,6 +34,9 @@ import 'gallery_list_download_page_state.dart';
 class GalleryListDownloadPage extends StatelessWidget with Scroll2TopPageMixin, MultiSelectDownloadPageMixin, GalleryDownloadPageMixin {
   GalleryListDownloadPage({Key? key}) : super(key: key);
 
+  // Bound the extra card shells constructed while filtering a mostly collapsed library.
+  static const int _maxPreparedHiddenRows = 32;
+
   final GalleryListDownloadPageLogic logic = Get.put<GalleryListDownloadPageLogic>(GalleryListDownloadPageLogic(), permanent: true);
   final GalleryListDownloadPageState state = Get.find<GalleryListDownloadPageLogic>().state;
 
@@ -178,14 +181,18 @@ class GalleryListDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
                 return const Center();
               }
               final galleries = usesMacosDownloadSelection ? logic.filteredGalleries : logic.downloadService.galleries;
+              final animationLimit = performanceSetting.maxGalleryNum4Animation.value;
               final counts = <String, int>{};
               if (usesMacosDownloadSelection) {
                 for (final gallery in galleries) {
                   counts[gallery.group] = (counts[gallery.group] ?? 0) + 1;
                 }
               }
+              final hiddenAnimatedRows = counts.entries
+                  .where((group) => !state.displayGroups.contains(group.key) && group.value <= animationLimit)
+                  .fold<int>(0, (total, group) => total + group.value);
               final list = GroupedList<String, GalleryDownloadInfo>(
-                maxGalleryNum4Animation: performanceSetting.maxGalleryNum4Animation.value,
+                maxGalleryNum4Animation: animationLimit,
                 scrollController: state.scrollController,
                 controller: state.groupedListController,
                 groups: Map.fromEntries(logic.downloadService.allGroups.map((e) => MapEntry(e, state.displayGroups.contains(e)))),
@@ -196,7 +203,7 @@ class GalleryListDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
                   return _groupBuilder(context, groupName, isOpen, count).marginAll(5);
                 },
                 elementBuilder: (context, group, gallery, isOpen) => usesMacosDownloadSelection
-                    ? _MacGalleryListItem(page: this, gallery: gallery, isOpen: isOpen)
+                    ? _MacGalleryListItem(page: this, gallery: gallery, isOpen: isOpen, prepareCard: hiddenAnimatedRows <= _maxPreparedHiddenRows)
                     : _itemBuilder(context, gallery),
                 groupUniqueKey: (group) => group,
                 elementUniqueKey: (gallery) => gallery.gid.toString(),
@@ -240,14 +247,14 @@ class GalleryListDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
     return usesMacosDownloadSelection ? GalleryDownloadFocusTarget(onActivate: toggle, child: header) : header;
   }
 
-  Widget _itemBuilder(BuildContext context, GalleryDownloadInfo gallery, [Widget? cover]) {
+  Widget _itemBuilder(BuildContext context, GalleryDownloadInfo gallery, {Widget? cover, bool showDetails = true}) {
     return Slidable(
       key: Key(gallery.gid.toString()),
-      endActionPane: _buildEndActionPane(context, gallery),
+      endActionPane: showDetails ? _buildEndActionPane(context, gallery) : null,
       child: GestureDetector(
         onSecondaryTapDown: (details) => logic.handleLongPressOrSecondaryTapItem(gallery, context, position: details.globalPosition),
         onLongPressStart: (details) => logic.handleLongPressOrSecondaryTapItem(gallery, context, position: details.globalPosition),
-        child: _buildCard(context, gallery, cover).marginAll(5),
+        child: _buildCard(context, gallery, cover, showDetails).marginAll(5),
       ),
     );
   }
@@ -277,7 +284,7 @@ class GalleryListDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
     );
   }
 
-  Widget _buildCard(BuildContext context, GalleryDownloadInfo gallery, Widget? cover) {
+  Widget _buildCard(BuildContext context, GalleryDownloadInfo gallery, Widget? cover, bool showDetails) {
     return GetBuilder<GalleryListDownloadPageLogic>(
       id: '${logic.itemCardId}::${gallery.gid}',
       builder: (_) => Container(
@@ -291,7 +298,7 @@ class GalleryListDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
         child: Row(
           children: [
             cover ?? _buildCover(context, gallery),
-            _buildInfo(context, gallery),
+            if (showDetails) _buildInfo(context, gallery),
           ],
         ),
       ),
@@ -573,20 +580,32 @@ class GalleryListDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
 }
 
 class _MacGalleryListItem extends StatefulWidget {
-  const _MacGalleryListItem({required this.page, required this.gallery, required this.isOpen});
+  const _MacGalleryListItem({required this.page, required this.gallery, required this.isOpen, required this.prepareCard});
 
   final GalleryListDownloadPage page;
   final GalleryDownloadInfo gallery;
   final bool isOpen;
+  final bool prepareCard;
 
   @override
   State<_MacGalleryListItem> createState() => _MacGalleryListItemState();
 }
 
 class _MacGalleryListItemState extends State<_MacGalleryListItem> {
-  // Keep the live cover (including a pending decode) when moving it into the card.
   final _coverKey = GlobalKey();
+  late final bool _prepareCard = widget.prepareCard;
   bool _hasOpened = false;
+
+  @override
+  void didUpdateWidget(_MacGalleryListItem oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isOpen && !widget.isOpen) {
+      final slidable = Slidable.of(_coverKey.currentContext!);
+      if (slidable != null && slidable.actionPaneType.value != ActionPaneType.none) {
+        slidable.close(duration: Duration.zero);
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -594,13 +613,15 @@ class _MacGalleryListItemState extends State<_MacGalleryListItem> {
       _hasOpened = true;
     }
     final cover = widget.page._buildCover(context, widget.gallery, key: _coverKey, showLoading: _hasOpened);
-    if (!_hasOpened) {
+    if (!_hasOpened && !_prepareCard) {
       return ExcludeFocus(child: cover);
     }
-
-    final card = widget.page._itemBuilder(context, widget.gallery, cover);
-    return widget.isOpen
-        ? GalleryDownloadFocusTarget(onActivate: () => widget.page.logic.handleTapItem(widget.gallery), child: card)
-        : ExcludeFocus(child: card);
+    return ExcludeFocus(
+      excluding: !widget.isOpen,
+      child: GalleryDownloadFocusTarget(
+        onActivate: () => widget.page.logic.handleTapItem(widget.gallery),
+        child: widget.page._itemBuilder(context, widget.gallery, cover: cover, showDetails: _hasOpened),
+      ),
+    );
   }
 }
