@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:core';
+import 'dart:ffi' as ffi;
 import 'dart:io' as io;
+import 'dart:isolate';
 
 import 'package:collection/collection.dart';
 import 'package:dio/dio.dart';
@@ -9,6 +11,7 @@ import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
 import 'package:executor/executor.dart';
 import 'package:extended_image/extended_image.dart';
+import 'package:ffi/ffi.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get_core/src/get_main.dart';
 import 'package:get/get_instance/src/extension_instance.dart';
@@ -40,6 +43,7 @@ import 'package:jhentai/src/utils/speed_computer.dart';
 import 'package:jhentai/src/utils/toast_util.dart';
 import 'package:path/path.dart' as path;
 import 'package:retry/retry.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../consts/locale_consts.dart';
 import '../../database/dao/gallery_image_dao.dart';
@@ -54,6 +58,7 @@ import '../../network/eh_request.dart';
 import '../../pages/download/grid/mixin/grid_download_page_service_mixin.dart';
 import '../../utils/eh_executor.dart';
 import '../../utils/eh_spider_parser.dart';
+import '../../utils/file_util.dart';
 import '../../utils/snack_util.dart';
 import '../jh_service.dart';
 import '../path_service.dart';
@@ -61,6 +66,8 @@ import 'download_path_resolver.dart';
 import 'eh_image_exception_matcher.dart';
 
 part 'gallery_download_task_runner.dart';
+part 'gallery_repair.dart';
+part 'gallery_repair_disk_macos.dart';
 part 'gallery_metadata_store.dart';
 part 'gallery_upgrade_migrator.dart';
 
@@ -80,6 +87,18 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
   Map<int, GalleryDownloadInfo> galleryDownloadInfos = {};
   final Map<int, Completer<GalleryEnqueueResult>> _defaultEnqueues = {};
   final Map<int, Future<void>> _queueMutations = {};
+  late final _GalleryRepair _repair = _GalleryRepair(this);
+
+  Future<GalleryRepairCheck> checkGalleryRepair(GalleryDownloadInfo gallery) => _repair.check(gallery);
+
+  Future<GalleryRepairResult> repairGalleryPages(
+    GalleryRepairCheck check, {
+    CancelToken? cancelToken,
+    void Function(GalleryRepairProgress)? onProgress,
+  }) =>
+      _repair.repair(check, cancelToken ?? CancelToken(), onProgress);
+
+  Future<void> runWithGalleryDownloadPathChange(Future<void> Function() change) => _repair.duringPathChange(change);
 
   /// Cached sorted snapshot of [galleryDownloadInfos]. Invalidated on any
   /// mutation that affects order (add / delete / group rename / group change
@@ -169,6 +188,7 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
     super.onClose();
 
     _downloadSettingListener?.dispose();
+    _repair.dispose();
   }
 
   bool containGallery(int gid) => galleryDownloadInfos.containsKey(gid);
@@ -666,6 +686,7 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
   }
 
   Future<void> deleteGallery(GalleryDownloadInfo gallery, {bool deleteImages = true}) {
+    _repair.invalidate(gallery);
     return _mutateQueue(gallery.gid, () async {
       if (!identical(_findGalleryByGid(gallery.gid), gallery)) {
         return;
@@ -748,11 +769,19 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
   }
 
   Future<void> reDownloadImage(int gid, int serialNo) async {
-    GalleryDownloadInfo? gallery = _findGalleryByGid(gid);
+    final GalleryDownloadInfo? gallery = _findGalleryByGid(gid);
     if (gallery == null) {
       return;
     }
+    _repair.invalidate(gallery);
+    await _mutateQueue(gid, () => _reDownloadImage(gallery, serialNo));
+  }
 
+  Future<void> _reDownloadImage(GalleryDownloadInfo gallery, int serialNo) async {
+    final int gid = gallery.gid;
+    if (!identical(_findGalleryByGid(gid), gallery)) {
+      return;
+    }
     await gallery.ensureImagesLoaded();
     final GalleryImage? image = gallery.imageAtSync(serialNo);
     if (image == null) {
@@ -1000,89 +1029,93 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
         continue;
       }
 
-      GalleryDownloadedData gallery = restored.gallery;
-      List<GalleryImage?> images = restored.images;
-
-      /// A gallery left in `downloading` state at shutdown cannot be safely
-      /// resumed — its image tasks were killed mid-flight. Demote to `paused`
-      /// so the user explicitly resumes, rather than silently re-launching
-      /// downloads that may have half-written image files.
-      if (gallery.downloadStatusIndex == DownloadStatus.downloading.index) {
-        gallery = gallery.copyWith(downloadStatusIndex: DownloadStatus.paused.index);
+      if (await _mutateQueue(restored.gallery.gid, () => _restoreGalleryTask(restored.gallery, restored.images))) {
+        restoredCount++;
       }
-
-      /// Existing tasks are normally skipped. Versions affected by #823 may
-      /// already have been restored with a sanitizedTitle that points to a
-      /// directory which never existed. If disk metadata now resolves to a
-      /// real directory instead, replace that stale record and restore it again.
-      final GalleryDownloadInfo? existingGallery = galleryDownloadInfos[gallery.gid];
-      if (existingGallery != null) {
-        if (!_shouldRepairRestoredGalleryPath(existingGallery, gallery, images)) {
-          continue;
-        }
-
-        log.info('Repair stale restored gallery path, gid: ${gallery.gid}');
-
-        /// Keep user-managed values that may have changed after the bad restore.
-        /// Only the restored path-related data should be replaced by the disk snapshot.
-        gallery = gallery.copyWith(
-          insertTime: existingGallery.insertTime,
-          priority: existingGallery.priority,
-          sortOrder: existingGallery.sortOrder,
-          groupName: existingGallery.group,
-          tags: existingGallery.tags,
-          tagRefreshTime: Value(existingGallery.tagRefreshTime),
-        );
-
-        await _clearGalleryDownloadInfoInDatabase(gallery.gid);
-        _clearGalleryInfoInMemory(existingGallery);
-      }
-
-      try {
-        if (!await _restoreInfoInDatabase(gallery, images)) {
-          continue;
-        }
-      } catch (e, stackTrace) {
-        log.error('Restore download failed. Gallery: ${gallery.title}', e, stackTrace);
-        continue;
-      }
-
-      /// Restore images directly into the in-memory [GalleryDownloadInfo.images]
-      /// list. The restored list is sized to pageCount; missing slots stay null.
-      List<GalleryImage?> restoredImages = List.generate(gallery.pageCount, (_) => null);
-      for (int serialNo = 0; serialNo < images.length && serialNo < gallery.pageCount; serialNo++) {
-        final GalleryImage? img = images[serialNo];
-        if (img != null) {
-          restoredImages[serialNo] = img;
-        }
-      }
-
-      _initGalleryInfoInMemoryWithImages(gallery, restoredImages);
-
-      /// Persist the corrected restored snapshot back to disk only after the
-      /// database restore has succeeded. This upgrades legacy metadata in-place
-      /// with the resolved sanitizedTitle and recomputed image paths, so future
-      /// reinstalls / device transfers no longer need to rediscover the old
-      /// naming compatibility case. A metadata write failure is logged by the
-      /// store and does not roll back an otherwise successful database restore.
-      final GalleryDownloadInfo restoredInfo = galleryDownloadInfos[gallery.gid]!;
-      await _flushMetadataSave(restoredInfo);
-
-      /// The metadata-restore path loads every gallery's full image list
-      /// (to derive curCount/hasDownloaded and the metadata snapshot). No
-      /// consumer retains at startup, so evict completed galleries' lists
-      /// right away to match the DB path ([_instantiateFromDB] loads only
-      /// coverImage). [GalleryDownloadInfo.evictImages] keeps coverImage
-      /// (serialNo 0) resident for list/grid cover display; incomplete
-      /// galleries keep their list for the download loop.
-      if (gallery.downloadStatusIndex == DownloadStatus.downloaded.index) {
-        restoredInfo.evictImages();
-      }
-
-      restoredCount++;
     }
 
     return restoredCount;
+  }
+
+  Future<bool> _restoreGalleryTask(GalleryDownloadedData gallery, List<GalleryImage?> images) async {
+    /// A gallery left in `downloading` state at shutdown cannot be safely
+    /// resumed — its image tasks were killed mid-flight. Demote to `paused`
+    /// so the user explicitly resumes, rather than silently re-launching
+    /// downloads that may have half-written image files.
+    if (gallery.downloadStatusIndex == DownloadStatus.downloading.index) {
+      gallery = gallery.copyWith(downloadStatusIndex: DownloadStatus.paused.index);
+    }
+
+    /// Existing tasks are normally skipped. Versions affected by #823 may
+    /// already have been restored with a sanitizedTitle that points to a
+    /// directory which never existed. If disk metadata now resolves to a
+    /// real directory instead, replace that stale record and restore it again.
+    final GalleryDownloadInfo? existingGallery = galleryDownloadInfos[gallery.gid];
+    if (existingGallery != null) {
+      if (!_shouldRepairRestoredGalleryPath(existingGallery, gallery, images)) {
+        return false;
+      }
+
+      log.info('Repair stale restored gallery path, gid: ${gallery.gid}');
+      _repair.invalidate(existingGallery);
+
+      /// Keep user-managed values that may have changed after the bad restore.
+      /// Only the restored path-related data should be replaced by the disk snapshot.
+      gallery = gallery.copyWith(
+        insertTime: existingGallery.insertTime,
+        priority: existingGallery.priority,
+        sortOrder: existingGallery.sortOrder,
+        groupName: existingGallery.group,
+        tags: existingGallery.tags,
+        tagRefreshTime: Value(existingGallery.tagRefreshTime),
+      );
+
+      await _clearGalleryDownloadInfoInDatabase(gallery.gid);
+      _clearGalleryInfoInMemory(existingGallery);
+    }
+
+    try {
+      if (!await _restoreInfoInDatabase(gallery, images)) {
+        return false;
+      }
+    } catch (e, stackTrace) {
+      log.error('Restore download failed. Gallery: ${gallery.title}', e, stackTrace);
+      return false;
+    }
+
+    /// Restore images directly into the in-memory [GalleryDownloadInfo.images]
+    /// list. The restored list is sized to pageCount; missing slots stay null.
+    List<GalleryImage?> restoredImages = List.generate(gallery.pageCount, (_) => null);
+    for (int serialNo = 0; serialNo < images.length && serialNo < gallery.pageCount; serialNo++) {
+      final GalleryImage? img = images[serialNo];
+      if (img != null) {
+        restoredImages[serialNo] = img;
+      }
+    }
+
+    _initGalleryInfoInMemoryWithImages(gallery, restoredImages);
+
+    /// Persist the corrected restored snapshot back to disk only after the
+    /// database restore has succeeded. This upgrades legacy metadata in-place
+    /// with the resolved sanitizedTitle and recomputed image paths, so future
+    /// reinstalls / device transfers no longer need to rediscover the old
+    /// naming compatibility case. A metadata write failure is logged by the
+    /// store and does not roll back an otherwise successful database restore.
+    final GalleryDownloadInfo restoredInfo = galleryDownloadInfos[gallery.gid]!;
+    await _flushMetadataSave(restoredInfo);
+
+    /// The metadata-restore path loads every gallery's full image list
+    /// (to derive curCount/hasDownloaded and the metadata snapshot). No
+    /// consumer retains at startup, so evict completed galleries' lists
+    /// right away to match the DB path ([_instantiateFromDB] loads only
+    /// coverImage). [GalleryDownloadInfo.evictImages] keeps coverImage
+    /// (serialNo 0) resident for list/grid cover display; incomplete
+    /// galleries keep their list for the download loop.
+    if (gallery.downloadStatusIndex == DownloadStatus.downloaded.index) {
+      restoredInfo.evictImages();
+    }
+
+    return true;
   }
 
   /// Return true only for the stale-path shape created by the old restore bug:
@@ -1775,6 +1808,9 @@ String _downloadUrlFor(GalleryDownloadedData gallery, GalleryImage image) {
 }
 
 class GalleryDownloadInfo implements Comparable<GalleryDownloadInfo> {
+  /// Invalidates repair confirmations when the gallery or its files change.
+  int _repairRevision = 0;
+
   // === Identity (immutable after creation) ===
   final int gid;
   final String token;

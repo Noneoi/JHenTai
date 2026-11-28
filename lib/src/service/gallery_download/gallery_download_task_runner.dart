@@ -184,12 +184,12 @@ class _GalleryDownloadTaskRunner {
       GalleryImage image;
       try {
         image = await retry(
-          () => ehRequest.requestImagePage(
-            galleryDownloadInfo.imageHrefs[serialNo]!.replacedMPVHref(serialNo + 1),
+          () => _requestImageForDownload(
+            galleryDownloadInfo.imageHrefs[serialNo]!,
+            serialNo,
             reloadKey: reloadKey,
             cancelToken: galleryDownloadInfo.cancelToken,
             useCacheIfAvailable: !reParse,
-            parser: EHSpiderParser.imagePage2GalleryImage,
           ),
           retryIf: (e) => e is DioException && e.type != DioExceptionType.cancel,
           onRetry: (e) => log.download('Parse image url failed, retry. Reason: ${(e as DioException).errorMsg}'),
@@ -238,6 +238,21 @@ class _GalleryDownloadTaskRunner {
       return _service._submitImageTask(gallery, serialNo, () => downloadImageTask(serialNo));
     };
   }
+
+  static Future<GalleryImage> _requestImageForDownload(
+    GalleryThumbnail thumbnail,
+    int serialNo, {
+    required CancelToken cancelToken,
+    required bool useCacheIfAvailable,
+    String? reloadKey,
+  }) =>
+      ehRequest.requestImagePage(
+        thumbnail.replacedMPVHref(serialNo + 1),
+        reloadKey: reloadKey,
+        cancelToken: cancelToken,
+        useCacheIfAvailable: useCacheIfAvailable,
+        parser: EHSpiderParser.imagePage2GalleryImage,
+      );
 
   AsyncTask<void> downloadImageTask(int serialNo) {
     return () async {

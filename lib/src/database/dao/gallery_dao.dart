@@ -7,6 +7,10 @@ class GalleryDao {
     return appDb.select(appDb.galleryDownloaded).get();
   }
 
+  static Future<GalleryDownloadedData?> selectGallery(int gid) {
+    return (appDb.select(appDb.galleryDownloaded)..where((gallery) => gallery.gid.equals(gid))).getSingleOrNull();
+  }
+
   static Future<bool> containsGallery(int gid) async {
     final table = appDb.galleryDownloaded;
     final query = appDb.selectOnly(table)

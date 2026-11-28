@@ -1,0 +1,531 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
+import 'package:drift/drift.dart' show driftRuntimeOptions;
+import 'package:extended_image/extended_image.dart' show cacheImageFolderName, keyToMd5;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:get/get.dart';
+import 'package:jhentai/src/database/dao/gallery_dao.dart';
+import 'package:jhentai/src/database/dao/gallery_image_dao.dart';
+import 'package:jhentai/src/database/database.dart';
+import 'package:jhentai/src/network/eh_request.dart';
+import 'package:jhentai/src/service/gallery_download/download_path_resolver.dart';
+import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
+import 'package:jhentai/src/service/log.dart';
+import 'package:jhentai/src/service/path_service.dart';
+import 'package:jhentai/src/setting/download_setting.dart';
+import 'package:jhentai/src/utils/eh_spider_parser.dart';
+import 'package:path/path.dart' as path;
+// The path provider package delegates to this interface.
+// ignore: depend_on_referenced_packages
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+
+const _gid = 5521;
+const _healthy = [1, 10, 100];
+const _newImage = [0xff, 0xd8, 0xff];
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  late Directory root;
+  late Directory downloads;
+  late GalleryDownloadService service;
+  late _LoopbackImages network;
+
+  setUpAll(() {
+    // The default database remains unopened while each test uses its own path.
+    driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+  });
+
+  setUp(() async {
+    root = await Directory.systemTemp.createTemp('jhentai-repair-test-');
+    downloads = await Directory(path.join(root.path, 'download')).create();
+    final previousDb = appDb;
+    final previousPath = pathService;
+    final previousSettings = downloadSetting;
+    final previousRequest = ehRequest;
+    final previousLog = log;
+    final previousPathProvider = PathProviderPlatform.instance;
+    PathProviderPlatform.instance = _TestPaths(root.path);
+    pathService = PathService()
+      ..appDocDir = root
+      ..tempDir = root;
+    appDb = AppDb();
+    downloadSetting = DownloadSetting()
+      ..defaultDownloadPath = downloads.path
+      ..downloadPath = downloads.path.obs;
+    log = _TestLog();
+    network = await _LoopbackImages.start();
+    ehRequest = network;
+    service = GalleryDownloadService();
+    addTearDown(() async {
+      await network.close();
+      Get.reset();
+      await appDb.close();
+      appDb = previousDb;
+      pathService = previousPath;
+      downloadSetting = previousSettings;
+      ehRequest = previousRequest;
+      log = previousLog;
+      PathProviderPlatform.instance = previousPathProvider;
+      await root.delete(recursive: true);
+    });
+  });
+
+  Future<GalleryDownloadedData> insertGallery({int pages = 6, String? oldTitle}) async {
+    network.pages = pages;
+    final row = GalleryDownloadedData(
+      gid: _gid,
+      token: '0123456789',
+      title: oldTitle ?? 'Synthetic test gallery',
+      category: 'Manga',
+      galleryUrl: '${network.origin}/gallery',
+      pageCount: pages,
+      publishTime: '2026-01-01 00:00:00',
+      downloadStatusIndex: DownloadStatus.downloaded.index,
+      insertTime: '2026-01-02 00:00:00',
+      downloadOriginalImage: true,
+      priority: 4,
+      sortOrder: 2,
+      groupName: 'Test group',
+      tags: '',
+      sanitizedTitle: oldTitle == null ? 'Synthetic test gallery' : null,
+    );
+    await GalleryDao.insertGalleryIfAbsent(row);
+    return row;
+  }
+
+  Future<Directory> createDirectory(GalleryDownloadedData row) {
+    final title = row.sanitizedTitle ?? DownloadPathResolver.computeLegacySanitizedGalleryTitle(row.title);
+    return Directory(path.join(downloads.path, '$_gid - $title')).create();
+  }
+
+  Future<ImageData> addRow(Directory directory, int serial) async {
+    final data = ImageData(
+      gid: _gid,
+      serialNo: serial,
+      path: path.relative(path.join(directory.path, '$serial.jpg'), from: root.path),
+      url: '${network.origin}/regular/$serial.jpg',
+      originalImageUrl: '${network.origin}/fullimg.php?page=$serial',
+      imageHash: 'test-hash',
+      downloadStatusIndex: DownloadStatus.downloaded.index,
+    );
+    await GalleryImageDao.insertImage(data);
+    return data;
+  }
+
+  File page(Directory directory, int serial, [String extension = 'jpg']) => File(path.join(directory.path, '$serial.$extension'));
+
+  test('checks sparse records and repairs only the confirmed missing or empty pages', () async {
+    final originalRow = await insertGallery();
+    final directory = await createDirectory(originalRow);
+    final healthyRecord = await addRow(directory, 0);
+    await addRow(directory, 1);
+    await page(directory, 0).writeAsBytes(_healthy);
+    final healthyMtime = DateTime.utc(2026, 1, 1);
+    await page(directory, 0).setLastModified(healthyMtime);
+    await page(directory, 1).create();
+    await page(directory, 2, 'PnG').writeAsBytes(_healthy);
+    await page(directory, 5).writeAsBytes(_healthy);
+    await service.doInitBean();
+    final gallery = service.galleries.single;
+    final check = await service.checkGalleryRepair(gallery);
+    expect(check.status, GalleryRepairCheckStatus.checked);
+    expect(check.issues.map((issue) => (issue.pageNumber, issue.kind)),
+        [(2, GalleryRepairIssueKind.empty), (4, GalleryRepairIssueKind.missing), (5, GalleryRepairIssueKind.missing)]);
+    expect(network.requests, isEmpty);
+    expect(await page(directory, 1).length(), 0);
+
+    // This page is restored elsewhere after confirmation was prepared.
+    await page(directory, 4).writeAsBytes(_healthy);
+    final progress = <(int, int?, int)>[];
+    final result = await service.repairGalleryPages(check, onProgress: (event) {
+      progress.add((event.processedPages, event.pageNumber, event.totalPages));
+    });
+    expect(result.status, GalleryRepairResultStatus.completed);
+    expect(result.restoredPageNumbers, [2, 4]);
+    expect(result.alreadyPresentPageNumbers, [5]);
+    expect(result.failedPageNumbers, isEmpty);
+    expect(result.verification?.issues, isEmpty);
+    expect(progress, [(0, null, 3), (1, 2, 3), (2, 4, 3), (3, 5, 3)]);
+    expect(network.requests, ['/fullimg.php?page=1', '/gallery?p=0', '/image/3', '/fullimg.php?page=3']);
+
+    for (final serial in [1, 3]) {
+      expect(await page(directory, serial).readAsBytes(), _newImage);
+    }
+    expect(await page(directory, 0).readAsBytes(), _healthy);
+    expect((await page(directory, 0).lastModified()).millisecondsSinceEpoch, healthyMtime.millisecondsSinceEpoch);
+    expect(await page(directory, 2, 'PnG').readAsBytes(), _healthy);
+    expect(await page(directory, 4).readAsBytes(), _healthy);
+    expect(await page(directory, 5).readAsBytes(), _healthy);
+    expect(await GalleryDao.selectGallery(_gid), originalRow);
+    final rows = await GalleryImageDao.selectImagesByGalleryId(_gid);
+    expect(rows.map((row) => row.serialNo), [0, 1, 3]);
+    expect(rows.first, healthyRecord);
+    expect(rows.last.originalImageUrl, '${network.origin}/fullimg.php?page=3');
+    expect(gallery.downloadProgress.downloadStatus, DownloadStatus.downloaded);
+    expect(gallery.images, isNull);
+    expect(gallery.tasks, isEmpty);
+    expect((await service.repairGalleryPages(check)).status, GalleryRepairResultStatus.alreadyUsed);
+    expect(directory.listSync().where((entry) => path.basename(entry.path).startsWith('.jhentai-repair-')), isEmpty);
+  }, skip: !Platform.isMacOS);
+
+  test('uses nonempty cached bytes and fetches again for an empty cache entry', () async {
+    final row = await insertGallery(pages: 2);
+    final directory = await createDirectory(row);
+    final cachedRow = await addRow(directory, 0);
+    final emptyCacheRow = await addRow(directory, 1);
+    final cache = await Directory(path.join(root.path, cacheImageFolderName)).create();
+    final cached = File(path.join(cache.path, keyToMd5(cachedRow.originalImageUrl!)));
+    await cached.writeAsBytes(_healthy);
+    await File(path.join(cache.path, keyToMd5(emptyCacheRow.originalImageUrl!))).create();
+    await service.doInitBean();
+    final check = await service.checkGalleryRepair(service.galleries.single);
+    final result = await service.repairGalleryPages(check);
+    expect(result.restoredPageNumbers, [1, 2]);
+    expect(network.requests, ['/fullimg.php?page=1']);
+    expect(await page(directory, 0).readAsBytes(), _healthy);
+    expect(await page(directory, 1).readAsBytes(), _newImage);
+  }, skip: !Platform.isMacOS);
+
+  test('a failed image-row write leaves the original zero-byte file ready for retry', () async {
+    final row = await insertGallery(pages: 1);
+    final directory = await createDirectory(row);
+    final originalImage = await addRow(directory, 0);
+    await page(directory, 0).create();
+    await appDb.customStatement('''
+CREATE TRIGGER fail_repair BEFORE INSERT ON image
+BEGIN
+  SELECT RAISE(ABORT, 'synthetic repair DB failure');
+END
+''');
+    await service.doInitBean();
+    final gallery = service.galleries.single;
+    final check = await service.checkGalleryRepair(gallery);
+    final result = await service.repairGalleryPages(check);
+    expect(result.status, GalleryRepairResultStatus.ioError);
+    expect(result.failedPageNumbers, [1]);
+    expect(result.verification?.issues.single.kind, GalleryRepairIssueKind.empty);
+    expect(await page(directory, 0).length(), 0);
+    expect(await GalleryImageDao.selectImagesByGalleryId(_gid), [originalImage]);
+    expect(directory.listSync().map((entry) => path.basename(entry.path)), ['0.jpg']);
+    await appDb.customStatement('DROP TRIGGER fail_repair');
+    final retry = await service.checkGalleryRepair(gallery);
+    expect((await service.repairGalleryPages(retry)).restoredPageNumbers, [1]);
+  }, skip: !Platform.isMacOS);
+
+  test('uses the old folder naming when the persisted title was absent and invalidates older checks', () async {
+    final row = await insertGallery(pages: 2, oldTitle: List.filled(120, 'a').join());
+    final directory = await createDirectory(row);
+    await page(directory, 0).writeAsBytes(_healthy);
+    await service.doInitBean();
+    final gallery = service.galleries.single;
+    final stale = await service.checkGalleryRepair(gallery);
+    final latest = await service.checkGalleryRepair(gallery);
+    expect(latest.status, GalleryRepairCheckStatus.checked);
+    expect(latest.issues.map((issue) => issue.pageNumber), [2]);
+    expect((await service.repairGalleryPages(stale)).status, GalleryRepairResultStatus.taskChanged);
+    expect((await service.repairGalleryPages(latest)).restoredPageNumbers, [2]);
+    expect(await page(directory, 1).readAsBytes(), _newImage);
+    expect(await Directory(DownloadPathResolver.computeGalleryDownloadAbsolutePath(row)).exists(), isFalse);
+  }, skip: !Platform.isMacOS);
+
+  test('distinguishes a missing directory and unreadable page or directory', () async {
+    final row = await insertGallery(pages: 2);
+    await service.doInitBean();
+    final gallery = service.galleries.single;
+    var result = await service.checkGalleryRepair(gallery);
+    expect(result.status, GalleryRepairCheckStatus.directoryUnavailable);
+    expect(result.issues, isEmpty);
+    final directory = await createDirectory(row);
+    final firstPage = await page(directory, 0).writeAsBytes(_healthy);
+    await _chmod(firstPage, '000');
+    try {
+      result = await service.checkGalleryRepair(gallery);
+      expect(result.status, GalleryRepairCheckStatus.ioError);
+      expect(result.issues, isEmpty);
+    } finally {
+      await _chmod(firstPage, '600');
+    }
+    await _chmod(directory, '000');
+    try {
+      result = await service.checkGalleryRepair(gallery);
+      expect(result.status, GalleryRepairCheckStatus.ioError);
+      expect(result.issues, isEmpty);
+    } finally {
+      await _chmod(directory, '700');
+    }
+    expect(network.requests, isEmpty);
+  }, skip: !Platform.isMacOS);
+
+  test('a replacement directory at the checked path stays untouched', () async {
+    final row = await insertGallery(pages: 2);
+    final directory = await createDirectory(row);
+    await service.doInitBean();
+    final gallery = service.galleries.single;
+    final check = await service.checkGalleryRepair(gallery);
+    expect(check.issues.map((issue) => issue.pageNumber), [1, 2]);
+    final renamed = await directory.rename('${directory.path}.moved');
+    await directory.create();
+    final result = await service.repairGalleryPages(check);
+    expect(result.status, GalleryRepairResultStatus.directoryUnavailable);
+    expect(result.failedPageNumbers, isEmpty);
+    expect(network.requests, isEmpty);
+    expect(directory.listSync(), isEmpty);
+    expect(renamed.listSync(), isEmpty);
+  }, skip: !Platform.isMacOS);
+
+  test('does not publish an old in-flight response when the download path changes', () async {
+    final row = await insertGallery(pages: 1);
+    final directory = await createDirectory(row);
+    await addRow(directory, 0);
+    await service.doInitBean();
+    final gallery = service.galleries.single;
+    final check = await service.checkGalleryRepair(gallery);
+    final pending = network.hold('/fullimg.php?page=0');
+    final repairing = service.repairGalleryPages(check);
+    try {
+      await pending.arrived.future;
+      final newRoot = await Directory(path.join(root.path, 'new-download')).create();
+      await service.runWithGalleryDownloadPathChange(() async {
+        downloadSetting.downloadPath.value = newRoot.path;
+        expect((await service.checkGalleryRepair(gallery)).status, GalleryRepairCheckStatus.busy);
+      });
+      expect((await repairing).status, GalleryRepairResultStatus.taskChanged);
+      expect(directory.listSync(), isEmpty);
+      expect(newRoot.listSync(), isEmpty);
+      expect((await GalleryImageDao.selectImagesByGalleryId(_gid)).length, 1);
+    } finally {
+      pending.release.complete();
+    }
+  }, skip: !Platform.isMacOS);
+
+  test('cancels an old request when the task is removed and replaced', () async {
+    final row = await insertGallery(pages: 1);
+    final directory = await createDirectory(row);
+    await addRow(directory, 0);
+    await service.doInitBean();
+    final gallery = service.galleries.single;
+    final check = await service.checkGalleryRepair(gallery);
+    final pending = network.hold('/fullimg.php?page=0');
+    final repairing = service.repairGalleryPages(check);
+    try {
+      await pending.arrived.future;
+      await service.deleteGallery(gallery, deleteImages: false);
+      // Register a new task without enqueueing unrelated network work.
+      final replacement = row.copyWith(insertTime: '2026-01-03 00:00:00');
+      await GalleryDao.insertGalleryIfAbsent(replacement);
+      expect((await repairing).status, GalleryRepairResultStatus.taskChanged);
+      expect((await GalleryDao.selectGallery(_gid)), replacement);
+      expect(await GalleryImageDao.selectImagesByGalleryId(_gid), isEmpty);
+      expect(directory.listSync(), isEmpty);
+    } finally {
+      pending.release.complete();
+    }
+  }, skip: !Platform.isMacOS);
+
+  test('skips a page restored during transfer and reports pages that still failed', () async {
+    final row = await insertGallery(pages: 2);
+    final directory = await createDirectory(row);
+    await addRow(directory, 0);
+    await addRow(directory, 1);
+    await service.doInitBean();
+    final gallery = service.galleries.single;
+    final check = await service.checkGalleryRepair(gallery);
+    final pending = network.hold('/fullimg.php?page=0');
+    network.invalid['/fullimg.php?page=1'] = null;
+    final repairing = service.repairGalleryPages(check);
+    await pending.arrived.future;
+    try {
+      expect((await service.repairGalleryPages(check)).status, GalleryRepairResultStatus.alreadyUsed);
+      await page(directory, 0, 'PNG').writeAsBytes(_healthy);
+    } finally {
+      pending.release.complete();
+    }
+
+    final result = await repairing;
+    expect(result.status, GalleryRepairResultStatus.completed);
+    expect(result.restoredPageNumbers, isEmpty);
+    expect(result.alreadyPresentPageNumbers, [1]);
+    expect(result.failedPageNumbers, [2]);
+    expect(result.verification?.issues.single.kind, GalleryRepairIssueKind.missing);
+    expect(await page(directory, 0, 'PNG').readAsBytes(), _healthy);
+    expect(await page(directory, 0).exists(), isFalse);
+    expect(await page(directory, 1).exists(), isFalse);
+    expect(network.requests.where((request) => request.startsWith('/fullimg.php?page=1')).length, 2);
+
+    network.invalid.clear();
+    final retry = await service.checkGalleryRepair(gallery);
+    expect(retry.issues.map((issue) => issue.pageNumber), [2]);
+    expect((await service.repairGalleryPages(retry)).restoredPageNumbers, [2]);
+  }, skip: !Platform.isMacOS);
+
+  test('a cancellation reports only pages verified on disk', () async {
+    final row = await insertGallery(pages: 2);
+    final directory = await createDirectory(row);
+    await addRow(directory, 0);
+    await addRow(directory, 1);
+    await service.doInitBean();
+    final gallery = service.galleries.single;
+    final check = await service.checkGalleryRepair(gallery);
+    final cancel = CancelToken();
+    final result = await service.repairGalleryPages(check, cancelToken: cancel, onProgress: (progress) {
+      if (progress.pageNumber == 1) {
+        cancel.cancel();
+      }
+    });
+    expect(result.status, GalleryRepairResultStatus.cancelled);
+    expect(result.restoredPageNumbers, [1]);
+    expect(result.failedPageNumbers, [2]);
+    expect(network.requests, ['/fullimg.php?page=0']);
+    expect(await page(directory, 0).readAsBytes(), _newImage);
+    expect(await page(directory, 1).exists(), isFalse);
+  }, skip: !Platform.isMacOS);
+}
+
+Future<void> _chmod(FileSystemEntity entity, String mode) async {
+  final result = await Process.run('/bin/chmod', [mode, entity.path]);
+  expect(result.exitCode, 0, reason: result.stderr.toString());
+}
+
+class _TestLog extends LogService {
+  @override
+  void debug(Object msg, [bool withStack = false]) {}
+
+  @override
+  void info(Object msg, [bool withStack = false]) {}
+
+  @override
+  void error(Object msg, [Object? error, StackTrace? stackTrace]) {}
+
+  @override
+  void download(Object msg) {}
+}
+
+class _RealHttp extends HttpOverrides {}
+
+class _TestPaths extends PathProviderPlatform {
+  final String temporaryPath;
+
+  _TestPaths(this.temporaryPath);
+
+  @override
+  Future<String?> getTemporaryPath() async => temporaryPath;
+}
+
+class _HeldImage {
+  final arrived = Completer<void>();
+  final release = Completer<void>();
+}
+
+class _LoopbackImages extends EHRequest {
+  final HttpServer _server;
+  final Dio _dio = Dio(BaseOptions(connectTimeout: const Duration(seconds: 3), receiveTimeout: const Duration(seconds: 3)));
+  final List<String> requests = [];
+  final Map<String, String?> invalid = {};
+  final Map<String, _HeldImage> _held = {};
+  int pages = 0;
+
+  static Future<_LoopbackImages> start() async => _LoopbackImages(await HttpServer.bind(InternetAddress.loopbackIPv4, 0));
+
+  _LoopbackImages(this._server) {
+    _dio.httpClientAdapter = IOHttpClientAdapter(createHttpClient: () => _RealHttp().createHttpClient(null)..findProxy = (_) => 'DIRECT');
+    _server.listen(_respond);
+  }
+
+  String get origin => 'http://127.0.0.1:${_server.port}';
+
+  _HeldImage hold(String request) {
+    final held = _HeldImage();
+    _held[request] = held;
+    return held;
+  }
+
+  Future<void> close() async {
+    _dio.close(force: true);
+    await _server.close(force: true);
+  }
+
+  Future<void> _respond(HttpRequest request) async {
+    final target = request.uri.toString();
+    requests.add(target);
+    final hold = _held.remove(target);
+    if (hold != null) {
+      hold.arrived.complete();
+      await hold.release.future;
+    }
+    final response = request.response;
+    if (request.uri.path == '/gallery') {
+      response.headers.contentType = ContentType.html;
+      response.write('''
+<div class="gtb"><div class="gpc">Showing 1 - $pages of $pages images</div></div>
+<table class="ptt"><tbody><tr><td>prev</td><td class="ptds"><a>1</a></td><td>next</td></tr></tbody></table>
+<div id="gdt">
+  ${List.generate(pages, (page) => '<div class="gdtm"><div><a href="$origin/image/$page"></a></div></div>').join()}
+</div>
+''');
+    } else if (request.uri.path.startsWith('/image/')) {
+      final serial = request.uri.pathSegments.last;
+      response.headers.contentType = ContentType.html;
+      response.write('''
+<img id="img" src="$origin/regular/$serial.jpg" style="height:10px;width:10px">
+<div id="i6"><div><a href="?f_shash=synthetic" id="first"></a></div>
+<div><a href="$origin/fullimg.php?page=$serial">10 x 10</a></div></div>
+<a id="loadfail" onclick="return nl('synthetic-key')"></a>
+''');
+    } else if (invalid.containsKey(target)) {
+      final body = invalid[target];
+      if (body != null) {
+        response.headers.contentType = ContentType.html;
+        response.write(body);
+      }
+    } else {
+      response.headers.contentType = ContentType('image', 'jpeg');
+      response.add(_newImage);
+    }
+    await response.close();
+  }
+
+  @override
+  Future<T> requestDetailPage<T>({
+    required String galleryUrl,
+    int thumbnailsPageIndex = 0,
+    bool useCacheIfAvailable = true,
+    CancelToken? cancelToken,
+    required HtmlParser<T> parser,
+  }) async {
+    final response = await _dio.get<String>(galleryUrl, queryParameters: {'p': thumbnailsPageIndex}, cancelToken: cancelToken);
+    return parser(response.headers, response.data);
+  }
+
+  @override
+  Future<T> requestImagePage<T>(
+    String href, {
+    String? reloadKey,
+    CancelToken? cancelToken,
+    bool useCacheIfAvailable = true,
+    required HtmlParser<T> parser,
+  }) async {
+    final response = await _dio.get<String>(href, queryParameters: {if (reloadKey != null) 'nl': reloadKey}, cancelToken: cancelToken);
+    return parser(response.headers, response.data);
+  }
+
+  @override
+  Future<T> download<T>({
+    required String url,
+    required String path,
+    ProgressCallback? onReceiveProgress,
+    CancelToken? cancelToken,
+    bool appendMode = false,
+    bool preserveHeaderCase = true,
+    int? receiveTimeout,
+    String? range,
+    bool deleteOnError = true,
+    HtmlParser<T>? parser,
+  }) async {
+    final response = await _dio.download(url, path, cancelToken: cancelToken, deleteOnError: deleteOnError);
+    return parser == null ? response as T : parser(response.headers, response.data);
+  }
+}

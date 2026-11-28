@@ -355,6 +355,7 @@ class _SettingDownloadPageState extends State<SettingDownloadPage> {
     if (!mounted || newDownloadPath == null || newDownloadPath == oldDownloadPath) {
       return;
     }
+    final String selectedPath = newDownloadPath;
 
     /// check permission
     if (!checkPermissionForPath(newDownloadPath)) {
@@ -365,23 +366,25 @@ class _SettingDownloadPageState extends State<SettingDownloadPage> {
     setState(() => changeDownloadPathState = LoadingState.loading);
 
     try {
-      await Future.wait([
-        galleryDownloadService.pauseAllDownloadGallery(),
-        archiveDownloadService.pauseAllDownloadArchive(),
-      ]);
+      await galleryDownloadService.runWithGalleryDownloadPathChange(() async {
+        await Future.wait([
+          galleryDownloadService.pauseAllDownloadGallery(),
+          archiveDownloadService.pauseAllDownloadArchive(),
+        ]);
 
-      try {
-        await _copyOldFiles(oldDownloadPath, newDownloadPath);
-      } on Exception catch (e) {
-        log.error('Copy files failed!', e);
-        log.uploadError(e, extraInfos: {'oldDownloadPath': oldDownloadPath, 'newDownloadPath': newDownloadPath});
-        toast('internalError'.tr);
-      }
+        try {
+          await _copyOldFiles(oldDownloadPath, selectedPath);
+        } on Exception catch (e) {
+          log.error('Copy files failed!', e);
+          log.uploadError(e, extraInfos: {'oldDownloadPath': oldDownloadPath, 'newDownloadPath': newDownloadPath});
+          toast('internalError'.tr);
+        }
 
-      await downloadSetting.saveDownloadPath(newDownloadPath);
+        await downloadSetting.saveDownloadPath(selectedPath);
 
-      /// to be compatible with the previous version, update the database.
-      await galleryDownloadService.updateImagePathAfterDownloadPathChanged();
+        /// to be compatible with the previous version, update the database.
+        await galleryDownloadService.updateImagePathAfterDownloadPathChanged();
+      });
 
       try {
         await localGalleryService.refreshLocalGalleries();

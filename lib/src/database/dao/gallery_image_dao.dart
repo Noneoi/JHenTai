@@ -50,6 +50,10 @@ class GalleryImageDao {
     return appDb.into(appDb.image).insert(image);
   }
 
+  static Future<int> upsertImage(ImageData image) {
+    return appDb.into(appDb.image).insertOnConflictUpdate(image);
+  }
+
   /// Batch-insert all images for a gallery in a single transaction. Used by
   /// `restoreTasks` to persist hundreds of image rows without N round-trips.
   static Future<void> batchInsertImages(List<ImageData> images) async {
