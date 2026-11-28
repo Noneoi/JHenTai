@@ -80,6 +80,8 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
   final String galleryDownloadProgressId = 'galleryDownloadProgressId';
   final String galleryDownloadSpeedComputerId = 'galleryDownloadSpeedComputerId';
   final String galleryDownloadSuccessId = 'galleryDownloadSuccessId';
+  final String galleryQueueChangedId = 'galleryQueueChangedId';
+  final String galleryQueueStatusChangedId = 'galleryQueueStatusChangedId';
 
   late EHExecutor executor;
 
@@ -321,22 +323,72 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
     }
   }
 
-  // Serialize SQLite writes and their corresponding in-memory changes for one GID.
+  // Serialize SQLite writes and their corresponding in-memory changes by GID.
   // Card metadata lookups run before entering this queue.
-  Future<T> _mutateQueue<T>(int gid, Future<T> Function() mutate) async {
-    final previous = _queueMutations[gid];
+  Future<T> _mutateQueue<T>(int gid, Future<T> Function() mutate) => _mutateQueues([gid], mutate);
+
+  Future<T> _mutateQueues<T>(List<int> gids, Future<T> Function() mutate) async {
+    final previous = {
+      for (final gid in gids)
+        if (_queueMutations[gid] case final pending?) pending,
+    };
     final done = Completer<void>();
-    _queueMutations[gid] = done.future;
+    for (final gid in gids) {
+      _queueMutations[gid] = done.future;
+    }
     try {
-      if (previous != null) {
-        await previous;
+      if (previous.isNotEmpty) {
+        await Future.wait(previous);
       }
       return await mutate();
     } finally {
-      if (identical(_queueMutations[gid], done.future)) {
-        _queueMutations.remove(gid);
+      for (final gid in gids) {
+        if (identical(_queueMutations[gid], done.future)) {
+          _queueMutations.remove(gid);
+        }
       }
       done.complete();
+    }
+  }
+
+  Future<void> _mutateMatchingGalleries(
+    bool Function(GalleryDownloadInfo) matches,
+    Future<void> Function(List<GalleryDownloadInfo>) mutate,
+  ) {
+    final candidates = galleryDownloadInfos.values.where(matches).toList();
+    return _mutateQueues(
+      [for (final gallery in candidates) gallery.gid],
+      () => mutate(candidates.where((gallery) => identical(_findGalleryByGid(gallery.gid), gallery) && matches(gallery)).toList()),
+    );
+  }
+
+  /// Validate every target before launching any of the existing queue actions.
+  /// An earlier mutation may still be deleting or replacing a confirmed task.
+  Future<void>? startGalleryBatch(GalleryBatchAction action, List<GalleryDownloadInfo> galleries, {String? newGroup}) {
+    if (galleries.isEmpty ||
+        galleries
+            .any((gallery) => !identical(_findGalleryByGid(gallery.gid), gallery) || _queueMutations.containsKey(gallery.gid) || !action.accepts(gallery))) {
+      return null;
+    }
+    if (action == GalleryBatchAction.changeGroup && (newGroup == null || newGroup.isEmpty || galleries.any((gallery) => gallery.group == newGroup))) {
+      return null;
+    }
+
+    return Future.wait<void>([
+      for (final gallery in galleries)
+        switch (action) {
+          GalleryBatchAction.pause => _requireBatchChange(gallery, _mutateQueue(gallery.gid, () => _pauseDownloadGallery(gallery))),
+          GalleryBatchAction.resume => _requireBatchChange(gallery, _mutateQueue(gallery.gid, () => _resumePausedGallery(gallery))),
+          GalleryBatchAction.reDownload => reDownloadGallery(gallery),
+          GalleryBatchAction.changeGroup => _requireBatchChange(gallery, updateGroup(gallery, newGroup!)),
+          GalleryBatchAction.delete => deleteGallery(gallery, deleteImages: true),
+        },
+    ]);
+  }
+
+  Future<void> _requireBatchChange(GalleryDownloadInfo gallery, Future<bool> change) async {
+    if (!await change) {
+      throw StateError('Could not update confirmed gallery ${gallery.gid}');
     }
   }
 
@@ -385,7 +437,9 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
     /// Pre-load full images so synchronous reads during download (e.g.
     /// `_downloadImageTask` reading `image.url`) work without per-call awaits.
     await info.ensureImagesLoaded();
-    _submitGalleryDownloadTask(info);
+    if (identical(_findGalleryByGid(info.gid), info) && info.downloadProgress.downloadStatus == DownloadStatus.downloading) {
+      _submitGalleryDownloadTask(info);
+    }
   }
 
   void _submitGalleryDownloadTask(GalleryDownloadInfo info) {
@@ -426,11 +480,9 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
     );
   }
 
-  Future<void> pauseAllDownloadGallery() async {
-    /// Snapshot the downloading galleries — pauseDownloadGallery mutates
-    /// `downloadProgress.downloadStatus` mid-iteration, so we can't filter
-    /// lazily against the live map.
-    final List<GalleryDownloadInfo> downloading = galleryDownloadInfos.values.where((g) => g.downloadProgress.downloadStatus == DownloadStatus.downloading).toList();
+  Future<void> pauseAllDownloadGallery() => _mutateMatchingGalleries(GalleryBatchAction.pause.accepts, _pauseAllDownloadGallery);
+
+  Future<void> _pauseAllDownloadGallery(List<GalleryDownloadInfo> downloading) async {
     if (downloading.isEmpty) {
       return;
     }
@@ -470,11 +522,12 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
       /// may have already mutated or removed this entry. Skip the in-memory
       /// mutation if so — the winning path's state should be honored, and
       /// the DB writes from the transaction above remain authoritative.
-      final GalleryDownloadInfo? info = _liveInfoOrSkip(gallery.gid, DownloadStatus.downloading);
+      final GalleryDownloadInfo? info = _liveInfoOrSkip(gallery, DownloadStatus.downloading);
       if (info == null) {
         continue;
       }
       info.downloadProgress.downloadStatus = DownloadStatus.paused;
+      update([galleryQueueStatusChangedId]);
 
       for (AsyncTask task in info.tasks) {
         executor.cancelTask(task);
@@ -497,10 +550,7 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
 
   GalleryDownloadInfo? _findGalleryByGid(int gid) => galleryDownloadInfos[gid];
 
-  /// Concurrency-safe lookup for use at await boundaries in multi-step
-  /// operations (pauseAll / resumeAll / etc.). Returns the live info iff the
-  /// gallery is still resident AND its `downloadStatus` still matches
-  /// [expected]; otherwise null.
+  /// Validate a task after an await, including replacement under the same GID.
   ///
   /// A null return means a concurrent path (deleteGallery, completed
   /// download, _pauseOnSiteError, etc.) has mutated or removed the entry —
@@ -508,12 +558,11 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
   /// avoid (a) null-bang crashes from `galleryDownloadInfos[gid]!` and
   /// (b) overwriting the winning path's state with stale values. DB writes
   /// that already landed in the transaction remain authoritative.
-  GalleryDownloadInfo? _liveInfoOrSkip(int gid, DownloadStatus expected) {
-    final GalleryDownloadInfo? info = galleryDownloadInfos[gid];
-    if (info == null || info.downloadProgress.downloadStatus != expected) {
+  GalleryDownloadInfo? _liveInfoOrSkip(GalleryDownloadInfo gallery, DownloadStatus expected) {
+    if (_taskHasBeenRemoved(gallery) || gallery.downloadProgress.downloadStatus != expected) {
       return null;
     }
-    return info;
+    return gallery;
   }
 
   Future<void> pauseDownloadGalleryByGid(int gid) async {
@@ -523,30 +572,35 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
     }
   }
 
-  Future<void> pauseDownloadGallery(GalleryDownloadInfo gallery) async {
-    GalleryDownloadInfo galleryDownloadInfo = galleryDownloadInfos[gallery.gid]!;
-    GalleryDownloadProgress downloadProgress = galleryDownloadInfo.downloadProgress;
+  Future<void> pauseDownloadGallery(GalleryDownloadInfo gallery) => _mutateQueue(gallery.gid, () => _pauseDownloadGallery(gallery));
+
+  Future<bool> _pauseDownloadGallery(GalleryDownloadInfo gallery) async {
+    if (!identical(_findGalleryByGid(gallery.gid), gallery)) {
+      return false;
+    }
+    GalleryDownloadProgress downloadProgress = gallery.downloadProgress;
 
     if (downloadProgress.downloadStatus != DownloadStatus.downloading) {
-      return;
+      return false;
     }
 
     if (!await _updateGalleryInDatabase(
       GalleryDownloadedCompanion(gid: Value(gallery.gid), downloadStatusIndex: Value(DownloadStatus.paused.index)),
+      fromStatusIndex: DownloadStatus.downloading.index,
     )) {
-      return;
+      return false;
     }
 
     downloadProgress.downloadStatus = DownloadStatus.paused;
-    update(['$galleryDownloadProgressId::${gallery.gid}']);
+    update([galleryQueueStatusChangedId, '$galleryDownloadProgressId::${gallery.gid}']);
 
-    for (AsyncTask task in galleryDownloadInfo.tasks) {
+    for (AsyncTask task in gallery.tasks) {
       executor.cancelTask(task);
     }
 
-    galleryDownloadInfo.tasks.clear();
-    galleryDownloadInfo.cancelToken.cancel();
-    galleryDownloadInfo.speedComputer.pause();
+    gallery.tasks.clear();
+    gallery.cancelToken.cancel();
+    gallery.speedComputer.pause();
 
     /// Persist per-image paused status so a restart doesn't leave stale
     /// `downloading` rows on a paused gallery — the in-memory coercion below
@@ -557,7 +611,7 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
       DownloadStatus.paused.index,
     );
 
-    for (GalleryImage? img in galleryDownloadInfo.images ?? <GalleryImage?>[]) {
+    for (GalleryImage? img in gallery.images ?? <GalleryImage?>[]) {
       if (img?.downloadStatus == DownloadStatus.downloading) {
         img?.downloadStatus = DownloadStatus.paused;
         update(['$downloadImageId::${gallery.gid}']);
@@ -567,11 +621,15 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
     await _flushMetadataSave(gallery);
 
     log.info('Pause download gallery: ${gallery.title}');
+    return true;
   }
 
-  Future<void> resumeAllDownloadGallery() async {
-    final List<GalleryDownloadInfo> paused = galleryDownloadInfos.values.where((g) => g.downloadProgress.downloadStatus == DownloadStatus.paused).toList();
-    if (paused.isEmpty) return;
+  Future<void> resumeAllDownloadGallery() => _mutateMatchingGalleries(GalleryBatchAction.resume.accepts, _resumeAllDownloadGallery);
+
+  Future<void> _resumeAllDownloadGallery(List<GalleryDownloadInfo> paused) async {
+    if (paused.isEmpty) {
+      return;
+    }
 
     /// Single transaction: bulk gallery status + bulk image status.
     /// CAS guard: pass `fromStatusIndex: paused` so a gallery flipped away
@@ -594,7 +652,7 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
     });
 
     for (final gallery in paused) {
-      final GalleryDownloadInfo? info = _liveInfoOrSkip(gallery.gid, DownloadStatus.paused);
+      final GalleryDownloadInfo? info = _liveInfoOrSkip(gallery, DownloadStatus.paused);
       if (info == null) {
         continue;
       }
@@ -612,7 +670,7 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
       }
 
       _saveGalleryMetadataInDisk(gallery);
-      update(['$galleryDownloadProgressId::${gallery.gid}']);
+      update([galleryQueueStatusChangedId, '$galleryDownloadProgressId::${gallery.gid}']);
 
       /// Re-submit the gallery task — single-launch, no per-image await needed.
       _submitTask(
@@ -630,26 +688,31 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
     }
   }
 
-  Future<void> resumeDownloadGallery(GalleryDownloadInfo gallery) async {
-    GalleryDownloadInfo galleryDownloadInfo = galleryDownloadInfos[gallery.gid]!;
-    GalleryDownloadProgress downloadProgress = galleryDownloadInfo.downloadProgress;
+  Future<void> resumeDownloadGallery(GalleryDownloadInfo gallery) => _mutateQueue(gallery.gid, () => _resumePausedGallery(gallery));
+
+  Future<bool> _resumePausedGallery(GalleryDownloadInfo gallery) async {
+    if (!identical(_findGalleryByGid(gallery.gid), gallery)) {
+      return false;
+    }
+    GalleryDownloadProgress downloadProgress = gallery.downloadProgress;
 
     if (downloadProgress.downloadStatus != DownloadStatus.paused) {
-      return;
+      return false;
     }
 
     if (!await _updateGalleryInDatabase(
       GalleryDownloadedCompanion(gid: Value(gallery.gid), downloadStatusIndex: Value(DownloadStatus.downloading.index)),
+      fromStatusIndex: DownloadStatus.paused.index,
     )) {
-      return;
+      return false;
     }
 
     downloadProgress.downloadStatus = DownloadStatus.downloading;
-    update(['$galleryDownloadProgressId::${gallery.gid}']);
+    update([galleryQueueStatusChangedId, '$galleryDownloadProgressId::${gallery.gid}']);
 
     /// can't reuse
-    galleryDownloadInfo.cancelToken = CancelToken();
-    galleryDownloadInfo.speedComputer.start();
+    gallery.cancelToken = CancelToken();
+    gallery.speedComputer.start();
 
     /// Mirror the pause-time batch write: flip persisted `paused` rows back to
     /// `downloading` so the DB matches in-memory state.
@@ -659,7 +722,7 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
       DownloadStatus.downloading.index,
     );
 
-    for (GalleryImage? img in galleryDownloadInfo.images ?? <GalleryImage?>[]) {
+    for (GalleryImage? img in gallery.images ?? <GalleryImage?>[]) {
       if (img?.downloadStatus == DownloadStatus.paused) {
         img?.downloadStatus = DownloadStatus.downloading;
         update(['$downloadImageId::${gallery.gid}']);
@@ -670,7 +733,8 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
 
     _saveGalleryMetadataInDisk(gallery);
 
-    _resumeDownloadGallery(gallery.gid);
+    await _startDownloadTask(gallery);
+    return true;
   }
 
   /// Resume a paused download. The [GalleryDownloadInfo] must already exist.
@@ -691,7 +755,7 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
       if (!identical(_findGalleryByGid(gallery.gid), gallery)) {
         return;
       }
-      await pauseDownloadGallery(gallery);
+      await _pauseDownloadGallery(gallery);
 
       log.info('Delete download gallery: ${gallery.title}, deleteImages:$deleteImages');
 
@@ -765,7 +829,7 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
     GalleryDownloadRequest request = gallery.toGalleryDownloadRequest();
     await deleteGallery(gallery);
 
-    downloadGallery(request);
+    await downloadGallery(request);
   }
 
   Future<void> reDownloadImage(int gid, int serialNo) async {
@@ -872,33 +936,40 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
     return false;
   }
 
-  Future<bool> updateGroup(GalleryDownloadInfo gallery, String group) async {
-    /// Atomically create the group (if new) and update the gallery's group column.
-    /// Without a transaction, a failure in the gallery update would leave an orphan
-    /// group row in [gallery_group] — and in-memory state would already be mutated.
-    bool success = await appDb.transaction(() async {
-      if (!allGroups.contains(group) && !await _addGroup(group)) {
+  Future<bool> updateGroup(GalleryDownloadInfo gallery, String group) => _mutateQueue(gallery.gid, () => _updateGroup(gallery, group));
+
+  Future<bool> _updateGroup(GalleryDownloadInfo gallery, String group) async {
+    if (!identical(_findGalleryByGid(gallery.gid), gallery)) {
+      return false;
+    }
+
+    final bool success = await appDb.transaction(() async {
+      if (!await _updateGalleryInDatabase(GalleryDownloadedCompanion(gid: Value(gallery.gid), groupName: Value(group)))) {
         return false;
       }
-      return _updateGalleryInDatabase(
-        GalleryDownloadedCompanion(gid: Value(gallery.gid), groupName: Value(group)),
-      );
+      await GalleryGroupDao.insertGalleryGroup(GalleryGroupData(groupName: group, sortOrder: 0));
+      return true;
     });
 
     if (!success) {
       return false;
     }
 
-    galleryDownloadInfos[gallery.gid]?.group = group;
+    if (!allGroups.contains(group)) {
+      allGroups.add(group);
+    }
+    gallery.group = group;
     _invalidateGalleriesCache();
     _saveGalleryMetadataInDisk(gallery);
+    update([galleryQueueChangedId]);
 
     return true;
   }
 
-  Future<void> renameGroup(String oldGroup, String newGroup) async {
-    List<GalleryDownloadInfo> galleriesInGroup = galleriesWithGroup(oldGroup);
+  Future<void> renameGroup(String oldGroup, String newGroup) =>
+      _mutateMatchingGalleries((gallery) => gallery.group == oldGroup, (galleries) => _renameGroup(oldGroup, newGroup, galleries));
 
+  Future<void> _renameGroup(String oldGroup, String newGroup, List<GalleryDownloadInfo> galleriesInGroup) async {
     await appDb.transaction(() async {
       if (!allGroups.contains(newGroup) && !await _addGroup(newGroup)) {
         return;
@@ -922,10 +993,11 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
     }
 
     _invalidateGalleriesCache();
+    update([galleryQueueChangedId]);
   }
 
   Future<void> deleteGroup(String group) {
-    return _deleteGroup(group);
+    return _deleteGroup(group).whenComplete(() => update([galleryQueueChangedId]));
   }
 
   Future<void> updateGalleryOrder(List<GalleryDownloadInfo> galleries) async {
@@ -961,17 +1033,19 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
   }
 
   bool isUpdatingDependent(int gid) {
-    GalleryDownloadInfo? gallery = galleries.firstWhereOrNull((g) => g.gid == gid);
-    if (gallery == null) {
-      return false;
-    }
+    final GalleryDownloadInfo? gallery = _findGalleryByGid(gid);
+    return gallery != null && hasUpdatingDependent([gallery]);
+  }
 
-    GalleryDownloadInfo? oldGallery = galleries.firstWhereOrNull((g) => g.oldVersionGalleryUrl == gallery.galleryUrl);
-    if (oldGallery == null) {
-      return false;
+  bool hasUpdatingDependent(Iterable<GalleryDownloadInfo> targets) {
+    final urls = targets.map((gallery) => gallery.galleryUrl).toSet();
+    // Check the first dependent in gallery order for each selected URL.
+    for (final gallery in galleries) {
+      if (urls.remove(gallery.oldVersionGalleryUrl) && gallery.downloadProgress.downloadStatus != DownloadStatus.downloaded) {
+        return true;
+      }
     }
-
-    return oldGallery.downloadProgress.downloadStatus != DownloadStatus.downloaded;
+    return false;
   }
 
   /// Use metadata in each gallery folder to restore download status, then sync to database.
@@ -1314,7 +1388,7 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
   /// pauseAll's `info.tasks.clear()` and the next iteration, becoming an
   /// orphan tracked by the executor but not by [info.tasks] — un-cancelable.
   void _submitImageTask(GalleryDownloadInfo gallery, int serialNo, AsyncTask<void> Function() taskBuilder) {
-    final GalleryDownloadInfo? info = _liveInfoOrSkip(gallery.gid, DownloadStatus.downloading);
+    final GalleryDownloadInfo? info = _liveInfoOrSkip(gallery, DownloadStatus.downloading);
     if (info == null) {
       return;
     }
@@ -1375,12 +1449,10 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
   }
 
   bool _taskHasBeenPausedOrRemoved(GalleryDownloadInfo gallery) {
-    return galleryDownloadInfos[gallery.gid] == null || galleryDownloadInfos[gallery.gid]!.downloadProgress.downloadStatus == DownloadStatus.paused;
+    return _taskHasBeenRemoved(gallery) || gallery.downloadProgress.downloadStatus == DownloadStatus.paused;
   }
 
-  bool _taskHasBeenRemoved(GalleryDownloadInfo gallery) {
-    return galleryDownloadInfos[gallery.gid] == null;
-  }
+  bool _taskHasBeenRemoved(GalleryDownloadInfo gallery) => !identical(_findGalleryByGid(gallery.gid), gallery);
 
   Future<void> _updateProgressAfterImageDownloaded(GalleryDownloadInfo gallery, int serialNo) async {
     /// Status-gate at entry: if a concurrent pause / pauseAll / delete has
@@ -1391,7 +1463,7 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
     /// (a) overshoot curCount past the actual downloaded count, or (b) flip
     /// status back to `downloaded` after pauseAll just set it to `paused`,
     /// leaving DB (`paused`) and memory (`downloaded`) diverged.
-    final GalleryDownloadInfo? info = _liveInfoOrSkip(gallery.gid, DownloadStatus.downloading);
+    final GalleryDownloadInfo? info = _liveInfoOrSkip(gallery, DownloadStatus.downloading);
     if (info == null) {
       return;
     }
@@ -1405,10 +1477,9 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
       /// a concurrent pauseAll beat us to it, in which case DB stays `paused`
       /// and we must NOT set memory to `downloaded` (would diverge). The
       /// `_updateGalleryDownloadStatus` call writes memory only on CAS success.
-      final bool flipped = await _updateGalleryDownloadStatus(
-        gallery,
-        DownloadStatus.downloaded,
-        fromStatus: DownloadStatus.downloading,
+      final bool flipped = await _mutateQueue(
+        gallery.gid,
+        () => _updateGalleryDownloadStatus(gallery, DownloadStatus.downloaded, fromStatus: DownloadStatus.downloading),
       );
 
       /// Re-check after the await: CAS failure means a concurrent pauseAll
@@ -1420,7 +1491,7 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
         log.download('Completion CAS failed: gid=${gallery.gid}, expected=downloading→downloaded; a concurrent path (likely pauseAll) changed status. Skipping evict/dispose.');
         return;
       }
-      final GalleryDownloadInfo? live = _liveInfoOrSkip(gallery.gid, DownloadStatus.downloaded);
+      final GalleryDownloadInfo? live = _liveInfoOrSkip(gallery, DownloadStatus.downloaded);
       if (live == null) {
         return;
       }
@@ -1482,6 +1553,10 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
     DownloadStatus downloadStatus, {
     DownloadStatus? fromStatus,
   }) async {
+    if (!identical(_findGalleryByGid(gallery.gid), gallery)) {
+      return false;
+    }
+
     /// CAS: when [fromStatus] is provided, the DB UPDATE is gated on the
     /// current row's `downloadStatusIndex` matching it. This prevents lost
     /// updates when a concurrent `pauseAllDownloadGallery` / `resumeAllDownloadGallery`
@@ -1495,16 +1570,19 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
       gid: Value(gallery.gid),
       downloadStatusIndex: Value(downloadStatus.index),
     );
-    final bool success = fromStatus == null
-        ? await _updateGalleryInDatabase(companion)
-        : await _updateGalleryInDatabase(companion, fromStatusIndex: fromStatus.index);
+    final bool success =
+        fromStatus == null ? await _updateGalleryInDatabase(companion) : await _updateGalleryInDatabase(companion, fromStatusIndex: fromStatus.index);
 
     if (!success) {
       log.download('CAS skip on _updateGalleryDownloadStatus: gid=${gallery.gid}, expected=$fromStatus, target=$downloadStatus');
       return false;
     }
 
-    galleryDownloadInfos[gallery.gid]?.downloadProgress.downloadStatus = downloadStatus;
+    if (!identical(_findGalleryByGid(gallery.gid), gallery)) {
+      return false;
+    }
+    gallery.downloadProgress.downloadStatus = downloadStatus;
+    update([galleryQueueStatusChangedId]);
 
     _saveGalleryMetadataInDisk(gallery);
     return true;
@@ -1605,7 +1683,7 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
     galleryDownloadInfos[gallery.gid] = gallery;
 
     _invalidateGalleriesCache();
-    update([galleryCountChangedId, '$galleryDownloadProgressId::${gallery.gid}']);
+    update([galleryCountChangedId, galleryQueueChangedId, '$galleryDownloadProgressId::${gallery.gid}']);
   }
 
   void _clearGalleryInfoInMemory(GalleryDownloadInfo gallery) {
@@ -1614,7 +1692,7 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
     galleryDownloadInfo?._speedComputer?.dispose();
 
     _invalidateGalleriesCache();
-    update([galleryCountChangedId, '$galleryDownloadProgressId::${gallery.gid}']);
+    update([galleryCountChangedId, galleryQueueChangedId, '$galleryDownloadProgressId::${gallery.gid}']);
   }
 
   // DB
@@ -1741,6 +1819,20 @@ enum DownloadStatus {
   downloadFailed,
 }
 
+enum GalleryBatchAction {
+  pause,
+  resume,
+  reDownload,
+  changeGroup,
+  delete;
+
+  bool accepts(GalleryDownloadInfo gallery) => switch (this) {
+        pause => gallery.downloadProgress.downloadStatus == DownloadStatus.downloading,
+        resume => gallery.downloadProgress.downloadStatus == DownloadStatus.paused,
+        reDownload || changeGroup || delete => true,
+      };
+}
+
 /// Business Object for initiating a gallery download or import. Carries only
 /// the input fields a caller has at request time — runtime state (tasks,
 /// cancelToken, downloadProgress) and DB-derived fields (sanitizedTitle,
@@ -1835,13 +1927,28 @@ class GalleryDownloadInfo implements Comparable<GalleryDownloadInfo> {
   // === Mutable config (user-changeable) ===
   int priority;
   int sortOrder;
-  String group;
+  String _group;
+  int _groupRevision = 0;
+
+  String get group => _group;
+
+  set group(String value) {
+    if (value != _group) {
+      _group = value;
+      _groupRevision++;
+    }
+  }
+
+  /// Counts group and status transitions so an old confirmation stays stale
+  /// even if a gallery returns to its previous group or status.
+  int get queueRevision => _groupRevision + downloadProgress._statusRevision;
+
   bool downloadOriginalImage;
   String tags;
   String? tagRefreshTime;
 
   // === Download runtime state ===
-  GalleryDownloadProgress downloadProgress;
+  final GalleryDownloadProgress downloadProgress;
 
   /// 20, 40 and so on
   int thumbnailsCountPerPage;
@@ -1887,7 +1994,7 @@ class GalleryDownloadInfo implements Comparable<GalleryDownloadInfo> {
     GalleryImage? coverImage,
     required this.priority,
     required this.sortOrder,
-    required this.group,
+    required String group,
     required this.downloadOriginalImage,
     required this.tags,
     required this.tagRefreshTime,
@@ -1897,7 +2004,8 @@ class GalleryDownloadInfo implements Comparable<GalleryDownloadInfo> {
     this.oldVersionGalleryUrl,
     this.sanitizedTitle,
     required VoidCallback onSpeedUpdate,
-  })  : _onSpeedUpdate = onSpeedUpdate,
+  })  : _group = group,
+        _onSpeedUpdate = onSpeedUpdate,
         images = images,
         coverImage = coverImage ?? (images == null || images.isEmpty ? null : images[0]);
 
@@ -2142,7 +2250,17 @@ class GalleryDownloadProgress {
   /// total images count
   int totalCount;
 
-  DownloadStatus downloadStatus;
+  DownloadStatus _downloadStatus;
+  int _statusRevision = 0;
+
+  DownloadStatus get downloadStatus => _downloadStatus;
+
+  set downloadStatus(DownloadStatus value) {
+    if (value != _downloadStatus) {
+      _downloadStatus = value;
+      _statusRevision++;
+    }
+  }
 
   /// Per-image downloaded flags. Only populated for incomplete galleries
   /// (downloadStatus != downloaded). For completed galleries, the getter
@@ -2153,9 +2271,10 @@ class GalleryDownloadProgress {
   GalleryDownloadProgress({
     required this.curCount,
     required this.totalCount,
-    required this.downloadStatus,
+    required DownloadStatus downloadStatus,
     List<bool>? hasDownloaded,
-  }) : _hasDownloaded = hasDownloaded;
+  })  : _downloadStatus = downloadStatus,
+        _hasDownloaded = hasDownloaded;
 
   List<bool> get hasDownloaded {
     if (downloadStatus == DownloadStatus.downloaded) {

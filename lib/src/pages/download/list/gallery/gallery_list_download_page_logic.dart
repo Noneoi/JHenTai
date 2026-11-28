@@ -7,7 +7,6 @@ import 'package:jhentai/src/extension/get_logic_extension.dart';
 import 'package:jhentai/src/pages/download/mixin/gallery/gallery_download_page_logic_mixin.dart';
 import 'package:jhentai/src/setting/performance_setting.dart';
 
-import '../../../../database/database.dart';
 import '../../../../mixin/scroll_to_top_logic_mixin.dart';
 import '../../../../mixin/scroll_to_top_state_mixin.dart';
 import '../../../../mixin/update_global_gallery_status_logic_mixin.dart';
@@ -15,7 +14,7 @@ import '../../../../service/gallery_download/gallery_download_service.dart';
 import '../../../../service/local_config_service.dart';
 import '../../../../widget/eh_alert_dialog.dart';
 import '../../mixin/basic/multi_select/multi_select_download_page_logic_mixin.dart';
-import '../../mixin/basic/multi_select/multi_select_download_page_state_mixin.dart';
+import '../../mixin/gallery/gallery_download_selection.dart';
 import 'gallery_list_download_page_state.dart';
 
 class GalleryListDownloadPageLogic extends GetxController
@@ -23,12 +22,48 @@ class GalleryListDownloadPageLogic extends GetxController
   GalleryListDownloadPageState state = GalleryListDownloadPageState();
 
   @override
-  MultiSelectDownloadPageStateMixin get multiSelectDownloadPageState => state;
+  GalleryListDownloadPageState get multiSelectDownloadPageState => state;
 
   @override
   Scroll2TopStateMixin get scroll2TopState => state;
 
-  late Worker maxGalleryNum4AnimationListener;
+  Worker? maxGalleryNum4AnimationListener;
+
+  @override
+  String? get batchGroup {
+    final String? focusedGroup = state.focusedBatchGroup;
+    if (focusedGroup != null && showsGroupForSelection(focusedGroup)) {
+      return focusedGroup;
+    }
+    String? openGroup;
+    for (final group in state.displayGroups) {
+      if (!downloadService.allGroups.contains(group)) {
+        continue;
+      }
+      if (openGroup != null) {
+        return null;
+      }
+      openGroup = group;
+    }
+    return openGroup;
+  }
+
+  @override
+  bool showsGroupForSelection(String group) => state.displayGroups.contains(group) && downloadService.allGroups.contains(group);
+
+  @override
+  void focusGroupForSelection(String group) => setBatchGroup(group);
+
+  void setBatchGroup(String group) {
+    if (!usesMacosDownloadSelection || !showsGroupForSelection(group)) {
+      return;
+    }
+    final String? previous = batchGroup;
+    state.focusedBatchGroup = group;
+    if (previous != group) {
+      clearBatchSelectionForScopeChange();
+    }
+  }
 
   @override
   Future<void> onInit() async {
@@ -42,34 +77,51 @@ class GalleryListDownloadPageLogic extends GetxController
     }
     state.displayGroupsCompleter.complete();
 
-    maxGalleryNum4AnimationListener = ever(performanceSetting.maxGalleryNum4Animation, (_) => updateSafely([bodyId]));
+    if (!isClosed) {
+      maxGalleryNum4AnimationListener = ever(performanceSetting.maxGalleryNum4Animation, (_) => updateSafely([bodyId]));
+    }
   }
 
   @override
   void onClose() {
     super.onClose();
 
-    maxGalleryNum4AnimationListener.dispose();
+    maxGalleryNum4AnimationListener?.dispose();
   }
 
   Future<void> toggleDisplayGroups(String groupName) async {
     await state.displayGroupsCompleter.future;
 
-    if (state.displayGroups.contains(groupName)) {
-      state.displayGroups.remove(groupName);
-    } else {
+    final bool opened = !state.displayGroups.remove(groupName);
+    if (opened) {
       state.displayGroups.add(groupName);
     }
 
+    if (usesMacosDownloadSelection) {
+      if (opened) {
+        state.focusedBatchGroup = groupName;
+      } else if (state.focusedBatchGroup == groupName) {
+        state.focusedBatchGroup = null;
+      }
+      clearBatchSelectionForScopeChange();
+    }
+
     await localConfigService.write(configKey: ConfigEnum.displayGalleryGroups, value: jsonEncode(state.displayGroups.toList()));
-    state.groupedListController.toggleGroup(groupName);
+    if (!usesMacosDownloadSelection) {
+      state.groupedListController.toggleGroup(groupName);
+    }
   }
 
   @override
   Future<void> doRenameGroup(String oldGroup, String newGroup) async {
     await state.displayGroupsCompleter.future;
 
-    state.displayGroups.remove(oldGroup);
+    if (state.displayGroups.remove(oldGroup) && usesMacosDownloadSelection) {
+      if (state.focusedBatchGroup == oldGroup) {
+        state.focusedBatchGroup = null;
+      }
+      clearBatchSelectionForScopeChange();
+    }
     return super.doRenameGroup(oldGroup, newGroup);
   }
 
@@ -95,16 +147,29 @@ class GalleryListDownloadPageLogic extends GetxController
       }
     }
 
-    state.groupedListController.removeElement(gallery).then((_) {
+    if (usesMacosDownloadSelection) {
+      if (!identical(downloadService.galleryDownloadInfos[gallery.gid], gallery)) {
+        return;
+      }
+      if (statusFilter == null && showsGroupForSelection(gallery.group) && state.groupedListController.isAttached) {
+        await state.groupedListController.removeElement(gallery);
+      }
+    } else {
+      await state.groupedListController.removeElement(gallery);
       state.selectedGids.remove(gallery.gid);
-      downloadService.deleteGallery(gallery, deleteImages: deleteImages);
-      updateGlobalGalleryStatus();
-    });
+    }
+    downloadService.deleteGallery(gallery, deleteImages: deleteImages);
+    updateGlobalGalleryStatus();
   }
 
   @override
   Future<void> selectAllItem() async {
     await state.displayGroupsCompleter.future;
+
+    if (usesMacosDownloadSelection) {
+      selectAllVisibleInBatchGroup();
+      return;
+    }
 
     List<GalleryDownloadInfo> galleries = [];
     for (String group in state.displayGroups) {

@@ -10,14 +10,14 @@ import 'package:jhentai/src/model/gallery_url.dart';
 import 'package:jhentai/src/pages/details/details_page_logic.dart';
 import 'package:jhentai/src/pages/download/mixin/basic/multi_select/multi_select_download_page_logic_mixin.dart';
 
-import '../../../../database/database.dart';
 import '../../../../routes/routes.dart';
 import '../../../../service/gallery_download/gallery_download_service.dart';
+import '../../../../service/local_gallery_service.dart';
 import '../../../../utils/route_util.dart';
 import '../../../../utils/toast_util.dart';
 import '../../../../widget/eh_alert_dialog.dart';
-import '../../mixin/basic/multi_select/multi_select_download_page_state_mixin.dart';
 import '../../mixin/gallery/gallery_download_page_logic_mixin.dart';
+import '../../mixin/gallery/gallery_download_selection.dart';
 import '../mixin/grid_download_page_logic_mixin.dart';
 import '../mixin/grid_download_page_service_mixin.dart';
 import '../mixin/grid_download_page_state_mixin.dart';
@@ -39,14 +39,46 @@ class GalleryGridDownloadPageLogic extends GetxController
   GridBasePageState get gridBasePageState => state;
 
   @override
-  MultiSelectDownloadPageStateMixin get multiSelectDownloadPageState => state;
+  GalleryGridDownloadPageState get multiSelectDownloadPageState => state;
 
   @override
   GridBasePageServiceMixin get galleryService => downloadService;
 
+  @override
+  String? get batchGroup => state.isAtRoot || !downloadService.allGroups.contains(state.currentGroup) ? null : state.currentGroup;
+
+  @override
+  void setStatusFilter(DownloadStatus? status) {
+    if (!state.inEditMode) {
+      super.setStatusFilter(status);
+    }
+  }
+
+  @override
+  void enterGroup(String group) {
+    if (!usesMacosDownloadSelection) {
+      super.enterGroup(group);
+      return;
+    }
+    if (group != state.currentGroup) {
+      state.currentGroup = group;
+      clearBatchSelectionForScopeChange();
+    }
+  }
+
+  @override
+  void backGroup() {
+    if (!usesMacosDownloadSelection) {
+      super.backGroup();
+      return;
+    }
+    enterGroup(LocalGalleryService.rootPath);
+    updateSafely([editButtonId]);
+  }
+
   void handleTapTitle(GalleryDownloadInfo gallery) {
     if (multiSelectDownloadPageState.inMultiSelectMode) {
-      toggleSelectItem(gallery.gid);
+      toggleSelectGallery(gallery);
     } else {
       goToDetailPage(gallery);
     }
@@ -87,6 +119,9 @@ class GalleryGridDownloadPageLogic extends GetxController
   @override
   void toggleEditMode() {
     if (!gridBasePageState.inEditMode) {
+      if (usesMacosDownloadSelection && !state.isAtRoot && statusFilter != null) {
+        return;
+      }
       exitSelectMode();
       toast('drag2sort'.tr);
     }
@@ -96,6 +131,10 @@ class GalleryGridDownloadPageLogic extends GetxController
 
   @override
   void selectAllItem() {
+    if (usesMacosDownloadSelection) {
+      selectAllVisibleInBatchGroup();
+      return;
+    }
     multiSelectDownloadPageState.selectedGids.clear();
     multiSelectDownloadPageState.selectedGids.addAll(state.currentGalleryObjects.map((archive) => archive.gid));
     updateSafely(multiSelectDownloadPageState.selectedGids.map((gid) => '$itemCardId::$gid').toList());
@@ -103,6 +142,9 @@ class GalleryGridDownloadPageLogic extends GetxController
 
   @override
   Future<void> saveGalleryOrderAfterDrag(int beforeIndex, int afterIndex) async {
+    if (usesMacosDownloadSelection && statusFilter != null) {
+      return;
+    }
     List<GalleryDownloadInfo> galleries = state.currentGalleryObjects.cast();
 
     /// default order is 0, we must assign current order to the archive first
