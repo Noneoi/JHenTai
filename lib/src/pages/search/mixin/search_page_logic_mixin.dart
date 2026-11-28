@@ -21,12 +21,10 @@ import 'package:jhentai/src/utils/toast_util.dart';
 import 'package:throttling/throttling.dart';
 
 import '../../../exception/eh_site_exception.dart';
-import '../../../model/eh_raw_tag.dart';
 import '../../../model/gallery.dart';
 import '../../../model/gallery_page.dart';
 import '../../../network/eh_request.dart';
 import '../../../service/local_config_service.dart';
-import '../../../service/quick_search_service.dart';
 import '../../../service/tag_translation_service.dart';
 import '../../../utils/eh_spider_parser.dart';
 import '../../../service/log.dart';
@@ -76,7 +74,11 @@ mixin SearchPageLogicMixin on BasePageLogic {
   @override
   Future<void> handleClearAndRefresh() async {
     state.searchFieldFocusNode.unfocus();
+    return refreshSearchResults();
+  }
 
+  @protected
+  Future<void> refreshSearchResults() {
     state.hasSearched = true;
 
     if (state.bodyType == SearchPageBodyType.suggestionAndHistory) {
@@ -105,10 +107,20 @@ mixin SearchPageLogicMixin on BasePageLogic {
       return;
     }
 
-    if (result == null) {
+    if (result == null || isClosed) {
       return;
     }
 
+    return searchFile(result.files.first);
+  }
+
+  Future<void> searchFile(PlatformFile file) async {
+    if (!state.searchConfigInitCompleter.isCompleted) {
+      await state.searchConfigInitCompleter.future;
+    }
+    if (isClosed) {
+      return;
+    }
     log.info('File search');
 
     state.hasSearched = true;
@@ -124,17 +136,23 @@ mixin SearchPageLogicMixin on BasePageLogic {
     state.favoriteSortOrder = null;
 
     state.loadingState = LoadingState.loading;
-    await state.searchConfigInitCompleter.future;
     state.searchConfig.keyword = null;
     updateSafely();
 
     try {
-      state.redirectUrl = await ehRequest.requestLookup(
-        imagePath: result.files.first.path!,
-        imageName: result.files.first.name,
+      final redirectUrl = await ehRequest.requestLookup(
+        imagePath: file.path!,
+        imageName: file.name,
         parser: EHSpiderParser.imageLookup2RedirectUrl,
       );
+      if (isClosed) {
+        return;
+      }
+      state.redirectUrl = redirectUrl;
     } on DioException catch (e) {
+      if (isClosed) {
+        return;
+      }
       log.error('fileSearchFailed'.tr, e.errorMsg);
       snack('fileSearchFailed'.tr, e.errorMsg ?? '');
       state.hasSearched = false;
@@ -142,6 +160,9 @@ mixin SearchPageLogicMixin on BasePageLogic {
       updateSafely();
       return;
     } on EHSiteException catch (e) {
+      if (isClosed) {
+        return;
+      }
       log.error('fileSearchFailed'.tr, e.message);
       snack('fileSearchFailed'.tr, e.message);
       state.hasSearched = false;
@@ -149,6 +170,9 @@ mixin SearchPageLogicMixin on BasePageLogic {
       updateSafely();
       return;
     } on CheckException catch (_) {
+      if (isClosed) {
+        return;
+      }
       state.hasSearched = false;
       state.loadingState = LoadingState.idle;
       updateSafely();
@@ -156,7 +180,7 @@ mixin SearchPageLogicMixin on BasePageLogic {
     }
 
     log.info('Get redirect url success:${state.redirectUrl}');
-    loadMore(checkLoadingState: false);
+    return loadMore(checkLoadingState: false);
   }
 
   Future<void> onInputChanged(String text) async {
@@ -200,48 +224,7 @@ mixin SearchPageLogicMixin on BasePageLogic {
       return;
     }
 
-    log.info('search for ${state.searchConfig.keyword}');
-
-    /// chinese => database; other => EH api
-    if (tagTranslationService.isReady) {
-      state.suggestions = await tagTranslationService.searchTags(keyword, limit: 100);
-    } else {
-      String lastPart = keyword.split(' ').last;
-      String effectivePart = lastPart;
-      String? operator;
-      if (lastPart.startsWith('-') || lastPart.startsWith('~')) {
-        operator = lastPart[0];
-        effectivePart = lastPart.substring(1);
-      }
-      try {
-        if (effectivePart.isEmpty) {
-          state.suggestions = [];
-        } else {
-          List<EHRawTag> tags = await ehRequest.requestTagSuggestion(effectivePart, EHSpiderParser.tagSuggestion2TagList);
-          state.suggestions = tags
-              .map((t) => (
-                    searchText: keyword,
-                    matchStart: keyword.length - lastPart.length,
-                    matchEnd: keyword.length,
-                    tagData: TagData(namespace: t.namespace, key: t.key),
-                    operator: operator,
-                    score: 0.0,
-                    namespaceMatch: t.namespace.contains(effectivePart)
-                        ? (start: t.namespace.indexOf(effectivePart), end: t.namespace.indexOf(effectivePart) + effectivePart.length)
-                        : null,
-                    translatedNamespaceMatch: null,
-                    keyMatch: t.key.contains(effectivePart)
-                        ? (start: t.key.indexOf(effectivePart), end: t.key.indexOf(effectivePart) + effectivePart.length)
-                        : null,
-                    tagNameMatch: null,
-                  ))
-              .toList();
-        }
-      } on DioException catch (e) {
-        log.error('Request tag suggestion failed', e);
-        state.suggestions = [];
-      }
-    }
+    state.suggestions = await fetchTagSuggestions(keyword);
 
     if (state.bodyType == SearchPageBodyType.suggestionAndHistory) {
       updateSafely([suggestionBodyId]);
@@ -253,13 +236,15 @@ mixin SearchPageLogicMixin on BasePageLogic {
     }
   }
 
+  Future<List<TagAutoCompletionMatch>> fetchTagSuggestions(String keyword) => fetchSearchTagSuggestions(keyword);
+
   @override
   Future<void> jumpPage(DateTime dateTime) async {
     if (state.bodyType == SearchPageBodyType.suggestionAndHistory) {
       toggleBodyType();
     }
     state.hasSearched = true;
-    super.jumpPage(dateTime);
+    return super.jumpPage(dateTime);
   }
 
   @override
@@ -353,5 +338,42 @@ mixin SearchPageLogicMixin on BasePageLogic {
     state.enableSearchHistoryTranslation = !state.enableSearchHistoryTranslation;
     await localConfigService.write(configKey: ConfigEnum.enableSearchHistoryTranslation, value: state.enableSearchHistoryTranslation.toString());
     update([suggestionBodyId]);
+  }
+}
+
+Future<List<TagAutoCompletionMatch>> fetchSearchTagSuggestions(String keyword) async {
+  log.info('search for $keyword');
+  if (tagTranslationService.isReady) {
+    return tagTranslationService.searchTags(keyword, limit: 100);
+  }
+
+  final lastPart = keyword.split(' ').last;
+  final operator = lastPart.startsWith('-') || lastPart.startsWith('~') ? lastPart[0] : null;
+  final effectivePart = operator == null ? lastPart : lastPart.substring(1);
+  if (effectivePart.isEmpty) {
+    return [];
+  }
+
+  try {
+    final tags = await ehRequest.requestTagSuggestion(effectivePart, EHSpiderParser.tagSuggestion2TagList);
+    return tags
+        .map((tag) => (
+              searchText: keyword,
+              matchStart: keyword.length - lastPart.length,
+              matchEnd: keyword.length,
+              tagData: TagData(namespace: tag.namespace, key: tag.key),
+              operator: operator,
+              score: 0.0,
+              namespaceMatch: tag.namespace.contains(effectivePart)
+                  ? (start: tag.namespace.indexOf(effectivePart), end: tag.namespace.indexOf(effectivePart) + effectivePart.length)
+                  : null,
+              translatedNamespaceMatch: null,
+              keyMatch: tag.key.contains(effectivePart) ? (start: tag.key.indexOf(effectivePart), end: tag.key.indexOf(effectivePart) + effectivePart.length) : null,
+              tagNameMatch: null,
+            ))
+        .toList();
+  } on DioException catch (e) {
+    log.error('Request tag suggestion failed', e);
+    return [];
   }
 }

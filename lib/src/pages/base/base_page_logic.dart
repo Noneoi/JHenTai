@@ -293,7 +293,7 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
     state.loadingState = LoadingState.loading;
     updateSafely();
 
-    state.scrollController.jumpTo(0);
+    jump2Top();
 
     GalleryPageInfo galleryPage;
     try {

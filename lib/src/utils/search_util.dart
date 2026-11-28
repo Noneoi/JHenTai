@@ -7,13 +7,14 @@ import 'package:jhentai/src/widget/loading_state_indicator.dart';
 import '../model/jh_layout.dart';
 import '../model/search_config.dart';
 import '../pages/search/desktop/desktop_search_page_logic.dart';
+import '../pages/search/desktop/desktop_search_page_tab_logic.dart';
 import '../pages/search/mobile_v2/search_page_mobile_v2_logic.dart';
 import '../routes/routes.dart';
 import '../setting/preference_setting.dart';
 import '../setting/style_setting.dart';
 import '../widget/eh_search_config_dialog.dart';
 
-Future<void> newSearch({String? keyword, SearchConfig? rewriteSearchConfig, bool forceNewRoute = false}) async {
+Future<void> newSearch({String? keyword, SearchConfig? rewriteSearchConfig, bool forceNewRoute = false, String? savedSearchName}) async {
   assert(keyword != null || rewriteSearchConfig != null);
 
   switch (styleSetting.actualLayout) {
@@ -23,8 +24,12 @@ Future<void> newSearch({String? keyword, SearchConfig? rewriteSearchConfig, bool
       }
 
       DesktopSearchPageLogic desktopSearchPageLogic = Get.find<DesktopSearchPageLogic>();
-      if (forceNewRoute) {
+      if (usesMacosSearchWorkspace && savedSearchName != null && rewriteSearchConfig != null) {
+        await desktopSearchPageLogic.openSavedSearch(savedSearchName, rewriteSearchConfig);
+      } else if (forceNewRoute) {
         desktopSearchPageLogic.addNewTab(keyword: keyword, rewriteSearchConfig: rewriteSearchConfig);
+      } else if (usesMacosSearchWorkspace) {
+        await desktopSearchPageLogic.currentTabLogic.searchFromLink(keyword: keyword, config: rewriteSearchConfig);
       } else {
         await desktopSearchPageLogic.currentTabLogic.state.searchConfigInitCompleter.future;
         if (rewriteSearchConfig != null) {
@@ -96,7 +101,16 @@ Future<void> newSearch({String? keyword, SearchConfig? rewriteSearchConfig, bool
 Future<void> handleAddQuickSearch() async {
   SearchConfig? originalConfig;
   if (styleSetting.actualLayout == LayoutMode.desktop) {
-    originalConfig = Get.find<DesktopSearchPageLogic>().currentTabLogic.state.searchConfig;
+    final tab = Get.find<DesktopSearchPageLogic>().currentTabLogic;
+    if (usesMacosSearchWorkspace) {
+      await tab.initialQueryReady;
+      if (tab.isClosed) {
+        return;
+      }
+      originalConfig = tab.state.searchConfig.copyWith(keyword: tab.draftController.text.trim());
+    } else {
+      originalConfig = tab.state.searchConfig;
+    }
   }
   if (styleSetting.isInV2Layout) {
     originalConfig = SearchPageMobileV2Logic.current?.state.searchConfig;
