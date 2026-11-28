@@ -10,6 +10,7 @@ import 'package:jhentai/src/service/gallery_download/download_path_resolver.dart
 import 'package:jhentai/src/service/log.dart';
 import 'package:jhentai/src/service/path_service.dart';
 import 'package:jhentai/src/setting/download_setting.dart';
+import 'package:jhentai/src/utils/file_util.dart';
 import 'package:path/path.dart';
 
 final _png = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGOY6Fr2HwAFAwJMGH1EqAAAAABJRU5ErkJggg==');
@@ -76,15 +77,34 @@ void main() {
         expect(service.getLocalArchiveCover(task.gid), same(lookup));
         final cover = (await lookup)!;
         expect(isAbsolute(cover.path), isTrue);
-        expect(basename(cover.path), '2.png');
         expect(await cover.readAsBytes(), _png);
         expect(service.getLocalArchiveCover(task.gid), same(lookup));
 
+        final expected = await _legacyReaderPageNames(Directory(service.computeArchiveUnpackingPath(task)));
+        expect(expected, unorderedEquals(['2.png', '2.webp', '10.PNG']));
+        expect(expected.last, '10.PNG');
         final readerPages = await service.getUnpackedImages(task.gid);
-        expect(readerPages.map((page) => basename(page.path!)), ['2.png', '2.webp', '10.PNG']);
+        expect(readerPages.map((page) => basename(page.path!)), expected);
         expect(join(pathService.getVisibleDir().path, readerPages.first.path), cover.path);
       }, createHttpClient: (_) => throw StateError('Offline archive lookup opened an HTTP client'));
     }
+  });
+
+  test('preserves existing page indices and the first image for archives with tied filenames', () async {
+    final task = _task(1, sanitizedTitle: 'mixed extensions');
+    await init([task]);
+    final directory = await Directory(service.computeArchiveUnpackingPath(task)).create();
+    for (int page = 1; page <= 20; page++) {
+      for (final extension in ['webp', 'png', 'jpg']) {
+        await File(join(directory.path, '$page.$extension')).writeAsBytes(_png);
+      }
+    }
+
+    final expected = await _legacyReaderPageNames(directory);
+    final cover = await service.getLocalArchiveCover(task.gid);
+    final readerPages = await service.getUnpackedImages(task.gid);
+    expect(readerPages.map((page) => basename(page.path!)), expected);
+    expect(cover?.path, join(pathService.getVisibleDir().path, readerPages.first.path));
   });
 
   test('falls back for unfinished tasks, missing images, and a reported local read failure', () async {
@@ -159,6 +179,12 @@ void main() {
     expect((await newLookup)?.path, updatedCover.path);
     expect(service.getLocalArchiveCover(task.gid), same(newLookup));
   });
+}
+
+Future<List<String>> _legacyReaderPageNames(Directory directory) async {
+  final entries = await directory.list().toList();
+  final images = entries.whereType<File>().where((file) => FileUtil.isImageExtension(file.path)).toList()..sort(FileUtil.naturalCompareFile);
+  return images.map((file) => basename(file.path)).toList();
 }
 
 Future<File> _writeImage(String directory, String name) async {

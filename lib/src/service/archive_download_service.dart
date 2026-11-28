@@ -598,8 +598,7 @@ class ArchiveDownloadService extends GetxController with GridBasePageServiceMixi
 
   Future<List<GalleryImage>> getUnpackedImages(int gid, {bool computeHash = false}) async {
     ArchiveDownloadedData archive = archives.firstWhere((a) => a.gid == gid);
-    return _listUnpackedImageFiles(Directory(computeArchiveUnpackingPath(archive))).toList().then((imageFiles) {
-      imageFiles.sort(_compareUnpackedImageFiles);
+    return _listSortedUnpackedImageFiles(Directory(computeArchiveUnpackingPath(archive))).then((imageFiles) {
       return imageFiles
           .map(
             (file) => GalleryImage(

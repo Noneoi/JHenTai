@@ -1,13 +1,9 @@
 part of 'archive_download_service.dart';
 
-Stream<File> _listUnpackedImageFiles(Directory directory) {
-  return directory.list().where((entry) => entry is File && FileUtil.isImageExtension(entry.path)).cast<File>();
-}
-
-int _compareUnpackedImageFiles(File left, File right) {
-  final int order = FileUtil.naturalCompareFile(left, right);
-  // Different extensions can share the same natural sort key.
-  return order == 0 ? basename(left.path).compareTo(basename(right.path)) : order;
+Future<List<File>> _listSortedUnpackedImageFiles(Directory directory) async {
+  final List<File> files = await directory.list().where((entry) => entry is File && FileUtil.isImageExtension(entry.path)).cast<File>().toList();
+  // Equal keys can move during List.sort. Use the full list and the reader's legacy comparator.
+  return files..sort(FileUtil.naturalCompareFile);
 }
 
 class _ArchiveCoverResolver {
@@ -73,13 +69,8 @@ class _ArchiveCoverResolver {
         }
       }
 
-      File? first;
-      await for (final File file in _listUnpackedImageFiles(directory)) {
-        if (first == null || _compareUnpackedImageFiles(file, first) < 0) {
-          first = file;
-        }
-      }
-      return first == null ? null : await _checkFile(first, directoryStat.modified, previous);
+      final List<File> files = await _listSortedUnpackedImageFiles(directory);
+      return files.isEmpty ? null : await _checkFile(files.first, directoryStat.modified, previous);
     } on FileSystemException {
       // A missing or inaccessible directory can disappear between any of the
       // above operations. Keep paths and contents out of logs and telemetry.
