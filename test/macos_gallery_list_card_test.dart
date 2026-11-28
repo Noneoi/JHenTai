@@ -1,0 +1,240 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:dio/dio.dart';
+import 'package:extended_image/extended_image.dart' show ExtendedRawImage;
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_slidable/flutter_slidable.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:get/get.dart';
+import 'package:jhentai/src/enum/config_enum.dart';
+import 'package:jhentai/src/l18n/locale_text.dart';
+import 'package:jhentai/src/model/gallery_image.dart';
+import 'package:jhentai/src/model/jh_layout.dart';
+import 'package:jhentai/src/pages/download/list/gallery/gallery_list_download_page.dart';
+import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
+import 'package:jhentai/src/service/local_config_service.dart';
+import 'package:jhentai/src/service/path_service.dart';
+import 'package:jhentai/src/service/super_resolution_service.dart';
+import 'package:jhentai/src/setting/performance_setting.dart';
+import 'package:jhentai/src/setting/style_setting.dart';
+import 'package:jhentai/src/widget/eh_image.dart';
+import 'package:jhentai/src/widget/fade_slide_widget.dart';
+
+import 'fixtures/pump_io.dart';
+
+void main() {
+  final mac = TargetPlatformVariant.only(TargetPlatform.macOS);
+  late GalleryDownloadService service;
+  late GalleryListDownloadPage page;
+  late Directory images;
+
+  setUp(() {
+    final previousService = galleryDownloadService;
+    final previousConfig = localConfigService;
+    final previousPaths = pathService;
+    final previousLayout = styleSetting.actualLayout;
+    images = Directory.systemTemp.createTempSync('jhentai-list-covers-');
+    pathService = PathService()..appDocDir = images;
+    styleSetting.actualLayout = LayoutMode.desktop;
+    localConfigService = _ClosedGroups();
+    service = galleryDownloadService = Get.put(GalleryDownloadService(), permanent: true);
+    service.allGroups.addAll(['Shelf', 'Second', 'Empty']);
+    service.galleryDownloadInfos.addAll({1: _book(1, DownloadStatus.paused), 2: _book(2, DownloadStatus.downloaded)});
+    Get.put<SuperResolutionService>(superResolutionService, permanent: true);
+    addTearDown(() {
+      Get.reset();
+      galleryDownloadService = previousService;
+      localConfigService = previousConfig;
+      pathService = previousPaths;
+      styleSetting.actualLayout = previousLayout;
+      images.deleteSync(recursive: true);
+    });
+  });
+
+  Future<void> open(WidgetTester tester) async {
+    page = GalleryListDownloadPage();
+    await tester.pumpWidget(GetMaterialApp(translations: LocaleText(), locale: const Locale('en', 'US'), home: page));
+    await tester.pump();
+  }
+
+  Finder row(int gid) => find.byWidgetPredicate((w) => w is FadeSlideWidget && w.key == ValueKey(gid.toString()), skipOffstage: false);
+  Finder inside(int gid, Type type) => find.descendant(of: row(gid), matching: find.byType(type, skipOffstage: false), skipOffstage: false);
+  int? width(WidgetTester tester, int gid) {
+    final frames = tester.widgetList<ExtendedRawImage>(inside(gid, ExtendedRawImage));
+    return frames.firstOrNull?.image?.width;
+  }
+
+  void finishCover(int gid) {
+    final data = gid == 1
+        ? 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNIcUsBAAIgAQ8SJ61pAAAAAElFTkSuQmCC'
+        : 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGNIcUsBIgAHaQIde1P5CgAAAABJRU5ErkJggg==';
+    final name = '$gid.png';
+    File('${images.path}/$name').writeAsBytesSync(base64Decode(data));
+    service.galleryDownloadInfos[gid]!.coverImage = GalleryImage(url: 'https://example.invalid/$name', path: name, downloadStatus: DownloadStatus.downloaded);
+    service.update(['${service.downloadImageUrlId}::$gid::0']);
+  }
+
+  testWidgets('closed rows keep the first cover ready through keyboard expansion, dragging and dismissal', (tester) async {
+    await open(tester);
+    expect(find.text('Empty(0)'), findsOneWidget);
+    expect(find.byType(Slidable, skipOffstage: false), findsNothing);
+    expect(find.bySemanticsLabel('Book 1'), findsNothing);
+    finishCover(1);
+    await pumpUntil(tester, () => width(tester, 1) == 1);
+    final cover = tester.state(inside(1, EHImage));
+
+    final header = find.text('Shelf(2)');
+    Focus.of(tester.element(header)).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    expect(Focus.of(tester.element(find.text('Second(0)'))).hasPrimaryFocus, isTrue);
+    Focus.of(tester.element(header)).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(tester.getSize(row(1)).height, inExclusiveRange(0, 140));
+    expect(tester.state(inside(1, EHImage)), same(cover));
+    expect(width(tester, 1), 1);
+    await tester.pump(const Duration(milliseconds: 150));
+    final title = find.text('Book 1', skipOffstage: false);
+    expect(title.hitTestable(), findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp('Book 1')), findsOneWidget);
+
+    page.logic.enterSelectMode();
+    Focus.of(tester.element(header)).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    expect(Focus.of(tester.element(title)).hasPrimaryFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pump();
+    expect(page.state.selectedGids, {1});
+    page.logic.exitSelectMode();
+    await tester.pump();
+    await tester.drag(title, const Offset(-260, 0));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(Slidable.of(tester.element(title))!.ratio, lessThan(0));
+
+    await tester.tap(header);
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 75));
+    expect(tester.getSize(row(1)).height, closeTo(70, 0.01));
+    expect(width(tester, 1), 1);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(tester.getSize(row(1)).height, 0);
+    expect(title.hitTestable(), findsNothing);
+    expect(find.bySemanticsLabel(RegExp('Book 1')), findsNothing);
+    expect(Focus.of(tester.element(title)).canRequestFocus, isFalse);
+
+    await tester.tap(header);
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 160));
+    expect(tester.state(inside(1, EHImage)), same(cover));
+    expect(Slidable.of(tester.element(title))!.ratio, 0);
+    bool removed = false;
+    page.state.groupedListController.removeElement(service.galleryDownloadInfos[1]!).then((_) => removed = true);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 75));
+    expect(removed, isFalse);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(removed, isTrue);
+    await tester.pumpWidget(const SizedBox());
+    expect(cover.mounted, isFalse);
+  }, variant: mac);
+
+  testWidgets('groups over the animation limit keep their instant row layout', (tester) async {
+    final previousLimit = performanceSetting.maxGalleryNum4Animation.value;
+    performanceSetting.maxGalleryNum4Animation.value = 1;
+    addTearDown(() => performanceSetting.maxGalleryNum4Animation.value = previousLimit);
+    finishCover(1);
+    await open(tester);
+    expect(inside(1, EHImage), findsNothing);
+    await tester.tap(find.text('Shelf(2)'));
+    await tester.pump();
+    expect(tester.getSize(row(1)).height, 140);
+    expect(find.text('Book 1').hitTestable(), findsOneWidget);
+    await tester.tap(find.text('Shelf(2)'));
+    await tester.pump();
+    expect(tester.getSize(row(1)).height, 0);
+    expect(inside(1, EHImage), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  }, variant: mac);
+
+  testWidgets('filter and group changes during expansion replace the cover with the matching gallery', (tester) async {
+    tester.view.devicePixelRatio = 2;
+    tester.view.physicalSize = const Size(960, 1400);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    finishCover(1);
+    finishCover(2);
+    await open(tester);
+    page.logic.setStatusFilter(DownloadStatus.paused);
+    await tester.pump();
+    await pumpUntil(tester, () => width(tester, 1) == 1);
+    final oldCover = tester.state(inside(1, EHImage));
+    await tester.tap(find.text('Shelf(1)'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    page.logic.setStatusFilter(DownloadStatus.downloaded);
+    await tester.pump();
+    expect(row(1), findsNothing);
+    expect(oldCover.mounted, isFalse);
+    await pumpUntil(tester, () => width(tester, 2) == 2);
+    expect(find.text('Book 2').hitTestable(), findsOneWidget);
+
+    service.galleryDownloadInfos[2]!.group = 'Second';
+    service.update([service.galleryCountChangedId]);
+    await tester.pump();
+    expect(find.text('Shelf(0)'), findsOneWidget);
+    expect(find.text('Empty(0)'), findsOneWidget);
+    expect(find.text('Book 2').hitTestable(), findsNothing);
+    await tester.tap(find.text('Second(1)'));
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 160));
+    expect(width(tester, 2), 2);
+    expect(find.text('Book 2').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  }, variant: mac);
+}
+
+class _ClosedGroups extends LocalConfigService {
+  @override
+  Future<String?> read({required ConfigEnum configKey, String subConfigKey = ''}) async => configKey == ConfigEnum.displayGalleryGroups ? '[]' : null;
+
+  @override
+  Future<int> write({required ConfigEnum configKey, String subConfigKey = '', required String value}) async => 1;
+}
+
+GalleryDownloadInfo _book(int gid, DownloadStatus status) => GalleryDownloadInfo(
+      gid: gid,
+      token: '0123456789',
+      galleryUrl: 'https://example.invalid/g/$gid/0123456789/',
+      title: 'Book $gid',
+      category: 'Manga',
+      pageCount: 2,
+      thumbnailsCountPerPage: 40,
+      tasks: [],
+      cancelToken: CancelToken(),
+      downloadProgress: GalleryDownloadProgress(curCount: 1, totalCount: 2, downloadStatus: status),
+      imageHrefs: [],
+      priority: 4,
+      sortOrder: gid,
+      group: 'Shelf',
+      downloadOriginalImage: false,
+      tags: '',
+      tagRefreshTime: null,
+      publishTime: '2026-01-01 00:00',
+      insertTime: '2026-01-01 00:00',
+      onSpeedUpdate: () {},
+    );
