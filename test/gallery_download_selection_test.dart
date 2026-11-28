@@ -139,6 +139,26 @@ void main() {
     expect(task(22).downloadProgress.downloadStatus, DownloadStatus.downloading);
   });
 
+  test('list queue changes prune tasks that leave the only open group', () async {
+    final logic = Get.put(GalleryListDownloadPageLogic());
+    await logic.toggleDisplayGroups(groupB);
+    expect(logic.state.focusedBatchGroup, isNull);
+    expect(logic.batchGroup, groupA);
+    logic.enterSelectMode();
+    await logic.selectAllItem();
+    expect(logic.state.selectedGids, {11, 12});
+
+    expect(await service.updateGroup(task(11), groupB), isTrue);
+    await Future<void>.value();
+    expect(task(11).group, groupB);
+    expect(logic.state.selectedGids, {12});
+
+    await service.renameGroup(groupA, 'Group C');
+    await Future<void>.value();
+    expect(logic.batchGroup, isNull);
+    expect(logic.state.selectedGids, isEmpty);
+  });
+
   test('grid exposes filtered folder contents and prunes selection on service status changes', () async {
     final logic = Get.put(GalleryGridDownloadPageLogic());
     logic.setStatusFilter(DownloadStatus.downloading);
@@ -174,6 +194,31 @@ void main() {
     logic.leaveDownloadScope();
     expect(logic.galleryScopeRevision, greaterThan(scopeRevision));
     expect(logic.state.selectedGids, isEmpty);
+  });
+
+  test('unfiltered status notifications refresh batch actions even when selection stays the same', () async {
+    final logic = _BatchGroupTrackingGridLogic();
+    Get.put<GalleryGridDownloadPageLogic>(logic).enterGroup(groupB);
+    logic.enterSelectMode();
+    int refreshes = 0;
+    final removeListener = logic.addListenerId(logic.bottomAppbarId, () => refreshes++);
+    addTearDown(removeListener);
+
+    await service.pauseDownloadGallery(task(21));
+    expect(logic.state.selectedGids, isEmpty);
+    expect(logic.batchGroupReads, 0);
+    expect(refreshes, 1);
+
+    logic.selectAllItem();
+    final selected = logic.state.selectedGids;
+    expect(selected, {21, 22});
+    expect(logic.canBatchAction(GalleryBatchAction.pause), isFalse);
+    refreshes = 0;
+
+    await service.resumeDownloadGallery(task(21));
+    expect(logic.state.selectedGids, same(selected));
+    expect(logic.canBatchAction(GalleryBatchAction.pause), isTrue);
+    expect(refreshes, 1);
   });
 
   test('confirmed pause only acts on running books in the selected folder', () async {
@@ -506,6 +551,16 @@ GalleryDownloadedData _gallery(int gid, String group, DownloadStatus status) => 
       tags: '',
       tagRefreshTime: '2026-01-01 11:00:00.000',
     );
+
+class _BatchGroupTrackingGridLogic extends GalleryGridDownloadPageLogic {
+  int batchGroupReads = 0;
+
+  @override
+  String? get batchGroup {
+    batchGroupReads++;
+    return super.batchGroup;
+  }
+}
 
 class _OfflineExecutor implements EHExecutor {
   @override
