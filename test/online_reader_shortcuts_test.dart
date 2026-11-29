@@ -131,7 +131,7 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  test('reloading selects just the first visible original and clears both cache URL spellings', () async {
+  test('reloading selects just the first visible original and preserves cached bytes while parsing', () async {
     final root = await Directory.systemTemp.createTemp('jhentai-reload-test-');
     final oldPath = pathService;
     pathService = PathService()..tempDir = root;
@@ -163,7 +163,7 @@ void main() {
     expect(call.index, 0);
     expect(call.reloadKey, 'old-node');
     expect(call.fresh, isTrue);
-    expect(files.map((f) => f.existsSync()), [false, false, true]);
+    expect(files.map((f) => f.readAsBytesSync()), everyElement([42]));
     expect(reader.state.images[1], same(adjacent));
     call.result.complete(GalleryImage(url: url));
     await reader.executor.join(withWaiting: true);
@@ -241,6 +241,15 @@ void main() {
   });
 
   test('hidden apps suspend the viewport while a visible inactive window can keep reading', () async {
+    final oldRequest = ehRequest;
+    final oldLog = log;
+    final source = _GalleryPages();
+    ehRequest = source;
+    log = _QuietLog();
+    addTearDown(() {
+      ehRequest = oldRequest;
+      log = oldLog;
+    });
     final reader = _Reader(ReadMode.online)..onInit();
     binding.addObserver(reader);
     addTearDown(() async {
@@ -251,12 +260,19 @@ void main() {
     reader.state.updateVisibleImageIndices([0, 1]);
     reader.beginToParseImageUrl(0, false);
     final pending = await reader.next();
+    // The last page's thumbnail lookup was prefetched without entering the viewport.
+    reader.state.thumbnails[2] = null;
+    reader.beginToParseImageHref(2);
+    final prefetch = await source.started.future.timeout(const Duration(seconds: 3));
     binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     expect(reader.isOnlinePageVisible(0), isTrue);
     expect(pending.token.isCancelled, isFalse);
     binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
     expect(reader.isOnlinePageVisible(0), isFalse);
     expect(pending.token.isCancelled, isTrue);
+    expect(prefetch.isCancelled, isTrue);
+    expect(reader.state.parseImageHrefsStates[2], LoadingState.idle);
+    source.response.completeError(DioException(requestOptions: RequestOptions(path: 'late thumbnail lookup')));
     reader.state.updateVisibleImageIndices([1, 2]);
     binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     expect(reader.isOnlinePageVisible(0), isFalse);
@@ -267,6 +283,7 @@ void main() {
     pending.result.complete(GalleryImage(url: 'https://example.invalid/late'));
     await reader.executor.join(withWaiting: true);
     expect(reader.state.images[0], isNull);
+    expect(reader.state.parseImageHrefsStates[2], LoadingState.idle);
   });
 
   test('offline readers ignore the reload action, including the menu entry point', () async {
@@ -365,6 +382,6 @@ class _Reader extends ReadPageLogic {
     await executor.close();
     await _iterator.cancel();
     unawaited(_calls.close());
-    state.focusNode.dispose();
+    state.dispose();
   }
 }

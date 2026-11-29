@@ -1,5 +1,4 @@
 ﻿import 'dart:async';
-import 'dart:io' show FileSystemException;
 import 'dart:math';
 
 import 'package:collection/collection.dart';
@@ -136,9 +135,12 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
 
   final _hrefParses = <int, CancelToken>{};
   final _urlParses = <int, CancelToken>{};
-  final _manualReloads = <int, _OnlineReload>{};
+  // A parse may resume after leaving the viewport. The body refresh survives
+  // successful parsing and remounts of the same original page.
+  final _reloadKeys = <int, String?>{};
+  final _bodyRefreshes = <int, OnlineReaderImageRefresh>{};
   final _onlineBodies = <int, Set<OnlineReaderImageLoad>>{};
-  final _suspendedParses = <int>{};
+  final _suspendedPages = <int>{};
   Set<int> _visibleOnlinePages = const {};
   bool _onlineRouteCurrent = true;
   bool _appShowsReader = true;
@@ -373,9 +375,9 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   bool _showsReader(AppLifecycleState? lifecycle) => lifecycle == null || lifecycle == AppLifecycleState.resumed || lifecycle == AppLifecycleState.inactive;
 
   @override
-  void didChangeAppLifecycleState(AppLifecycleState lifecycle) {
-    final visible = _showsReader(lifecycle);
-    if (_onlineReaderClosed || state.readPageInfo.mode != ReadMode.online || _appShowsReader == visible) {
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final visible = _showsReader(state);
+    if (_onlineReaderClosed || this.state.readPageInfo.mode != ReadMode.online || _appShowsReader == visible) {
       return;
     }
     _appShowsReader = visible;
@@ -393,11 +395,11 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   bool isOnlinePageVisible(int index) => !_onlineReaderClosed && _visibleOnlinePages.contains(index);
 
   OnlineReaderImageLoad attachOnlineBody(int index) {
-    final load = OnlineReaderImageLoad(visible: isOnlinePageVisible(index));
+    final load = OnlineReaderImageLoad(visible: isOnlinePageVisible(index), refresh: _bodyRefreshes[index]);
     if (_onlineReaderClosed) {
       return load..cancel();
     }
-    if (!_appShowsReader || !_onlineRouteCurrent) {
+    if (!_canLoadOnlinePage(index)) {
       load.cancel();
     }
     (_onlineBodies[index] ??= {}).add(load);
@@ -405,7 +407,7 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   }
 
   void detachOnlineBody(int index, OnlineReaderImageLoad load) {
-    load.cancel();
+    load.cancel(evictCompleted: true);
     final owners = _onlineBodies[index];
     owners?.remove(load);
     if (owners?.isEmpty == true) {
@@ -418,7 +420,8 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
       return;
     }
     final previous = _visibleOnlinePages;
-    final visible = _visibleOnlinePages = _onlineRouteCurrent && _appShowsReader ? state.visibleImageIndices.value.toSet() : const {};
+    final showing = _onlineRouteCurrent && _appShowsReader;
+    final visible = _visibleOnlinePages = showing ? state.visibleImageIndices.value.toSet() : const {};
     final refresh = <String>[];
     // Mark entering owners first. Two visible originals can share an in-flight URL.
     for (final index in visible) {
@@ -427,31 +430,44 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
       }
       final owners = _onlineBodies[index];
       owners?.forEach((load) => load.setVisible(true));
-      if (_suspendedParses.remove(index) || (owners?.any((load) => load.isCancelled) ?? false)) {
+      if (_suspendedPages.remove(index) || (owners?.any((load) => load.isCancelled) ?? false)) {
         refresh.add('$onlineImageId::$index');
       }
     }
-    for (final index in previous) {
-      if (visible.contains(index)) {
-        continue;
-      }
-      _onlineBodies[index]?.forEach((load) => load.setVisible(false));
-      final href = _hrefParses.remove(index);
-      final url = _urlParses.remove(index);
-      if (href != null || url != null) {
-        href?.cancel();
-        url?.cancel();
-        if (href != null) {
-          state.parseImageHrefsStates[index] = LoadingState.idle;
-        }
-        if (url != null) {
-          state.parseImageUrlStates[index] = LoadingState.idle;
-        }
-        _suspendedParses.add(index);
+    // A hidden reader can still have mounted offscreen pages and queued parses.
+    final leaving = showing ? previous : {..._onlineBodies.keys, ..._hrefParses.keys, ..._urlParses.keys};
+    for (final index in leaving) {
+      if (!visible.contains(index)) {
+        _suspendOnlinePage(index);
       }
     }
     if (refresh.isNotEmpty) {
       updateSafely(refresh);
+    }
+  }
+
+  void _suspendOnlinePage(int index) {
+    final owners = _onlineBodies[index];
+    if (owners != null) {
+      for (final load in owners) {
+        load.setVisible(false);
+        load.cancelUnfinished();
+        if (load.isCancelled) {
+          _suspendedPages.add(index);
+        }
+      }
+    }
+    final href = _hrefParses.remove(index);
+    final url = _urlParses.remove(index);
+    if (href != null) {
+      href.cancel();
+      state.parseImageHrefsStates[index] = LoadingState.idle;
+      _suspendedPages.add(index);
+    }
+    if (url != null) {
+      url.cancel();
+      state.parseImageUrlStates[index] = LoadingState.idle;
+      _suspendedPages.add(index);
     }
   }
 
@@ -466,30 +482,31 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
     }
     for (final owners in _onlineBodies.values) {
       for (final load in owners) {
-        load.cancel();
+        load.cancel(evictCompleted: true);
       }
     }
     _onlineBodies.clear();
     _hrefParses.clear();
     _urlParses.clear();
-    _manualReloads.clear();
-    _suspendedParses.clear();
+    _reloadKeys.clear();
+    _bodyRefreshes.clear();
+    _suspendedPages.clear();
     _visibleOnlinePages = const {};
   }
 
-  bool _canBeginOnlineParse(int index) {
+  bool _canLoadOnlinePage(int index) {
     if (_onlineReaderClosed) {
       return false;
     }
     if (!_appShowsReader || !_onlineRouteCurrent) {
-      _suspendedParses.add(index);
+      _suspendedPages.add(index);
       return false;
     }
-    return !_suspendedParses.contains(index);
+    return !_suspendedPages.contains(index);
   }
 
   void beginToParseImageHref(int index) {
-    if (!_canBeginOnlineParse(index) || state.parseImageHrefsStates[index] == LoadingState.loading) {
+    if (!_canLoadOnlinePage(index) || state.parseImageHrefsStates[index] == LoadingState.loading) {
       return;
     }
 
@@ -585,7 +602,7 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   }
 
   void beginToParseImageUrl(int index, bool reParse) {
-    if (!_canBeginOnlineParse(index) || state.parseImageUrlStates[index] == LoadingState.loading) {
+    if (!_canLoadOnlinePage(index) || state.parseImageUrlStates[index] == LoadingState.loading) {
       return;
     }
     final token = _urlParses[index] = CancelToken();
@@ -599,20 +616,15 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
     if (token.isCancelled) {
       return;
     }
-    final reload = _manualReloads[index];
+    final manual = _reloadKeys.containsKey(index);
+    final reloadKey = _reloadKeys[index];
     try {
-      if (reload != null) {
-        await reload.clearCache();
-      }
-      if (token.isCancelled) {
-        return;
-      }
       final image = await retry(
         () {
           if (token.isCancelled) {
             throw token.cancelError!;
           }
-          return requestImage(index, reParse || reload != null, reload?.previous?.reloadKey, cancelToken: token);
+          return requestImage(index, reParse || manual, reloadKey, cancelToken: token);
         },
         maxAttempts: 3,
         retryIf: (e) => !token.isCancelled && e is DioException,
@@ -621,7 +633,7 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
       if (token.isCancelled) {
         return;
       }
-      _manualReloads.remove(index);
+      _reloadKeys.remove(index);
       state.parseImageUrlErrorMsg[index] = null;
       state.images[index] = image;
       state.parseImageUrlStates[index] = LoadingState.success;
@@ -632,8 +644,6 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
       _showParseUrlError(index, token, e.message.tr);
     } on EHSiteException catch (e) {
       _showParseUrlError(index, token, e.message.tr);
-    } on FileSystemException {
-      _showParseUrlError(index, token, 'reloadCurrentOnlinePageCacheError'.tr);
     } finally {
       if (identical(_urlParses[index], token)) {
         _urlParses.remove(index);
@@ -671,10 +681,11 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
     if (_onlineReaderClosed || state.readPageInfo.mode != ReadMode.online || index < 0 || index >= state.readPageInfo.pageCount) {
       return;
     }
-    if (_manualReloads.containsKey(index) && (_hrefParses.containsKey(index) || _urlParses.containsKey(index))) {
+    if (_reloadKeys.containsKey(index) && (_hrefParses.containsKey(index) || _urlParses.containsKey(index))) {
       return;
     }
-    _manualReloads.putIfAbsent(index, () => _OnlineReload(state.images[index]));
+    _reloadKeys.putIfAbsent(index, () => state.images[index]?.reloadKey);
+    _bodyRefreshes[index] = OnlineReaderImageRefresh();
     _urlParses.remove(index)?.cancel();
     _onlineBodies[index]?.forEach((load) => load.cancel());
     state.images[index] = null;
@@ -1289,28 +1300,5 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
       transitionsBuilder: (_, animation, __, child) => FadeTransition(opacity: animation, child: child),
       settings: settings,
     );
-  }
-}
-
-/// A replacement parse may be cancelled and resumed while disk eviction is in
-/// progress. Every generation waits for the same cache clear before resolving.
-class _OnlineReload {
-  _OnlineReload(this.previous);
-
-  final GalleryImage? previous;
-  Future<void>? _cacheClear;
-
-  Future<void> clearCache() async {
-    final image = previous;
-    if (image == null) {
-      return;
-    }
-    try {
-      final maxBytes = readSetting.enableMaxImageKilobyte.isTrue ? readSetting.maxImageKilobyte.toInt() * 1024 : null;
-      await (_cacheClear ??= evictOnlineReaderImage(image.url, maxBytes: maxBytes));
-    } on FileSystemException {
-      _cacheClear = null;
-      rethrow;
-    }
   }
 }

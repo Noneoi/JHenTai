@@ -620,7 +620,6 @@ class ru_RU {
       'pressAnyKeyOrMouseSideButton': 'Нажмите любую клавишу или боковую кнопку мыши...',
       'reloadCurrentOnlinePage': 'Перезагрузить текущую онлайн-страницу',
       'reloadCurrentOnlinePageHint': 'Перезагружает первую видимую страницу по порядку чтения. Если видны обе страницы разворота, это правая страница при чтении справа налево и левая при чтении слева направо.',
-      'reloadCurrentOnlinePageCacheError': 'Не удалось очистить кеш страницы. Нажмите, чтобы повторить.',
       'mouseButton4Name': 'Мышь вперёд',
       'mouseButton5Name': 'Мышь назад',
       'toLeft': 'Влево',

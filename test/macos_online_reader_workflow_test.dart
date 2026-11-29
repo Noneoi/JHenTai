@@ -1,0 +1,376 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:dio/dio.dart' show CancelToken;
+import 'package:extended_image/extended_image.dart';
+import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:get/get.dart';
+import 'package:jhentai/src/l18n/locale_text.dart';
+import 'package:jhentai/src/model/gallery_image.dart';
+import 'package:jhentai/src/model/gallery_thumbnail.dart';
+import 'package:jhentai/src/model/read_action.dart';
+import 'package:jhentai/src/model/read_page_info.dart';
+import 'package:jhentai/src/network/eh_request.dart';
+import 'package:jhentai/src/pages/read/layout/base/online_reader_body.dart';
+import 'package:jhentai/src/pages/read/read_page.dart';
+import 'package:jhentai/src/pages/read/read_page_logic.dart';
+import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
+import 'package:jhentai/src/service/path_service.dart';
+import 'package:jhentai/src/setting/keyboard_shortcut_setting.dart';
+import 'package:jhentai/src/setting/read_setting.dart';
+import 'package:jhentai/src/utils/eh_spider_parser.dart' show HtmlParser;
+import 'package:path/path.dart' as p;
+
+import 'fixtures/pump_io.dart';
+import 'fixtures/reader_image_server.dart';
+import 'fixtures/reader_workflow.dart';
+
+// Synthetic, single-pixel gray and blue PNGs shared with the transport regression.
+final _gray = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGOY/B8AAigBk9fAOzkAAAAASUVORK5CYII=');
+final _blue = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPQ8r34HwAENQJI6uOmaAAAAABJRU5ErkJggg==');
+
+void main() {
+  final binding = TestWidgetsFlutterBinding.ensureInitialized();
+  final fixture = ReaderWorkflowFixture(42, 6);
+  late ReaderImageServer server;
+  late HttpClient client;
+  late _ImagePages site;
+  setUp(fixture.install);
+  setUp(() async {
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    server = await ReaderImageServer.start();
+    client = ReaderSocketAccess().createHttpClient(null)..findProxy = (_) => 'DIRECT';
+    final oldSite = ehRequest;
+    final oldKeys = keyboardShortcutSetting;
+    site = _ImagePages();
+    ehRequest = site;
+    keyboardShortcutSetting = KeyboardShortcutSetting()
+      ..applyBeanConfig(jsonEncode({
+        ReadAction.reloadCurrentOnlinePage.name: [
+          ReadActionBinding.keyboard(LogicalKeyboardKey.keyR.keyId).toJson(),
+          const ReadActionBinding.mouseButton4().toJson(),
+        ]
+      }));
+    readSetting.showThumbnails.value = false;
+    addTearDown(() async {
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      ehRequest = oldSite;
+      keyboardShortcutSetting = oldKeys;
+      clearMemoryImageCache();
+      await server.close();
+    });
+  });
+
+  void testReader(String name, WidgetTesterCallback run) {
+    testWidgets(name, (tester) async {
+      final previous = debugNetworkImageHttpClientProvider;
+      debugNetworkImageHttpClientProvider = () => client;
+      try {
+        await run(tester);
+      } finally {
+        client.close(force: true);
+        debugNetworkImageHttpClientProvider = previous;
+        binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await fixture.close(tester);
+      }
+    }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
+  }
+
+  Future<void> mount(WidgetTester tester, void Function(ReadPageLogic) seed) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(960, 650);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(GetMaterialApp(
+      locale: const Locale('en', 'US'),
+      translations: LocaleText(),
+      home: const Scaffold(),
+      getPages: [
+        GetPage(
+            name: '/read',
+            page: () => const ReadPage(),
+            binding: BindingsBuilder(() {
+              final reader = ReadPageLogic(readPageInfo: Get.arguments as ReadPageInfo);
+              if (reader.state.readPageInfo.mode == ReadMode.online) {
+                for (final (index, image) in fixture.images.indexed) {
+                  reader.state.thumbnails[index] = GalleryThumbnail(href: server.url('/page/$index'), isLarge: true, thumbUrl: '');
+                  reader.state.images[index] = GalleryImage(url: image.url);
+                }
+                seed(reader);
+              }
+              Get.put<ReadPageLogic>(reader);
+            })),
+      ],
+    ));
+  }
+
+  Future<ReadPageLogic> open(WidgetTester tester, int initial, [ReadMode mode = ReadMode.online]) async {
+    final download = mode == ReadMode.downloaded ? galleryDownloadService.galleryDownloadInfos[fixture.gid] : null;
+    if (download != null) {
+      await pumpOperation(tester, download.ensureImagesLoaded());
+    }
+    Get.toNamed<void>('/read',
+        arguments: ReadPageInfo(
+          mode: mode,
+          gid: fixture.gid,
+          token: '0123456789',
+          galleryTitle: 'Field notebook',
+          initialIndex: initial,
+          galleryUrl: server.url('/gallery'),
+          pageCount: fixture.pageCount,
+          images: fixture.images,
+          downloadGallery: download,
+          readProgressRecordStorageKey: 'notebook',
+          useSuperResolution: false,
+        ));
+    await tester.pump();
+    final reader = Get.find<ReadPageLogic>();
+    await pumpUntil(tester, () => reader.state.visibleImageIndices.value.contains(initial));
+    return reader;
+  }
+
+  Future<void> close(WidgetTester tester) async {
+    Get.back<void>();
+    await pumpUntil(tester, () => !Get.isRegistered<ReadPageLogic>());
+  }
+
+  Future<void> sideButton(WidgetTester tester) async {
+    final button = await tester.createGesture(kind: PointerDeviceKind.mouse, buttons: kForwardMouseButton);
+    await button.down(tester.getCenter(find.byType(ReadPage)));
+    await button.up();
+    await button.removePointer();
+  }
+
+  File cacheFile(String url) => File(p.join(pathService.tempDir.path, cacheImageFolderName, keyToMd5(url)));
+
+  Future<ReaderImageRequest> getRequest(WidgetTester tester, String target, int count) async {
+    final matches = server.requests.where((request) => request.target == target);
+    await pumpUntil(tester, () => matches.length >= count);
+    return matches.elementAt(count - 1);
+  }
+
+  Finder body(int index) => find.byWidgetPredicate((widget) => widget is OnlineReaderBody && widget.index == index, skipOffstage: false);
+
+  Future<List<int>> pixels(WidgetTester tester, int index) async {
+    final image = find.descendant(of: body(index), matching: find.byType(ExtendedRawImage, skipOffstage: false), skipOffstage: false);
+    await pumpUntil(tester, () => image.evaluate().isNotEmpty);
+    final painted = tester.widget<ExtendedRawImage>(image).image!;
+    final data = await tester.runAsync(() => painted.toByteData(format: ui.ImageByteFormat.rawRgba));
+    return data!.buffer.asUint8List();
+  }
+
+  Future<void> startBody(WidgetTester tester, ReaderImageRequest request, int index) async {
+    request.headers(_gray.length);
+    await pumpOperation(tester, request.write(_gray.sublist(0, 8)));
+    final progress = find.descendant(of: body(index), matching: find.byType(CircularProgressIndicator, skipOffstage: false), skipOffstage: false);
+    await pumpUntil(tester, () => tester.widgetList<CircularProgressIndicator>(progress).any((indicator) => indicator.value == 8 / _gray.length));
+  }
+
+  for (final resized in [false, true]) {
+    testReader('keyboard and side button reload only the leading original sharing a ${resized ? 'resized' : 'native'} RTL image', (tester) async {
+      readSetting.enableMaxImageKilobyte.value = resized;
+      const target = '/shared.png';
+      final url = server.url(target);
+      site.url = url;
+      await mount(tester, (reader) {
+        for (final index in [4, 5]) {
+          reader.state.images[index] = GalleryImage(url: url, reloadKey: 'node-$index');
+        }
+      });
+      final reader = await open(tester, 5);
+      expect(reader.state.visibleImageIndices.value, [4, 5]);
+      final neighbor = reader.state.images[5];
+      final original = await getRequest(tester, target, 1);
+      await startBody(tester, original, 5);
+      expect(server.targets, [target]);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyR);
+      final refresh = await getRequest(tester, target, 2);
+      expect(site.calls, [(4, 'node-4', false)]);
+      await pumpOperation(tester, refresh.complete(_blue));
+      expect(await pixels(tester, 4), [42, 77, 209, 255]);
+      expect(reader.state.imageContainerSizes[5], isNull);
+      expect(cacheFile(url).readAsBytesSync(), _blue);
+
+      await pumpOperation(tester, original.write(_gray.sublist(8)));
+      expect(await pixels(tester, 5), [147, 147, 147, 255]);
+      expect(await pixels(tester, 4), [42, 77, 209, 255]);
+      expect(cacheFile(url).readAsBytesSync(), _blue);
+      final leading = find.descendant(of: body(4), matching: find.byType(ExtendedImage));
+      final key = await tester.widget<ExtendedImage>(leading).image.obtainKey(ImageConfiguration.empty);
+      final hot = PaintingBinding.instance.imageCache.putIfAbsent(key, () => throw StateError('Expected the refreshed memory entry'));
+      expect(hot, same((tester.state(leading) as ExtendedImageState).imageStreamKey));
+      await pumpUntil(tester, () => reader.state.readPageInfo.currentImageIndex == 5);
+
+      const nextNode = '/replacement.png';
+      site.url = server.url(nextNode);
+      cacheFile(site.url).writeAsBytesSync(_gray);
+      await sideButton(tester);
+      final again = await getRequest(tester, nextNode, 1);
+      expect(site.calls, [(4, 'node-4', false), (4, 'next-node', false)]);
+      await pumpOperation(tester, again.complete(_blue));
+      expect(await pixels(tester, 4), [42, 77, 209, 255]);
+      expect(await pixels(tester, 5), [147, 147, 147, 255]);
+      expect(reader.state.images[5], same(neighbor));
+      expect(cacheFile(site.url).readAsBytesSync(), _blue);
+
+      await tester.tapAt(tester.getCenter(find.byType(ReadPage)), kind: PointerDeviceKind.mouse);
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(reader.state.isMenuOpen, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyR);
+      await sideButton(tester);
+      await close(tester);
+      if (!resized) {
+        final file = File(p.join(pathService.tempDir.path, '4.png'));
+        final originalBytes = file.readAsBytesSync();
+        for (final mode in [ReadMode.local, ReadMode.archive, ReadMode.downloaded]) {
+          final offline = await open(tester, 5, mode);
+          await pumpUntil(tester, () => offline.state.imageContainerSizes[5] != null);
+          await tester.sendKeyEvent(LogicalKeyboardKey.keyR);
+          await sideButton(tester);
+          await close(tester);
+        }
+        expect(file.readAsBytesSync(), originalBytes);
+      }
+      expect(site.calls, hasLength(2));
+      expect(server.targets, [target, target, nextNode]);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testReader('jumping away closes the visible transfer, a hot return paints, and closing releases the final body', (tester) async {
+    readSetting.readDirection.value = ReadDirection.left2rightSinglePage;
+    readSetting.preloadPageCount.value = 0;
+    String target(int index) => '/jump-$index.png';
+    await mount(tester, (reader) {
+      for (final index in [0, 3, 5]) {
+        reader.state.images[index] = GalleryImage(url: server.url(target(index)));
+      }
+    });
+    final reader = await open(tester, 0);
+    final first = await getRequest(tester, target(0), 1);
+    await startBody(tester, first, 0);
+    Future<void> jump(int index) async {
+      reader.jump2ImageIndex(index);
+      await pumpUntil(tester, () => listEquals(reader.state.visibleImageIndices.value, [index]));
+    }
+
+    await jump(3);
+    await pumpOperation(tester, first.peerClosed);
+    final middle = await getRequest(tester, target(3), 1);
+    await pumpOperation(tester, middle.complete(_gray));
+    expect(await pixels(tester, 3), [147, 147, 147, 255]);
+    await jump(0);
+    final second = await getRequest(tester, target(0), 2);
+    await pumpOperation(tester, second.complete(_blue));
+    expect(await pixels(tester, 0), [42, 77, 209, 255]);
+    await jump(3);
+    expect(await pixels(tester, 3), [147, 147, 147, 255]);
+    await jump(0);
+    expect(await pixels(tester, 0), [42, 77, 209, 255]);
+    await jump(5);
+    final last = await getRequest(tester, target(5), 1);
+    await startBody(tester, last, 5);
+    await close(tester);
+    await pumpOperation(tester, last.peerClosed);
+    expect(cacheFile(server.url(target(5))).existsSync(), isFalse);
+    expect(server.targets, [target(0), target(3), target(0), target(5)]);
+    expect(site.calls, isEmpty);
+  });
+
+  for (final coverRoute in [false, true]) {
+    testReader('${coverRoute ? 'covering the route' : 'hiding the window'} suspends visible and unseen work, and restores only visible pages', (tester) async {
+      readSetting.preloadPageCount.value = 2;
+      const visible = '/visible.png';
+      const preload = '/unseen.png';
+      final pending = site.pending = Completer<GalleryImage>();
+      site.url = fixture.images[3].url;
+      try {
+        await mount(tester, (reader) {
+          reader.state.images[1] = GalleryImage(url: server.url(visible));
+          reader.state.images[2] = GalleryImage(url: server.url(preload));
+          reader.state.images[3] = null;
+        });
+        final reader = await open(tester, 0);
+        final first = await getRequest(tester, visible, 1);
+        final unseen = await getRequest(tester, preload, 1);
+        await startBody(tester, first, 1);
+        await startBody(tester, unseen, 2);
+        await pumpUntil(tester, () => reader.state.imageContainerSizes[0] != null && site.calls.isNotEmpty);
+        expect(reader.state.visibleImageIndices.value, [0, 1]);
+        final completed = await pixels(tester, 0);
+        final parse = site.tokens.single;
+        binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        expect(reader.isOnlinePageVisible(1), isTrue);
+        expect(parse.isCancelled, isFalse);
+        if (coverRoute) {
+          showDialog<void>(context: tester.element(find.byType(ReadPage)), builder: (_) => const AlertDialog(content: Text('Cover')));
+          await tester.pump();
+        } else {
+          binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        }
+        expect(parse.isCancelled, isTrue);
+        await pumpOperation(tester, first.peerClosed);
+        await pumpOperation(tester, unseen.peerClosed);
+        expect(reader.isOnlinePageVisible(1), isFalse);
+        pending.complete(GalleryImage(url: server.url('/late.png')));
+        site.pending = null;
+        if (!coverRoute) {
+          binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+          expect(reader.isOnlinePageVisible(1), isFalse);
+          binding.handleAppLifecycleStateChanged(AppLifecycleState.detached);
+          expect(reader.isOnlinePageVisible(1), isFalse);
+        }
+        await tester.pump(const Duration(seconds: 26));
+        expect(server.targets, unorderedEquals([visible, preload]));
+        expect(reader.state.images[3], isNull);
+        if (coverRoute) {
+          Navigator.of(tester.element(find.byType(AlertDialog))).pop();
+          await tester.pump(const Duration(milliseconds: 350));
+        }
+        binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+
+        final second = await getRequest(tester, visible, 2);
+        await pumpOperation(tester, second.complete(_blue));
+        expect(await pixels(tester, 1), [42, 77, 209, 255]);
+        expect(await pixels(tester, 0), completed);
+        expect(server.targets, unorderedEquals([visible, visible, preload]));
+        expect(site.calls, hasLength(1));
+        reader.jump2ImageIndex(2);
+        await pumpUntil(tester, () => listEquals(reader.state.visibleImageIndices.value, [2, 3]));
+        final returned = await getRequest(tester, preload, 2);
+        await startBody(tester, returned, 2);
+        await pumpUntil(tester, () => reader.state.imageContainerSizes[3] != null);
+        expect(site.calls, [(3, null, true), (3, null, true)]);
+        await close(tester);
+        await pumpOperation(tester, returned.peerClosed);
+        expect(cacheFile(server.url(preload)).existsSync(), isFalse);
+        expect(server.targets, unorderedEquals([visible, visible, preload, preload]));
+        expect(tester.takeException(), isNull);
+      } finally {
+        if (!pending.isCompleted) {
+          pending.complete(GalleryImage(url: site.url));
+        }
+      }
+    });
+  }
+}
+
+class _ImagePages extends EHRequest {
+  late String url;
+  Completer<GalleryImage>? pending;
+  final calls = <(int, String?, bool)>[];
+  final tokens = <CancelToken>[];
+
+  @override
+  Future<T> requestImagePage<T>(String href,
+      {String? reloadKey, CancelToken? cancelToken, bool useCacheIfAvailable = true, required HtmlParser<T> parser}) async {
+    calls.add((int.parse(Uri.parse(href).pathSegments.last), reloadKey, useCacheIfAvailable));
+    tokens.add(cancelToken!);
+    return (await pending?.future ?? GalleryImage(url: url, reloadKey: 'next-node')) as T;
+  }
+}

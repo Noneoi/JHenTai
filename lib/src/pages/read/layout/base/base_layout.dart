@@ -7,6 +7,7 @@ import 'package:jhentai/src/setting/read_setting.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
 import '../../../../config/ui_config.dart';
+import '../../../../network/online_reader_image.dart';
 import '../../../../service/gallery_download/gallery_download_service.dart';
 import '../../../../service/super_resolution_service.dart';
 import '../../../../service/log.dart';
@@ -190,10 +191,9 @@ abstract class BaseLayout extends StatelessWidget {
           galleryImage: image,
           containerWidth: logic.readPageState.imageContainerSizes[index]?.width ?? logic.getPlaceHolderSize(index).width,
           containerHeight: logic.readPageState.imageContainerSizes[index]?.height ?? logic.getPlaceHolderSize(index).height,
-          clearMemoryCacheWhenDispose: true,
           loadingProgressWidgetBuilder: (double progress) => _loadingProgressWidgetBuilder(index, progress),
           failedWidgetBuilder: (ExtendedImageState state) => _failedWidgetBuilder(index, state),
-          completedWidgetBuilder: (state) => _onImageDecoded(index, state),
+          completedWidgetBuilder: (state) => _onImageDecoded(index, state, load: load),
           decodedImageBuilder: _decodedImageBuilder(index),
           animateOnlyWhenVisible: true,
           maxBytes: readSetting.enableMaxImageKilobyte.isTrue ? readSetting.maxImageKilobyte.toInt() * 1024 : null,
@@ -231,7 +231,7 @@ abstract class BaseLayout extends StatelessWidget {
     );
   }
 
-  Widget? _onImageDecoded(int index, ExtendedImageState imageState) {
+  Widget? _onImageDecoded(int index, ExtendedImageState imageState, {OnlineReaderImageLoad? load}) {
     final sizes = readPageState.imageContainerSizes;
     final frame = imageState.extendedImageInfo;
     if (frame == null || sizes[index] != null) {
@@ -242,7 +242,7 @@ abstract class BaseLayout extends StatelessWidget {
     final source = readPageState.readPageInfo.mode == ReadMode.online ? readPageState.images[index] : null;
     final imageSize = Size(frame.image.width.toDouble(), frame.image.height.toDouble());
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (logic.isClosed || readPageLogic.isClosed || !identical(sizes, readPageState.imageContainerSizes) || sizes[index] != null) {
+      if (logic.isClosed || readPageLogic.isClosed || load?.isCancelled == true || !identical(sizes, readPageState.imageContainerSizes) || sizes[index] != null) {
         return;
       }
       if (imageState case State(mounted: false)) {

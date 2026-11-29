@@ -12,6 +12,8 @@ import 'package:path/path.dart' as path;
 // ignore: depend_on_referenced_packages
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
+import 'fixtures/reader_image_server.dart';
+
 const _idle = Duration(milliseconds: 240);
 const _wait = Duration(seconds: 5);
 final _png = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGOY/B8AAigBk9fAOzkAAAAASUVORK5CYII=');
@@ -20,14 +22,14 @@ final _otherPng = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAA
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  late _ImageServer server;
+  late ReaderImageServer server;
   late Directory cache;
   late HttpClient client;
 
   setUp(() async {
-    server = await _ImageServer.start();
+    server = await ReaderImageServer.start();
     cache = await Directory.systemTemp.createTemp('jhentai-reader-test-');
-    client = _SocketAccess().createHttpClient(null)
+    client = ReaderSocketAccess().createHttpClient(null)
       ..autoUncompress = false
       ..findProxy = (_) => 'DIRECT';
 
@@ -83,7 +85,7 @@ void main() {
   });
 
   test('suspending a prefetch during redirected headers discards the late body', () async {
-    final redirectTarget = await _ImageServer.start();
+    final redirectTarget = await ReaderImageServer.start();
     addTearDown(redirectTarget.close);
     final url = server.url('/leave-redirect.png');
     final owner = location(visible: false);
@@ -585,94 +587,6 @@ class _ControlledDecodeProvider extends OnlineReaderImageProvider {
   }
 }
 
-class _ImageServer {
-  _ImageServer(this._server) {
-    _server.listen(_accept);
-  }
-
-  static Future<_ImageServer> start() async => _ImageServer(await ServerSocket.bind(InternetAddress.loopbackIPv4, 0));
-
-  final ServerSocket _server;
-  final _requests = StreamController<_ImageRequest>();
-  late final _incoming = StreamIterator(_requests.stream);
-  final _sockets = <Socket>{};
-  final targets = <String>[];
-
-  int get port => _server.port;
-
-  String url(String target) => 'http://127.0.0.1:${_server.port}$target';
-
-  void _accept(Socket socket) {
-    _sockets.add(socket);
-    final closed = Completer<void>();
-    void peerClosed() {
-      if (!closed.isCompleted) {
-        closed.complete();
-      }
-      _sockets.remove(socket);
-      socket.destroy();
-    }
-
-    var pending = '';
-    socket.listen(
-      (bytes) {
-        pending += ascii.decode(bytes);
-        const endOfHeader = '\r\n\r\n';
-        var end = pending.indexOf(endOfHeader);
-        while (end >= 0) {
-          final target = pending.substring(0, pending.indexOf('\r\n')).split(' ')[1];
-          pending = pending.substring(end + endOfHeader.length);
-          end = pending.indexOf(endOfHeader);
-          targets.add(target);
-          _requests.add(_ImageRequest(target, socket, closed.future));
-        }
-      },
-      onError: (Object error, StackTrace stack) => peerClosed(),
-      onDone: peerClosed,
-    );
-  }
-
-  Future<_ImageRequest> next() async {
-    if (!await _incoming.moveNext().timeout(_wait, onTimeout: () => throw TimeoutException('Waiting for a GET after $targets', _wait))) {
-      throw StateError('Loopback server stopped before the next GET');
-    }
-    return _incoming.current;
-  }
-
-  Future<void> close() async {
-    for (final socket in _sockets.toList()) {
-      socket.destroy();
-    }
-    await _server.close();
-    await _incoming.cancel();
-    unawaited(_requests.close());
-  }
-}
-
-class _ImageRequest {
-  const _ImageRequest(this.target, this.socket, this.peerClosed);
-
-  final String target;
-  final Socket socket;
-  final Future<void> peerClosed;
-
-  void headers(int length, {String status = '200 OK', String extra = ''}) {
-    socket.add(ascii.encode('HTTP/1.1 $status\r\nContent-Length: $length\r\nContent-Type: image/png\r\n$extra\r\n'));
-  }
-
-  Future<void> flush() => socket.flush();
-
-  Future<void> write(List<int> bytes) {
-    socket.add(bytes);
-    return flush();
-  }
-
-  Future<void> complete(List<int> bytes) {
-    headers(bytes.length);
-    return write(bytes);
-  }
-}
-
 class _TemporaryPathProvider extends PathProviderPlatform {
   _TemporaryPathProvider(this.path);
 
@@ -681,5 +595,3 @@ class _TemporaryPathProvider extends PathProviderPlatform {
   @override
   Future<String> getTemporaryPath() async => path;
 }
-
-class _SocketAccess extends HttpOverrides {}

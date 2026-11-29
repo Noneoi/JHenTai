@@ -7,7 +7,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:get/get.dart';
-import 'package:path/path.dart' as path;
 import 'package:jhentai/src/config/ui_config.dart';
 import 'package:jhentai/src/extension/widget_extension.dart';
 import 'package:jhentai/src/model/gallery_image.dart';
@@ -18,7 +17,6 @@ import 'dart:io' as io;
 import 'dart:ui' as ui;
 
 import '../network/online_reader_image.dart';
-import '../service/path_service.dart';
 import '../service/gallery_download/download_path_resolver.dart';
 import '../service/gallery_download/gallery_download_service.dart';
 
@@ -128,24 +126,6 @@ class _EHImageState extends State<EHImage> {
   // after the image scrolls back into view.
   late final EHImageAnimationGate _gate = EHImageAnimationGateRegistry.gateFor(_imageKey);
 
-  ImageProvider? _onlineReaderProvider;
-
-  @override
-  void dispose() {
-    final provider = _onlineReaderProvider;
-    if (provider != null && widget.clearMemoryCacheWhenDispose && widget.onlineReaderLoad?.isCancelled == false) {
-      // Both reader cache keys resolve synchronously. A superseded widget must
-      // never evict a newer request for the same URL when it is unmounted.
-      provider.obtainKey(ImageConfiguration.empty).then((key) {
-        final cache = PaintingBinding.instance.imageCache;
-        if (cache.statusForKey(key).keepAlive) {
-          cache.evict(key, includeLive: false);
-        }
-      });
-    }
-    super.dispose();
-  }
-
   String get _imageKey => widget.galleryImage.path ?? widget.galleryImage.url;
 
   @override
@@ -243,9 +223,6 @@ class _EHImageState extends State<EHImage> {
       provider = ExtendedResizeImage.resizeIfNeeded(provider: ExtendedNetworkImageProvider(url, cache: true, printError: kDebugMode), maxBytes: widget.maxBytes);
     }
 
-    if (load != null) {
-      _onlineReaderProvider = provider;
-    }
     return ExtendedImage(
       key: load == null ? null : ObjectKey(load),
       image: provider,
@@ -259,6 +236,7 @@ class _EHImageState extends State<EHImage> {
       clearMemoryCacheWhenDispose: load == null && widget.clearMemoryCacheWhenDispose,
       loadStateChanged: (ExtendedImageState state) {
         if (load?.isCancelled == true) {
+          state.returnLoadStateChangedWidget = true;
           return const SizedBox.shrink();
         }
         switch (state.extendedImageLoadState) {
@@ -555,20 +533,6 @@ class _GateExtendedFileImageProvider extends ExtendedFileImageProvider {
   Future<ui.Codec> instantiateImageCodec(Uint8List data, ImageDecoderCallback decode) async {
     final ui.Codec codec = await super.instantiateImageCodec(data, decode);
     return codec.frameCount > 1 ? _PausableCodec(codec, gate) : codec;
-  }
-}
-
-/// The reader uses this gated provider for both still and animated online pages.
-Future<void> evictOnlineReaderImage(String url, {int? maxBytes}) async {
-  final provider = _GateExtendedNetworkImageProvider(galleryImageDisplayUrl(url), cache: true, gate: EHImageAnimationGateRegistry.gateFor(url));
-  await provider.imageProvider(maxBytes: maxBytes).evict();
-  for (final cacheUrl in {galleryImageDisplayUrl(url), url}) {
-    final file = io.File(path.join(pathService.tempDir.path, cacheImageFolderName, keyToMd5(cacheUrl)));
-    try {
-      await file.delete();
-    } on io.PathNotFoundException {
-      // A pending or uncached page has no completed disk entry.
-    }
   }
 }
 

@@ -614,7 +614,6 @@ class zh_CN {
       'pressAnyKeyOrMouseSideButton': '按下任意键或鼠标侧键...',
       'reloadCurrentOnlinePage': '重新加载当前在线页',
       'reloadCurrentOnlinePageHint': '重新加载阅读顺序中的第一张可见原页。两页都可见时，从右向左读选右页，从左向右读选左页。',
-      'reloadCurrentOnlinePageCacheError': '未能清除本页缓存，点按重试。',
       'mouseButton4Name': '鼠标前进键',
       'mouseButton5Name': '鼠标后退键',
       'toLeft': '向左翻页',
