@@ -25,7 +25,7 @@ class ThumbnailsPageState with Scroll2TopStateMixin {
 
   void insertGroup(ThumbnailGroup group, {required bool previous}) {
     final images = group.images.where((entry) => _loadedIndices.add(entry.imageIndex)).toList();
-    final visibleGroup = images.length == group.images.length ? group : ThumbnailGroup(group.index, images);
+    final visibleGroup = images.length == group.images.length ? group : ThumbnailGroup(group.index, images, range: group.range);
     if (previous) {
       groups.insert(0, visibleGroup);
     } else {

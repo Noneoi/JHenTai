@@ -1,5 +1,4 @@
 import 'gallery_image.dart';
-import 'gallery_thumbnail.dart';
 import 'thumbnail_group.dart';
 
 import '../service/gallery_download/gallery_download_service.dart' show GalleryDownloadInfo;
@@ -47,8 +46,8 @@ class ReadPageInfo {
 
   String readProgressRecordStorageKey;
 
-  /// First group from the detail page that resolved an online image link.
-  final List<GalleryThumbnail>? initialThumbnails;
+  /// Groups already identified for this online edition by the detail page.
+  final GalleryThumbnailGroups? thumbnailGroups;
   /// Known original page indices from a single-page link or a thumbnail selection.
   final List<NumberedThumbnail>? resolvedThumbnails;
 
@@ -75,7 +74,7 @@ class ReadPageInfo {
     this.isOriginal = false,
     required this.readProgressRecordStorageKey,
     this.images,
-    this.initialThumbnails,
+    this.thumbnailGroups,
     this.resolvedThumbnails,
     required this.useSuperResolution,
     this.readDirection,

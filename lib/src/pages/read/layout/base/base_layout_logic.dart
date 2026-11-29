@@ -14,7 +14,6 @@ import 'package:get/get_navigation/get_navigation.dart';
 import 'package:get/get_rx/get_rx.dart';
 import 'package:get/get_state_manager/get_state_manager.dart';
 import 'package:get/get_utils/get_utils.dart';
-import 'package:jhentai/src/consts/eh_consts.dart';
 import 'package:jhentai/src/extension/get_logic_extension.dart';
 import 'package:jhentai/src/network/eh_request.dart';
 import 'package:jhentai/src/service/gallery_download/download_path_resolver.dart';
@@ -802,23 +801,13 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
   }
 
   void copyEHPageUrl(int index) {
-    String? pageUrl;
-
-    if (readPageState.thumbnails[index] != null) {
-      pageUrl = readPageState.thumbnails[index]!.replacedMPVHref(index + 1);
-    }
-
-    if (pageUrl == null && readPageState.images[index]?.imageHash != null && readPageState.readPageInfo.gid != null) {
-      bool isEX = readPageState.readPageInfo.galleryUrl?.contains(EHConsts.EXIndex) == true;
-      pageUrl = (isEX ? EHConsts.EXIndex : EHConsts.EHIndex) + '/s/${readPageState.images[index]!.imageHash}/${readPageState.readPageInfo.gid}-${index + 1}';
-    }
-
-    if (pageUrl == null) {
+    final page = readPageState.originalPageUrl(index);
+    if (page == null) {
       toast('failed'.tr);
       return;
     }
 
-    FlutterClipboard.copy(pageUrl).then((_) => toast('hasCopiedToClipboard'.tr));
+    FlutterClipboard.copy(page.url).then((_) => toast('hasCopiedToClipboard'.tr));
   }
 
   /// Compute image container size when we haven't parsed image's size

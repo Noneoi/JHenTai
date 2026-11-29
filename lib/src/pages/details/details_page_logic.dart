@@ -19,7 +19,6 @@ import 'package:jhentai/src/mixin/login_required_logic_mixin.dart';
 import 'package:jhentai/src/model/gallery.dart';
 import 'package:jhentai/src/model/gallery_comment.dart';
 import 'package:jhentai/src/model/gallery_tag.dart';
-import 'package:jhentai/src/model/gallery_thumbnail.dart';
 import 'package:jhentai/src/model/gallery_url.dart';
 import 'package:jhentai/src/model/read_page_info.dart';
 import 'package:jhentai/src/network/eh_request.dart';
@@ -104,8 +103,6 @@ class DetailsPageArgument {
 typedef LinkedGalleryPage = ({
   GalleryImagePageUrl page,
   GalleryDownloadInfo? download,
-  List<GalleryThumbnail>? firstGroup,
-  ThumbnailGroup? targetGroup,
 });
 
 /// Relayout can rebuild the detail route with the same arguments. Consume its page only once.
@@ -113,13 +110,8 @@ class LinkedDetailsPageArgument extends DetailsPageArgument {
   LinkedGalleryPage? pendingRead;
   bool _claimed = false;
 
-  LinkedDetailsPageArgument(GalleryImagePageUrl link, GalleryDetailsResponse info, {ThumbnailGroup? linkedGroup, GalleryDownloadInfo? download})
-      : pendingRead = (
-          page: link,
-          download: download,
-          firstGroup: download == null ? List.of(info.galleryDetails.thumbnails, growable: false) : null,
-          targetGroup: linkedGroup,
-        ),
+  LinkedDetailsPageArgument(GalleryImagePageUrl link, GalleryDetailsResponse info, {GalleryDownloadInfo? download})
+      : pendingRead = (page: link, download: download),
         super(galleryUrl: info.galleryDetails.galleryUrl, detailsPageInfo: info);
 }
 
@@ -201,6 +193,7 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
         }
       } finally {
         argument.pendingRead = null;
+        updateSafely([thumbnailsId]);
       }
       return;
     }
@@ -366,6 +359,12 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
   }
 
   Future<void> loadMoreThumbnails() async {
+    final route = _route;
+    final argument = route?.settings.arguments;
+    // A short preview can lay out its last tile while the linked reader is opening above it.
+    if (route != null && (!isRouteVisible(route) || (argument is LinkedDetailsPageArgument && argument.pendingRead != null))) {
+      return;
+    }
     final gallery = state.galleryDetails;
     if (gallery == null || state.loadingThumbnailsState == LoadingState.loading || state.loadingThumbnailsState == LoadingState.noMore) {
       return;
@@ -1210,13 +1209,13 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
           galleryUrl: gallery?.galleryUrl ?? state.galleryUrl.url,
           initialIndex: index,
           pageCount: count,
-          initialThumbnails: linked?.firstGroup,
-          resolvedThumbnails: linked?.targetGroup?.images ?? thumbnails,
+          thumbnailGroups: gallery == null ? state.galleryDetails?.thumbnailGroups : null,
+          resolvedThumbnails: thumbnails,
           readProgressRecordStorageKey: state.galleryUrl.gid.toString(),
           useSuperResolution: gallery != null && superResolutionService.get(gallery.gid, SuperResolutionType.gallery) != null,
           readDirection: _detectWebtoonReadDirection(),
         ),
-      )?.whenComplete(() => Future.delayed(const Duration(milliseconds: 800))).whenComplete(() => updateSafely([readButtonId]));
+      )?.whenComplete(() => Future.delayed(const Duration(milliseconds: 800))).whenComplete(() => updateSafely([readButtonId, thumbnailsId]));
     } finally {
       stopWatching();
     }
@@ -1230,7 +1229,7 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
     }
     final image = gallery.images?.elementAtOrNull(index);
     final hash = image?.imageHash;
-    if (hash != null && hash.isNotEmpty && !hash.startsWith(link.imageToken)) {
+    if (hash != null && hash.isNotEmpty && GalleryImagePageUrl.tokenFromHash(hash) != link.imageToken) {
       return false;
     }
     if (image == null) {

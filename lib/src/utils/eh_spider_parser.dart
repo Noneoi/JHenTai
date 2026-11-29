@@ -16,7 +16,6 @@ import 'package:jhentai/src/model/gallery_detail.dart';
 import 'package:jhentai/src/model/gallery_hh_archive.dart';
 import 'package:jhentai/src/model/gallery_hh_info.dart';
 import 'package:jhentai/src/model/gallery_image.dart';
-import 'package:jhentai/src/model/gallery_image_page_url.dart';
 import 'package:jhentai/src/model/gallery_note.dart';
 import 'package:jhentai/src/model/gallery_page.dart';
 import 'package:jhentai/src/model/gallery_stats.dart';
@@ -324,6 +323,7 @@ class EHSpiderParser {
     String? uploader = document.querySelector('#gdn > a')?.text;
     String publishTime = document.querySelector('#gdd > table > tbody > tr > .gdt2')?.text ?? '';
     bool isExpunged = (document.querySelector('#gdd > table > tbody > tr:nth-child(2) > .gdt2')?.text ?? '').contains('Expunged');
+    final preview = _thumbnailRange(document);
 
     GalleryDetail galleryDetail = GalleryDetail(
       galleryUrl: galleryUrl,
@@ -353,6 +353,9 @@ class EHSpiderParser {
       comments: _parseGalleryDetailsComments(document.querySelectorAll('#cdiv > .c1')),
       thumbnails: _detailPageDocument2Thumbnails(document),
       thumbnailsPageCount: _detailPageDocument2ThumbnailsPageCount(document),
+      previewRange: preview != null && preview.count == pageCount && preview.first == 0 && preview.last >= 0 && preview.last < pageCount
+          ? (first: preview.first, last: preview.last)
+          : null,
     );
 
     String script = document.querySelector('.gm')?.previousElementSibling?.previousElementSibling?.text ?? '';
@@ -412,17 +415,24 @@ class EHSpiderParser {
     return _detailPageDocument2Thumbnails(document);
   }
 
+  static final _showingImages = RegExp(r'Showing (\d+) - (\d+) of (\d+) images');
+
+  static ({int first, int last, int count})? _thumbnailRange(Document document) {
+    final description = document.querySelector('.gtb > .gpc')?.text.replaceAll(',', '');
+    final match = description == null ? null : _showingImages.firstMatch(description);
+    return match == null ? null : (first: int.parse(match[1]!) - 1, last: int.parse(match[2]!) - 1, count: int.parse(match[3]!));
+  }
+
   static DetailPageInfo detailPage2RangeAndThumbnails(Headers headers, dynamic data) {
-    Document document = parse(data as String);
-
-    /// eg1. Showing 161 - 200 of 1,034 images
-    String desc = document.querySelector('.gtb > .gpc')!.text.replaceAll(',', '');
-    RegExpMatch match = RegExp(r'Showing (\d+) - (\d+) of (\d+) images').firstMatch(desc)!;
-
+    final document = parse(data as String);
+    final range = _thumbnailRange(document);
+    if (range == null) {
+      throw const FormatException('Missing thumbnail range');
+    }
     return DetailPageInfo(
-      imageNoFrom: int.parse(match.group(1)!) - 1,
-      imageNoTo: int.parse(match.group(2)!) - 1,
-      imageCount: int.parse(match.group(3)!),
+      imageNoFrom: range.first,
+      imageNoTo: range.last,
+      imageCount: range.count,
       currentPageNo: int.parse(document.querySelector('.ptds > a')!.text),
       pageCount: _detailPageDocument2ThumbnailsPageCount(document),
       thumbnails: _detailPageDocument2Thumbnails(document),
@@ -1511,8 +1521,10 @@ class EHSpiderParser {
       String style = div?.attributes['style'] ?? '';
       String thumbUrl = RegExp(r'url\((.+)\)').firstMatch(style)!.group(1)!;
       if (thumbUrl.startsWith('/')) {
-        GalleryImagePageUrl galleryImagePageUrl = GalleryImagePageUrl.parse(href);
-        thumbUrl = (galleryImagePageUrl.isEH ? EHConsts.EHIndex : EHConsts.EXIndex) + thumbUrl;
+        final page = Uri.tryParse(href);
+        if (page != null && page.scheme == 'https' && (page.host == 'e-hentai.org' || page.host == 'exhentai.org')) {
+          thumbUrl = page.resolve(thumbUrl).toString();
+        }
       }
       double? offset = double.tryParse(RegExp(r'\) -(\d+)?px ').firstMatch(style)?.group(1) ?? '');
       return GalleryThumbnail(

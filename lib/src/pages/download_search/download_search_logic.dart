@@ -46,6 +46,7 @@ class DownloadSearchLogic extends GetxController with UpdateGlobalGalleryStatusL
   late final ScrollController scrollController;
 
   LoadingState loadingState = LoadingState.idle;
+  int _readRequest = 0;
 
   @override
   Future<void> onInit() async {
@@ -107,6 +108,7 @@ class DownloadSearchLogic extends GetxController with UpdateGlobalGalleryStatusL
     List<GallerySearchVO> galleries = galleryDownloadService.galleries
         .map(
           (g) => GallerySearchVO(
+            download: g,
             gid: g.gid,
             token: g.token,
             title: g.title,
@@ -245,44 +247,39 @@ class DownloadSearchLogic extends GetxController with UpdateGlobalGalleryStatusL
     await localConfigService.write(configKey: ConfigEnum.downloadSearchPageType, value: state.searchType.code.toString());
   }
 
-  Future<void> goToGalleryReadPage(GallerySearchVO gallery) async {
-    final download = galleryDownloadService.galleryDownloadInfos[gallery.gid];
-    if (download == null) {
+  Future<void> goToGalleryReadPage(GalleryDownloadInfo download, ModalRoute<dynamic>? source) async {
+    final request = ++_readRequest;
+    if (source == null || !isRouteVisible(source) || !identical(galleryDownloadService.galleryDownloadInfos[download.gid], download)) {
       return;
     }
 
     if (readSetting.useThirdPartyViewer.isTrue && readSetting.thirdPartyViewerPath.value != null) {
       openThirdPartyViewer(DownloadPathResolver.computeGalleryDownloadAbsolutePath(download.toGalleryDownloadedData()));
-    } else {
-      String? string = await localConfigService.read(configKey: ConfigEnum.readIndexRecord, subConfigKey: gallery.gid.toString());
-      int readIndexRecord = (string == null ? 0 : (int.tryParse(string) ?? 0));
+      return;
+    }
 
-      /// Ensure image list is resident before entering read page.
-      await download.ensureImagesLoaded();
-
-      ReadDirection? readDirection = isWebtoonGalleryFromTagDataList(gallery.tags) ? ReadDirection.top2bottomList : null;
-
-      toRoute(
-        Routes.read,
-        arguments: ReadPageInfo(
-          mode: ReadMode.downloaded,
-          downloadGallery: download,
-          gid: gallery.gid,
-          token: gallery.token,
-          galleryTitle: gallery.title,
-          galleryUrl: gallery.galleryUrl,
-          initialIndex: readIndexRecord,
-          readProgressRecordStorageKey: gallery.gid.toString(),
-          pageCount: download.pageCount,
-          useSuperResolution: superResolutionService.get(gallery.gid, SuperResolutionType.gallery) != null,
-          readDirection: readDirection,
-          adjacentGalleryFinder: (bool next) => findAdjacentDownloadedGallery(gallery.gid, next),
-        ),
-      );
+    final stopWatching = RouteDepartureObserver.watch(source, () => _readRequest++);
+    try {
+      int? initialIndex;
+      if (!GetPlatform.isMacOS || download.downloadProgress.downloadStatus != DownloadStatus.downloaded) {
+        final raw = await localConfigService.read(configKey: ConfigEnum.readIndexRecord, subConfigKey: download.gid.toString());
+        initialIndex = int.tryParse(raw ?? '') ?? 0;
+      }
+      final info = await buildDownloadedGalleryReadPageInfo(download, initialIndex: initialIndex);
+      final closing = FullScreenPageObserver.readerClosed;
+      if (closing != null) {
+        await closing;
+      }
+      if (!isClosed && request == _readRequest && isRouteVisible(source) && identical(galleryDownloadService.galleryDownloadInfos[download.gid], download)) {
+        toRoute(Routes.read, arguments: info);
+      }
+    } finally {
+      stopWatching();
     }
   }
 
   Future<void> goToArchiveReadPage(ArchiveSearchVO archive) async {
+    _readRequest++;
     if (archiveDownloadService.archiveDownloadInfos[archive.gid]?.archiveStatus != ArchiveStatus.completed) {
       return;
     }

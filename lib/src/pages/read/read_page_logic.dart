@@ -134,6 +134,7 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   final int normalPriority = 10000;
 
   final _hrefParses = <int, CancelToken>{};
+  final _thumbnailResponses = <int, Future<DetailPageInfo?>>{};
   final _urlParses = <int, CancelToken>{};
   // A parse may resume after leaving the viewport. The body refresh survives
   // successful parsing and remounts of the same original page.
@@ -511,13 +512,14 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
     }
 
     final token = _hrefParses[index] = CancelToken();
+    final retryMissing = state.parseImageHrefsStates[index] == LoadingState.error;
     state.parseImageHrefsStates[index] = LoadingState.loading;
     updateSafely(['$parseImageHrefsStateId::$index']);
 
     /// limit the rate of parsing to decrease the lagging of build
     executor.scheduleTask(normalPriority, () async {
       try {
-        await _parseImageHref(index, token);
+        await _parseImageHref(index, token, retryMissing: retryMissing);
       } finally {
         if (identical(_hrefParses[index], token)) {
           _hrefParses.remove(index);
@@ -526,79 +528,78 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
     });
   }
 
-  Future<void> _parseImageHref(int index, CancelToken token) async {
+  Future<void> _parseImageHref(int index, CancelToken token, {required bool retryMissing}) async {
     if (token.isCancelled) {
       return;
     }
     log.trace('Begin to load Thumbnail $index with page size: ${state.thumbnailsCountPerPage}');
 
-    int requestPageIndex = index ~/ state.thumbnailsCountPerPage;
-
-    DetailPageInfo detailPageInfo;
     try {
-      detailPageInfo = await retry(
-        () {
-          if (token.isCancelled) {
-            throw token.cancelError!;
-          }
-          return ehRequest.requestDetailPage(
-            galleryUrl: state.readPageInfo.galleryUrl!,
-            thumbnailsPageIndex: requestPageIndex,
-            cancelToken: token,
-            parser: EHSpiderParser.detailPage2RangeAndThumbnails,
-          );
-        },
-        maxAttempts: 3,
-        retryIf: (e) => !token.isCancelled && e is DioException,
-        onRetry: (e) => log.error('Get thumbnails error!', (e as DioException).errorMsg),
+      final group = await state.thumbnailGroups.resolve(
+        index,
+        state.thumbnailsCountPerPage,
+        (groupIndex) => _requestThumbnailGroup(groupIndex, token, refresh: retryMissing),
+        refreshMissing: retryMissing,
+        onLoaded: (group) => state.addThumbnails(group.images),
       );
-    } on DioException catch (_) {
       if (token.isCancelled) {
+        return;
+      }
+      state.thumbnails[index] ??= group?.imageAt(index);
+      if (state.thumbnails[index] != null) {
+        state.parseImageHrefsStates[index] = LoadingState.idle;
+        updateSafely(['$onlineImageId::$index']);
         return;
       }
       state.parseImageHrefErrorMsg = 'parsePageFailed'.tr;
-      state.parseImageHrefsStates[index] = LoadingState.error;
-      update(['$parseImageHrefsStateId::$index']);
-      return;
-    } on EHSiteException catch (e) {
+    } catch (error, stack) {
       if (token.isCancelled) {
         return;
       }
-      state.parseImageHrefErrorMsg = e.message;
-      state.parseImageHrefsStates[index] = LoadingState.error;
-      update(['$parseImageHrefsStateId::$index']);
-      return;
+      log.error('Get thumbnails error!', error, stack);
+      state.parseImageHrefErrorMsg = error is EHSiteException ? error.message : 'parsePageFailed'.tr;
     }
+    state.parseImageHrefsStates[index] = LoadingState.error;
+    updateSafely(['$parseImageHrefsStateId::$index']);
+  }
 
-    if (token.isCancelled) {
-      return;
-    }
-
-    /// some gallery's [thumbnailsCountPerPage] is not equal to default setting, we need to compute and update it.
-    /// For example, default setting is 40, but some galleries' thumbnails has only high quality thumbnails, which results in 20.
-    bool thumbnailsCountPerPageChanged = state.thumbnailsCountPerPage != detailPageInfo.thumbnailsCountPerPage;
-    state.thumbnailsCountPerPage = detailPageInfo.thumbnailsCountPerPage;
-
-    for (int i = detailPageInfo.imageNoFrom; i <= detailPageInfo.imageNoTo; i++) {
-      state.thumbnails[i] = detailPageInfo.thumbnails[i - detailPageInfo.imageNoFrom];
-    }
-
-    /// If we changed profile setting in EH site and have cached in JHenTai, we need to remove the cache to get the latest page info before re-parsing
-    if (state.thumbnails[index] == null) {
-      log.download(
-        'Parse image hrefs error, thumbnails count per page is not equal to default setting, parse again. Thumbnails count per page: ${detailPageInfo.thumbnailsCountPerPage}, changed: $thumbnailsCountPerPageChanged',
-      );
-      await ehRequest.removeCacheByGalleryUrlAndPage(state.readPageInfo.galleryUrl!, requestPageIndex);
-      if (token.isCancelled) {
-        return;
+  Future<DetailPageInfo?> _requestThumbnailGroup(int groupIndex, CancelToken token, {required bool refresh}) async {
+    // Adjacent original pages often discover the same thumbnail group in one frame.
+    while (!token.isCancelled) {
+      final pending = _thumbnailResponses.putIfAbsent(groupIndex, () {
+        final response = retry(
+          () {
+            if (token.isCancelled) {
+              throw token.cancelError!;
+            }
+            return ehRequest.requestDetailPage<DetailPageInfo>(
+              galleryUrl: state.readPageInfo.galleryUrl!,
+              thumbnailsPageIndex: groupIndex,
+              useCacheIfAvailable: !refresh,
+              cancelToken: token,
+              parser: EHSpiderParser.detailPage2RangeAndThumbnails,
+            );
+          },
+          maxAttempts: 3,
+          retryIf: (e) => !token.isCancelled && e is DioException,
+          onRetry: (e) => log.error('Get thumbnails error!', (e as DioException).errorMsg),
+        );
+        return Future.any<DetailPageInfo?>([response, token.whenCancel.then((_) => null)]).onError<DioException>((error, stack) {
+          if (token.isCancelled) {
+            return null;
+          }
+          Error.throwWithStackTrace(error, stack);
+        }).whenComplete(() {
+          _thumbnailResponses.remove(groupIndex);
+        });
+      });
+      final info = await pending;
+      if (info != null) {
+        return token.isCancelled ? null : info;
       }
-      state.parseImageHrefsStates[index] = LoadingState.idle;
-      beginToParseImageHref(index);
-      return;
+      // The first caller left. A still-active page can start its own request.
     }
-
-    state.parseImageHrefsStates[index] = LoadingState.idle;
-    updateSafely(['$onlineImageId::$index']);
+    return null;
   }
 
   void beginToParseImageUrl(int index, bool reParse) {
@@ -662,7 +663,7 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
 
   Future<GalleryImage> requestImage(int index, bool reParse, String? reloadKey, {CancelToken? cancelToken}) {
     return ehRequest.requestImagePage(
-      state.thumbnails[index]!.replacedMPVHref(index + 1),
+      state.thumbnails[index]!.replacedMPVHref(index + 1, galleryUrl: state.readPageInfo.galleryUrl),
       reloadKey: reloadKey,
       cancelToken: cancelToken,
       parser: EHSpiderParser.imagePage2GalleryImage,

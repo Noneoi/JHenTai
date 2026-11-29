@@ -240,6 +240,39 @@ void main() {
     expect(reader.state.thumbnails[0], isNull);
   });
 
+  test('a visible page can finish shared thumbnail discovery after the first caller leaves', () async {
+    final previousRequest = ehRequest;
+    final previousLog = log;
+    log = _QuietLog();
+    addTearDown(() {
+      ehRequest = previousRequest;
+      log = previousLog;
+    });
+    final first = _GalleryPages();
+    ehRequest = first;
+    final reader = _Reader(ReadMode.online)..onInit();
+    reader.executor.rate = null;
+    addTearDown(reader.finish);
+    reader.state.thumbnails.fillRange(0, 3, null);
+    reader.state.updateVisibleImageIndices([0, 1]);
+    reader.beginToParseImageHref(0);
+    final old = await first.started.future.timeout(const Duration(seconds: 3));
+    reader.beginToParseImageHref(1);
+    await Future<void>.delayed(Duration.zero);
+
+    final next = _GalleryPages();
+    ehRequest = next;
+    reader.state.updateVisibleImageIndices([1]);
+    expect(old.isCancelled, isTrue);
+    final active = await next.started.future.timeout(const Duration(seconds: 3));
+    final page = GalleryThumbnail(href: 'https://e-hentai.org/s/abcdef0123/7-2', thumbUrl: '', isLarge: true);
+    next.response.complete(DetailPageInfo(imageNoFrom: 0, imageNoTo: 2, imageCount: 3, currentPageNo: 1, pageCount: 1, thumbnails: [page]));
+    first.response.completeError(DioException(requestOptions: RequestOptions(path: 'old group')));
+    await reader.executor.join(withWaiting: true);
+    expect(active.isCancelled, isFalse);
+    expect(reader.state.thumbnails, [null, same(page), null]);
+  });
+
   test('hidden apps suspend the viewport while a visible inactive window can keep reading', () async {
     final oldRequest = ehRequest;
     final oldLog = log;

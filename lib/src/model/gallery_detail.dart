@@ -46,28 +46,16 @@ class GalleryDetail {
   List<GalleryComment> comments;
   List<GalleryThumbnail> thumbnails;
   int thumbnailsPageCount;
+  final ThumbnailRange? previewRange;
 
   // Keep groups with the detail response that identified this edition. Refreshing creates a new response.
-  final Map<int, ThumbnailGroup> _thumbnailGroups = {};
+  late final thumbnailGroups = GalleryThumbnailGroups(galleryUrl.gid, pageCount,
+      groupCount: thumbnailsPageCount > 0 ? thumbnailsPageCount : null,
+      preview: ThumbnailGroup.fromPreview(0, galleryUrl.gid, pageCount, thumbnails,
+          range: previewRange ?? (thumbnailsPageCount == 1 && thumbnails.isNotEmpty ? (first: 0, last: pageCount - 1) : null)));
 
-  ThumbnailGroup? thumbnailGroup(int index) {
-    final cached = _thumbnailGroups[index];
-    if (cached != null || index != 0) {
-      return cached;
-    }
-    final first = ThumbnailGroup.fromPreview(0, galleryUrl.gid, pageCount, thumbnails);
-    if (first != null) {
-      _thumbnailGroups[0] = first;
-    }
-    return first;
-  }
-
-  ThumbnailGroup rememberThumbnailGroup(int index, DetailPageInfo response) {
-    if (response.currentPageNo != index + 1) {
-      throw FormatException('Requested thumbnail group ${index + 1}, received ${response.currentPageNo}');
-    }
-    return _thumbnailGroups[index] = ThumbnailGroup.fromResponse(index, galleryUrl.gid, pageCount, response);
-  }
+  ThumbnailGroup? thumbnailGroup(int index) => thumbnailGroups[index];
+  ThumbnailGroup rememberThumbnailGroup(int index, DetailPageInfo response) => thumbnailGroups.remember(index, response);
 
   bool get isFavorite => favoriteTagIndex != null || favoriteTagName != null;
 
@@ -101,6 +89,7 @@ class GalleryDetail {
     required this.comments,
     required this.thumbnails,
     required this.thumbnailsPageCount,
+    this.previewRange,
   });
 
   Gallery toGallery() {

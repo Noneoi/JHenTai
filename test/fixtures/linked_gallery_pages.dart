@@ -22,13 +22,20 @@ String imagePageHtml(GalleryImagePageUrl link, {int? galleryGid, int? shownPage,
   ''';
 }
 
-String detailPageHtml(GalleryUrl gallery, {int pages = 5, int group = 0, int? replacedPage}) {
+String detailPageHtml(GalleryUrl gallery, {int pages = 5, int group = 0, int? replacedPage, List<int>? groupEnds, Set<int>? visiblePages}) {
   const perGroup = 20;
-  final groups = max(1, (pages / perGroup).ceil());
-  final first = group * perGroup + 1;
-  final last = min(pages, first + perGroup - 1);
+  final groups = groupEnds?.length ?? max(1, (pages / perGroup).ceil());
+  final first = groupEnds == null
+      ? group * perGroup + 1
+      : group == 0
+          ? 1
+          : groupEnds[group - 1] + 1;
+  final last = groupEnds?[group] ?? min(pages, first + perGroup - 1);
   final thumbs = StringBuffer();
   for (int page = first; page <= last; page++) {
+    if (visiblePages != null && !visiblePages.contains(page)) {
+      continue;
+    }
     final link = GalleryImagePageUrl(isEH: gallery.isEH, gid: gallery.gid, imageToken: imageKey(page == replacedPage ? page + 1 : page), pageNo: page);
     thumbs.write('<a href="${link.url}"><div style="width:120px;height:180px;background:url(https://example.invalid/t-$page.png)"></div></a>');
   }

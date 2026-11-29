@@ -28,17 +28,13 @@ class DetailsPageState with Scroll2TopStateMixin {
   int nextPageIndexToLoadThumbnails = 1;
   final List<NumberedThumbnail> additionalThumbnails = [];
 
-  int get previewThumbnailCount => (galleryDetails?.thumbnails.length ?? 0) + additionalThumbnails.length;
+  List<NumberedThumbnail> get _firstThumbnails => galleryDetails?.thumbnailGroup(0)?.images ?? const [];
+
+  int get previewThumbnailCount => _firstThumbnails.length + additionalThumbnails.length;
 
   NumberedThumbnail previewThumbnail(int index) {
-    final gallery = galleryDetails!;
-    if (index >= gallery.thumbnails.length) {
-      return additionalThumbnails[index - gallery.thumbnails.length];
-    }
-    final thumbnail = gallery.thumbnails[index];
-    final page = ThumbnailGroup.sourcePage(thumbnail.href);
-    final original = page != null && page.gid == gallery.galleryUrl.gid && page.index >= 0 && page.index < gallery.pageCount ? page.index : index;
-    return (imageIndex: original, thumbnail: thumbnail);
+    final first = _firstThumbnails;
+    return index < first.length ? first[index] : additionalThumbnails[index - first.length];
   }
 
   LoadingState loadingState = LoadingState.idle;

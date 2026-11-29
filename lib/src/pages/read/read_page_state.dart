@@ -7,7 +7,9 @@ import 'package:jhentai/src/setting/site_setting.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
 import '../../model/gallery_image.dart';
+import '../../model/gallery_image_page_url.dart';
 import '../../model/gallery_thumbnail.dart';
+import '../../model/thumbnail_group.dart';
 import '../../service/gallery_download/gallery_download_service.dart';
 import '../../setting/read_setting.dart';
 import '../../widget/loading_state_indicator.dart';
@@ -39,8 +41,41 @@ class ReadPageState with ScrollStatusListerState {
     return gallery != null && identical(galleryDownloadService.galleryDownloadInfos[readPageInfo.gid], gallery) ? gallery : null;
   }
 
+  GalleryImagePageUrl? originalPageUrl(int index) {
+    final gid = readPageInfo.gid;
+    if (gid == null || gid <= 0 || index < 0 || index >= readPageInfo.pageCount) {
+      return null;
+    }
+    final gallery = Uri.tryParse(readPageInfo.galleryUrl ?? '');
+    final isEH = switch (gallery?.host) {
+      'e-hentai.org' => true,
+      'exhentai.org' => false,
+      _ => null,
+    };
+    final pageNo = index + 1;
+    for (final thumbnail in [thumbnails[index], downloadGallery?.imageHrefs.elementAtOrNull(index)]) {
+      if (thumbnail == null || (isEH == null && thumbnail.href.startsWith('/'))) {
+        continue;
+      }
+      final link = thumbnail.pageUrl(pageNo, relativeToEH: isEH ?? true);
+      if (link != null && link.gid == gid) {
+        return link;
+      }
+    }
+    final token = GalleryImagePageUrl.tokenFromHash(images.elementAtOrNull(index)?.imageHash);
+    if (token == null ||
+        isEH == null ||
+        gallery?.scheme != 'https' ||
+        gallery?.pathSegments.elementAtOrNull(0) != 'g' ||
+        gallery?.pathSegments.elementAtOrNull(1) != gid.toString()) {
+      return null;
+    }
+    return GalleryImagePageUrl(isEH: isEH, gid: gid, imageToken: token, pageNo: pageNo);
+  }
+
   /// property used for parsing and loading
-  int thumbnailsCountPerPage = SiteSetting.thumbnailsCountPerPage.value;
+  late final thumbnailGroups = readPageInfo.thumbnailGroups ?? GalleryThumbnailGroups(readPageInfo.gid!, readPageInfo.pageCount);
+  int get thumbnailsCountPerPage => thumbnailGroups.firstGroupSize ?? SiteSetting.thumbnailsCountPerPage.value;
   late List<GalleryThumbnail?> thumbnails;
 
   late List<GalleryImage?> _images = List.filled(readPageInfo.pageCount, null);
@@ -87,19 +122,10 @@ class ReadPageState with ScrollStatusListerState {
     thumbnails = List.generate(readPageInfo.pageCount, (_) => null, growable: true);
 
     if (readPageInfo.mode == ReadMode.online) {
-      final first = readPageInfo.initialThumbnails;
-      if (first != null && first.isNotEmpty && first.length <= thumbnails.length) {
-        thumbnails.setRange(0, first.length, first);
-        thumbnailsCountPerPage = first.length;
+      for (final group in thumbnailGroups.loaded) {
+        addThumbnails(group.images);
       }
-      final resolved = readPageInfo.resolvedThumbnails;
-      if (resolved != null) {
-        for (final image in resolved) {
-          if (image.imageIndex >= 0 && image.imageIndex < thumbnails.length) {
-            thumbnails[image.imageIndex] = image.thumbnail;
-          }
-        }
-      }
+      addThumbnails(readPageInfo.resolvedThumbnails ?? const []);
     }
 
     if (readPageInfo.mode == ReadMode.archive || readPageInfo.mode == ReadMode.local) {
@@ -113,6 +139,14 @@ class ReadPageState with ScrollStatusListerState {
     parseImageUrlErrorMsg = List.generate(readPageInfo.pageCount, (_) => null);
 
     useSuperResolution = readPageInfo.useSuperResolution;
+  }
+
+  void addThumbnails(Iterable<NumberedThumbnail> images) {
+    for (final image in images) {
+      if (image.imageIndex >= 0 && image.imageIndex < thumbnails.length) {
+        thumbnails[image.imageIndex] = image.thumbnail;
+      }
+    }
   }
 }
 

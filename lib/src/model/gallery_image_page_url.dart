@@ -18,9 +18,40 @@ class GalleryImagePageUrl {
     required this.pageNo,
   }) : assert(imageToken.length == 10);
 
-  static GalleryImagePageUrl? tryParse(String url) {
-    RegExp regExp = RegExp(r'https://e([-x])hentai\.org/s/([a-z0-9]{10})/(\d+)-(\d+)');
-    Match? match = regExp.firstMatch(url);
+  static final _page = RegExp(r'https://e([-x])hentai\.org/s/([a-z0-9]{10})/(\d+)-(\d+)');
+  static final _hrefSuffix = RegExp(r'^/?(?:[?#].*)?$');
+  static final _mpv = RegExp(r'^https://e([-x])hentai\.org/mpv/(\d+)/[a-z0-9]{10}/?#page(\d+)$');
+  static final _originalHash = RegExp(r'^[0-9a-fA-F]{40}$');
+  static final _imageToken = RegExp(r'^[0-9a-f]{10}$');
+
+  // EH's f_shash and data-orghash contain the full SHA-1. /s/ uses its first ten hex digits.
+  static String? tokenFromHash(String? hash) => hash != null && _originalHash.hasMatch(hash) ? hash.substring(0, 10).toLowerCase() : null;
+
+  static GalleryImagePageUrl? tryParse(String text) => _fromMatch(_page.firstMatch(text));
+
+  static String _absolute(String href, bool relativeToEH) => href.startsWith('/') ? 'https://${relativeToEH ? 'e-hentai' : 'exhentai'}.org$href' : href;
+
+  /// A thumbnail href is a URL, while a pasted search string may contain surrounding text.
+  static GalleryImagePageUrl? fromHref(String href, {bool relativeToEH = true}) {
+    final url = _absolute(href, relativeToEH);
+    final match = _page.matchAsPrefix(url);
+    if (match == null || !_imageToken.hasMatch(match[2]!) || (match.end < url.length && !_hrefSuffix.hasMatch(url.substring(match.end)))) {
+      return null;
+    }
+    return _fromMatch(match);
+  }
+
+  static ({bool isEH, int gid, int pageNo})? mpvPage(String href, {bool relativeToEH = true}) {
+    final match = _mpv.firstMatch(_absolute(href, relativeToEH));
+    if (match == null) {
+      return null;
+    }
+    final gid = int.tryParse(match[2]!);
+    final pageNo = int.tryParse(match[3]!);
+    return gid == null || pageNo == null || pageNo < 1 ? null : (isEH: match[1] == '-', gid: gid, pageNo: pageNo);
+  }
+
+  static GalleryImagePageUrl? _fromMatch(Match? match) {
     if (match == null) {
       return null;
     }
@@ -40,16 +71,10 @@ class GalleryImagePageUrl {
 
   bool matchesThumbnail(GalleryThumbnail thumbnail) {
     final hash = thumbnail.originImageHash;
-    if (hash != null && hash.isNotEmpty && !hash.startsWith(imageToken)) {
+    if (hash != null && hash.isNotEmpty && tokenFromHash(hash) != imageToken) {
       return false;
     }
-    if (thumbnail.href.contains('/mpv/')) {
-      final fragment = Uri.tryParse(thumbnail.href)?.fragment;
-      if (fragment != null && fragment.isNotEmpty && fragment != 'page$pageNo') {
-        return false;
-      }
-    }
-    final other = tryParse(hash == null || hash.isEmpty ? thumbnail.href : thumbnail.replacedMPVHref(pageNo));
+    final other = thumbnail.pageUrl(pageNo, relativeToEH: isEH);
     return other != null && other.gid == gid && other.pageNo == pageNo && other.imageToken == imageToken;
   }
 

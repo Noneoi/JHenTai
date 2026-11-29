@@ -5,58 +5,139 @@ import 'gallery_image_page_url.dart';
 import 'gallery_thumbnail.dart';
 
 typedef NumberedThumbnail = ({int imageIndex, GalleryThumbnail thumbnail});
+typedef ThumbnailRange = ({int first, int last});
 
 class ThumbnailGroup {
   final int index;
   final List<NumberedThumbnail> images;
+  // Inclusive, zero-based original pages advertised by the site, even if some hrefs are absent.
+  final ThumbnailRange? range;
 
-  const ThumbnailGroup(this.index, this.images);
+  const ThumbnailGroup(this.index, this.images, {this.range});
 
-  factory ThumbnailGroup.fromResponse(int index, int gid, int imageCount, DetailPageInfo info) => ThumbnailGroup._number(
-        index,
-        gid,
-        info.thumbnails,
-        info.imageNoFrom,
-        math.min(info.imageNoTo, math.min(imageCount, info.imageCount) - 1),
-        completeRange: info.imageNoTo - info.imageNoFrom + 1 == info.thumbnails.length,
-      );
+  factory ThumbnailGroup.fromResponse(int index, int gid, int imageCount, DetailPageInfo info) =>
+      ThumbnailGroup.fromPreview(index, gid, imageCount, info.thumbnails, range: (first: info.imageNoFrom, last: info.imageNoTo));
 
-  // The inline preview only carries links. Ask the server for its range if a source page can't be identified.
-  static ThumbnailGroup? fromPreview(int index, int gid, int imageCount, Iterable<GalleryThumbnail> thumbnails) {
-    final group = ThumbnailGroup._number(index, gid, thumbnails, 0, imageCount - 1, completeRange: false);
-    return group.images.isNotEmpty && group.images.length == thumbnails.length ? group : null;
-  }
-
-  factory ThumbnailGroup._number(int index, int gid, Iterable<GalleryThumbnail> thumbnails, int first, int last, {required bool completeRange}) {
+  factory ThumbnailGroup.fromPreview(int index, int gid, int imageCount, Iterable<GalleryThumbnail> thumbnails, {ThumbnailRange? range}) {
     final images = <NumberedThumbnail>[];
     final seen = <int>{};
-    for (final (offset, thumbnail) in thumbnails.indexed) {
+    for (final thumbnail in thumbnails) {
       final page = sourcePage(thumbnail.href);
-      if (page != null && page.gid != gid) {
-        continue;
-      }
-      final int? imageIndex = page?.index ?? (completeRange ? first + offset : null);
-      if (imageIndex != null && imageIndex >= 0 && imageIndex >= first && imageIndex <= last && seen.add(imageIndex)) {
-        images.add((imageIndex: imageIndex, thumbnail: thumbnail));
+      if (page != null &&
+          page.gid == gid &&
+          page.index >= 0 &&
+          page.index < imageCount &&
+          (range == null || (page.index >= range.first && page.index <= range.last)) &&
+          seen.add(page.index)) {
+        images.add((imageIndex: page.index, thumbnail: thumbnail));
       }
     }
-    return ThumbnailGroup(index, images);
+    return ThumbnailGroup(index, images, range: range);
   }
 
-  static final _mpvPage = RegExp(r'/mpv/(\d+)/[^/#]+/?#page(\d+)$');
+  GalleryThumbnail? imageAt(int index) => images.where((entry) => entry.imageIndex == index).firstOrNull?.thumbnail;
 
   static ({int gid, int index})? sourcePage(String href) {
-    // Relative links use the same /s path on both sites.
-    final link = GalleryImagePageUrl.tryParse(href.startsWith('/') ? 'https://e-hentai.org$href' : href);
+    final link = GalleryImagePageUrl.fromHref(href);
     if (link != null) {
       return (gid: link.gid, index: link.pageNo - 1);
     }
-    final match = _mpvPage.firstMatch(href);
-    if (match == null) {
-      return null;
+    final mpv = GalleryImagePageUrl.mpvPage(href);
+    return mpv == null ? null : (gid: mpv.gid, index: mpv.pageNo - 1);
+  }
+}
+
+/// Thumbnail responses belonging to one edition, shared by its detail, previews and online reader.
+class GalleryThumbnailGroups {
+  final int gid;
+  final int imageCount;
+  int? _groupCount;
+  final _groups = <int, ThumbnailGroup>{};
+
+  GalleryThumbnailGroups(this.gid, this.imageCount, {int? groupCount, ThumbnailGroup? preview}) : _groupCount = groupCount {
+    if (preview != null && (preview.images.isNotEmpty || preview.range != null)) {
+      _groups[0] = preview;
     }
-    final gid = int.tryParse(match.group(1)!);
-    final page = int.tryParse(match.group(2)!);
-    return gid == null || page == null ? null : (gid: gid, index: page - 1);
+  }
+
+  ThumbnailGroup? operator [](int index) => _groups[index];
+  Iterable<ThumbnailGroup> get loaded => _groups.values;
+
+  int? get firstGroupSize {
+    final range = this[0]?.range;
+    return range != null && range.first == 0 && range.last >= 0 ? range.last + 1 : null;
+  }
+
+  ThumbnailGroup remember(int index, DetailPageInfo info) {
+    final empty = info.thumbnails.isEmpty && info.imageNoFrom == -1 && info.imageNoTo == -1;
+    if (info.currentPageNo != index + 1 ||
+        index >= info.pageCount ||
+        info.imageCount != imageCount ||
+        (!empty && (info.imageNoFrom < 0 || info.imageNoTo < info.imageNoFrom || info.imageNoTo >= imageCount))) {
+      throw const FormatException('Thumbnail response does not match the requested group or gallery length');
+    }
+    _groupCount = info.pageCount;
+    return _groups[index] = ThumbnailGroup.fromResponse(index, gid, imageCount, info);
+  }
+
+  /// Use the first group's span as a hint. A site's actual ranges can be uneven.
+  Future<ThumbnailGroup?> resolve(int imageIndex, int defaultGroupSize, Future<DetailPageInfo?> Function(int) fetch,
+      {bool refreshMissing = false, void Function(ThumbnailGroup)? onLoaded}) async {
+    int low = 0;
+    int high = (_groupCount ?? imageCount) - 1;
+    int guess = imageIndex ~/ math.max(1, firstGroupSize ?? defaultGroupSize);
+    ThumbnailGroup? covering;
+    for (final group in loaded) {
+      final range = group.range;
+      if (range != null && range.last < 0) {
+        continue;
+      }
+      if (range != null && imageIndex < range.first) {
+        high = math.min(high, group.index - 1);
+      } else if (range != null && imageIndex > range.last) {
+        low = math.max(low, group.index + 1);
+      } else if (group.imageAt(imageIndex) != null) {
+        return group;
+      } else if (range != null) {
+        covering = group;
+      }
+    }
+    if (covering != null) {
+      if (!refreshMissing) {
+        return covering;
+      }
+      guess = covering.index;
+    }
+    while (low <= high) {
+      final index = guess.clamp(low, high);
+      var group = this[index];
+      final cached = group?.range;
+      if (cached == null || (refreshMissing && imageIndex >= cached.first && imageIndex <= cached.last)) {
+        final info = await fetch(index);
+        if (info == null || info.pageCount <= 0) {
+          return null;
+        }
+        high = math.min(high, info.pageCount - 1);
+        if (index > high) {
+          continue;
+        }
+        final shared = this[index];
+        group = refreshMissing || shared == null || shared.range == null ? remember(index, info) : shared;
+        onLoaded?.call(group);
+      }
+      final range = group?.range;
+      if (range == null || range.last < 0) {
+        return null;
+      }
+      if (imageIndex < range.first) {
+        high = index - 1;
+      } else if (imageIndex > range.last) {
+        low = index + 1;
+      } else {
+        return group;
+      }
+      guess = (low + high) ~/ 2;
+    }
+    return null;
   }
 }

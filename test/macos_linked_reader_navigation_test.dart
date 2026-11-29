@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -50,6 +51,7 @@ import 'package:jhentai/src/setting/style_setting.dart';
 import 'package:jhentai/src/setting/user_setting.dart';
 import 'package:jhentai/src/utils/eh_spider_parser.dart';
 import 'package:jhentai/src/utils/route_util.dart';
+import 'package:jhentai/src/widget/loading_state_indicator.dart';
 import 'package:jhentai/src/widget/eh_thumbnail.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 // ignore: depend_on_referenced_packages
@@ -85,7 +87,7 @@ void main() {
           serialNo: i,
           url: 'https://example.invalid/$name',
           path: name,
-          imageHash: imageHash(i + 1),
+          imageHash: EHSpiderParser.imagePage2GalleryImage(Headers(), imagePageHtml(imageLink(i + 1))).imageHash!,
           downloadStatusIndex: DownloadStatus.downloaded.index));
     }
     addTearDown(() {
@@ -351,6 +353,185 @@ void main() {
       await pumpOperation(tester, closeFixture());
     }
   }
+
+  Future<void> searchDownloads(WidgetTester tester) async {
+    await _mount(tester);
+    tester.view.physicalSize = const Size(490, 760);
+    await _frames(tester);
+    toRoute(Routes.downloadSearch);
+    await _frames(tester);
+    await tester.enterText(find.byType(TextField), 'Downloaded');
+    await pumpUntil(tester, () => find.text('Downloaded study').evaluate().isNotEmpty);
+  }
+
+  testWidgets(
+      'a downloaded search result resumes from the raw stored index of the selected copy',
+      (tester) => withDatabaseClock(tester, () async {
+            final download = galleryDownloadService.galleryDownloadInfos[42] = _download(3);
+            localConfigService = LocalConfigService();
+            await pumpOperation(tester, localConfigService.write(configKey: ConfigEnum.tapZoneGuideShown, value: 'true'));
+            await searchDownloads(tester);
+            for (final (raw, page) in [(null, 1), ('0', 1), ('1', 2), ('2', 3), ('99', 1), ('0x2', 1), ('bad', 1)]) {
+              if (raw != null) {
+                await pumpOperation(tester, localConfigService.write(configKey: ConfigEnum.readIndexRecord, subConfigKey: '42', value: raw));
+              }
+              await tester.tap(find.text('Downloaded study'));
+              await pumpUntil(tester, () => find.byType(ReadPage).evaluate().isNotEmpty);
+              await _frames(tester);
+              _expectReader(tester, page, ReadMode.downloaded);
+              expect(Get.find<ReadPageLogic>().state.currentDownload, same(download));
+              await _back(tester, Routes.read);
+            }
+          }),
+      variant: mac,
+      skip: !Platform.isMacOS);
+
+  testWidgets('download search binds a pending click to its route, task and latest selection', (tester) async {
+    galleryDownloadService.galleryDownloadInfos[42] = _download(3);
+    galleryDownloadService.galleryDownloadInfos[43] = _download(2, gid: 43, title: 'Downloaded second');
+    await searchDownloads(tester);
+    final config = localConfigService as _MemoryConfig;
+    Future<Completer<void>> holdTap(String title) async {
+      final pending = config.holdProgress();
+      await tester.tap(find.text(title));
+      await tester.pump();
+      expect(config._gate, isNull);
+      return pending;
+    }
+
+    final covered = await holdTap('Downloaded study');
+    toRoute(Routes.singleImagePage, arguments: GalleryImage(url: 'https://example.invalid/cover'), offAllBefore: false);
+    await _frames(tester);
+    await _back(tester, Routes.singleImagePage);
+    covered.complete();
+    await _frames(tester);
+    expect(find.byType(ReadPage), findsNothing);
+
+    final older = await holdTap('Downloaded study');
+    final latest = await holdTap('Downloaded second');
+    older.complete();
+    await _frames(tester);
+    expect(find.byType(ReadPage), findsNothing);
+    latest.complete();
+    await _frames(tester);
+    _expectReader(tester, 1, ReadMode.downloaded, gid: 43);
+    await _back(tester, Routes.read);
+
+    final replaced = await holdTap('Downloaded study');
+    galleryDownloadService.galleryDownloadInfos[42] = _download(2);
+    replaced.complete();
+    await _frames(tester);
+    expect(find.byType(ReadPage), findsNothing);
+    await tester.tap(find.text('Downloaded study')); // The displayed result still belongs to the removed task.
+    await _frames(tester);
+    expect(find.byType(ReadPage), findsNothing);
+  }, variant: mac, skip: !Platform.isMacOS);
+
+  for (final isEH in [true, false]) {
+    testWidgets(
+        'a copied downloaded page reopens through paste on ${isEH ? "EH" : "EX"}',
+        (tester) => withDatabaseClock(tester, () async {
+              String? clipboard;
+              final messenger = tester.binding.defaultBinaryMessenger;
+              messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+                if (call.method == 'Clipboard.setData') {
+                  clipboard = call.arguments['text'] as String;
+                }
+                if (call.method == 'Clipboard.getData') {
+                  return {'text': clipboard};
+                }
+                return null;
+              });
+              addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+              await _mount(tester, desktop: true);
+              final link = imageLink(3, isEH: isEH);
+              galleryDownloadService.galleryDownloadInfos[42] = _download(3, isEH: isEH)..evictImages();
+              openGalleryImageLink(link);
+              await pumpUntil(tester, () => find.byType(ReadPage).evaluate().isNotEmpty);
+              await _frames(tester);
+              final state = Get.find<ReadPageLogic>().state;
+              expect(state.images[2]!.imageHash, imageHash(3));
+              expect(state.thumbnails[2], isNull);
+              final image = state.images[2]!;
+              for (final bad in [null, 'bad', imageKey(3), '${imageKey(3)}${'z' * 30}']) {
+                image.imageHash = bad;
+                expect(state.originalPageUrl(2), isNull);
+              }
+              final hrefs = state.currentDownload!.imageHrefs;
+              hrefs[2] = GalleryThumbnail(href: imageLink(2, isEH: isEH).url, isLarge: true, thumbUrl: '');
+              expect(state.originalPageUrl(2), isNull);
+              hrefs[2] = hrefs[2]!.copyWith(href: link.url.replaceFirst(imageKey(3), 'zzzzzzzzzz'));
+              expect(state.originalPageUrl(2), isNull);
+              hrefs[2] = hrefs[2]!.copyWith(href: Uri.parse(link.url).path);
+              image.imageHash = imageHash(1);
+              expect(state.originalPageUrl(2)?.url, link.url);
+              hrefs[2] = null;
+              image.imageHash = imageHash(3);
+              final gesture = await tester.startGesture(tester.getCenter(find.byType(ReadPage)), kind: PointerDeviceKind.mouse, buttons: kSecondaryMouseButton);
+              await gesture.up();
+              await _frames(tester);
+              await tester.tap(find.text('copyEHPageUrl'.tr));
+              await _frames(tester);
+              expect(clipboard, link.url);
+              await _back(tester, Routes.read);
+              await _back(tester, Routes.details);
+
+              final input = find.byKey(const ValueKey('macos-search-input'));
+              await tester.tap(input);
+              await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+              await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+              await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+              await _frames(tester);
+              expect(tester.widget<TextField>(input).controller!.text, link.url);
+              await tester.tap(find.byKey(const ValueKey('macos-search-open-url')));
+              await pumpUntil(tester, () => find.byType(ReadPage).evaluate().isNotEmpty);
+              await _frames(tester);
+              _expectReader(tester, 3, ReadMode.downloaded);
+              expect(site.imageRequests.last, link.url);
+              await _back(tester, Routes.read);
+              await _back(tester, Routes.details);
+            }),
+        variant: mac,
+        skip: !Platform.isMacOS);
+  }
+
+  testWidgets('sparse groups retain their original pages across search, the reader and detail pagination', (tester) async {
+    site.detailOverride = (gallery, group) =>
+        detailPageHtml(gallery, pages: 45, group: group, groupEnds: [12, 34, 45], visiblePages: {1, 2, 4, 9, 12, 13, 20, 25, 34, 35, 45})
+            .replaceFirst(imageLink(4).url, 'broken-href')
+            .replaceFirst('https://example.invalid/t-4.png', '/t-4.png');
+    await _mount(tester, desktop: true);
+    await tester.enterText(find.byKey(const ValueKey('macos-search-input')), imageLink(9).url);
+    await _frames(tester);
+    await tester.tap(find.byKey(const ValueKey('macos-search-open-url')));
+    await _frames(tester);
+    _expectReader(tester, 9, ReadMode.online);
+    final reader = Get.find<ReadPageLogic>()..executor.rate = null;
+    final state = reader.state;
+    expect(site.detailGroups, [0]);
+    expect(state.thumbnails[8]!.href, imageLink(9).url);
+    expect(state.thumbnails[2], isNull);
+    expect(state.thumbnails[3], isNull);
+    reader.jump2ImageIndex(2);
+    await pumpUntil(tester, () => state.parseImageHrefsStates[2] == LoadingState.error);
+    expect(state.images[2], isNull);
+    expect(site.detailGroups, [0]);
+
+    // The size of group zero predicts group 2 for P25. Its advertised range directs us back to group 1.
+    reader.jump2ImageIndex(24);
+    await pumpUntil(tester, () => state.images[24] != null);
+    expect(state.thumbnails[24]!.href, imageLink(25).url);
+    expect(state.thumbnails[19]!.href, imageLink(20).url);
+    expect(state.thumbnails[20], isNull);
+    expect(site.detailGroups, unorderedEquals([0, 1, 2]));
+    final requests = List.of(site.detailGroups);
+    await _back(tester, Routes.read);
+    final detail = DetailsPageLogic.current!;
+    await detail.loadMoreThumbnails();
+    expect(detail.state.additionalThumbnails.map((entry) => entry.imageIndex), containsAll([12, 19, 24, 33]));
+    expect(site.detailGroups, requests);
+    await _back(tester, Routes.details);
+  }, variant: mac, skip: !Platform.isMacOS);
 
   testWidgets(
       'cover and read label use the actual copy length and strictly stored original index',
@@ -745,13 +926,13 @@ void _expectReader(WidgetTester tester, int page, ReadMode mode, {int gid = 42})
   expect(Get.find<HorizontalPageLayoutLogic>().pageController.page, (page - 1).toDouble());
 }
 
-GalleryDownloadInfo _download(int pages) => GalleryDownloadInfo(
-      gid: 42,
+GalleryDownloadInfo _download(int pages, {int gid = 42, bool isEH = true, String title = 'Downloaded study'}) => GalleryDownloadInfo(
+      gid: gid,
       token: galleryToken,
-      title: 'Downloaded study',
+      title: title,
       category: 'Non-H',
       pageCount: pages,
-      galleryUrl: const GalleryUrl(isEH: true, gid: 42, token: galleryToken).url,
+      galleryUrl: GalleryUrl(isEH: isEH, gid: gid, token: galleryToken).url,
       thumbnailsCountPerPage: 20,
       tasks: [],
       cancelToken: CancelToken(),
@@ -773,6 +954,7 @@ GalleryDownloadInfo _download(int pages) => GalleryDownloadInfo(
     );
 
 class _OfflineSite extends EHRequest {
+  String Function(GalleryUrl, int)? detailOverride;
   int pages = 5;
   int? detailGid;
   int? replacedPage;
@@ -814,7 +996,9 @@ class _OfflineSite extends EHRequest {
     if (holdDetail != null) {
       await holdDetail!.future;
     }
-    return parser(Headers(), detailPageHtml(gallery.copyWith(gid: detailGid), pages: pages, group: thumbnailsPageIndex, replacedPage: replacedPage));
+    final edition = gallery.copyWith(gid: detailGid);
+    return parser(Headers(),
+        detailOverride?.call(edition, thumbnailsPageIndex) ?? detailPageHtml(edition, pages: pages, group: thumbnailsPageIndex, replacedPage: replacedPage));
   }
 }
 
@@ -832,6 +1016,14 @@ class _MemoryConfig extends LocalConfigService {
 
   Completer<void>? _gate;
   Completer<void> holdProgress() => _gate = Completer<void>();
+
+  @override
+  Future<Map<String, String>> readValues(AppDb db, ConfigEnum configKey, Iterable<String> subConfigKeys) async {
+    return {
+      for (final key in subConfigKeys)
+        if (await read(configKey: configKey, subConfigKey: key) case final value?) key: value
+    };
+  }
 
   @override
   Future<int> write({required ConfigEnum configKey, String subConfigKey = '', required String value}) async {
