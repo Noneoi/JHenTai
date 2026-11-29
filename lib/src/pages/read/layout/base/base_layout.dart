@@ -17,6 +17,7 @@ import '../../read_page_logic.dart';
 import '../../read_page_state.dart';
 import 'base_layout_logic.dart';
 import 'download_page_placeholder.dart';
+import 'online_reader_body.dart';
 import 'reader_viewport.dart';
 
 class ScrollOffsetToScrollController extends ScrollController {
@@ -175,20 +176,28 @@ abstract class BaseLayout extends StatelessWidget {
   }
 
   Widget _buildOnlineImage(BuildContext context, int index) {
+    final image = readPageState.images[index]!;
     return GestureDetector(
       onLongPressStart: (details) => logic.showOnlineImageContextMenu(index, context, position: details.globalPosition),
       onSecondaryTapDown: (details) => logic.showOnlineImageContextMenu(index, context, position: details.globalPosition),
-      child: EHImage(
-        galleryImage: readPageState.images[index]!,
-        containerWidth: logic.readPageState.imageContainerSizes[index]?.width ?? logic.getPlaceHolderSize(index).width,
-        containerHeight: logic.readPageState.imageContainerSizes[index]?.height ?? logic.getPlaceHolderSize(index).height,
-        clearMemoryCacheWhenDispose: true,
-        loadingProgressWidgetBuilder: (double progress) => _loadingProgressWidgetBuilder(index, progress),
-        failedWidgetBuilder: (ExtendedImageState state) => _failedWidgetBuilder(index, state),
-        completedWidgetBuilder: (state) => _onImageDecoded(index, state),
-        decodedImageBuilder: _decodedImageBuilder(index),
-        animateOnlyWhenVisible: true,
-        maxBytes: readSetting.enableMaxImageKilobyte.isTrue ? readSetting.maxImageKilobyte.toInt() * 1024 : null,
+      child: OnlineReaderBody(
+        key: ValueKey((index, image)),
+        image: image,
+        reader: readPageLogic,
+        index: index,
+        builder: (load) => EHImage(
+          onlineReaderLoad: load,
+          galleryImage: image,
+          containerWidth: logic.readPageState.imageContainerSizes[index]?.width ?? logic.getPlaceHolderSize(index).width,
+          containerHeight: logic.readPageState.imageContainerSizes[index]?.height ?? logic.getPlaceHolderSize(index).height,
+          clearMemoryCacheWhenDispose: true,
+          loadingProgressWidgetBuilder: (double progress) => _loadingProgressWidgetBuilder(index, progress),
+          failedWidgetBuilder: (ExtendedImageState state) => _failedWidgetBuilder(index, state),
+          completedWidgetBuilder: (state) => _onImageDecoded(index, state),
+          decodedImageBuilder: _decodedImageBuilder(index),
+          animateOnlyWhenVisible: true,
+          maxBytes: readSetting.enableMaxImageKilobyte.isTrue ? readSetting.maxImageKilobyte.toInt() * 1024 : null,
+        ),
       ),
     );
   }

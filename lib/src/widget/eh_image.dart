@@ -3,12 +3,11 @@ import 'dart:async';
 import 'package:animate_do/animate_do.dart';
 import 'package:extended_image/extended_image.dart';
 
-// ignore: implementation_imports
-import 'package:extended_image_library/src/network/network_image_io.dart' as network_image_io;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:get/get.dart';
+import 'package:path/path.dart' as path;
 import 'package:jhentai/src/config/ui_config.dart';
 import 'package:jhentai/src/extension/widget_extension.dart';
 import 'package:jhentai/src/model/gallery_image.dart';
@@ -18,6 +17,8 @@ import 'dart:io' as io;
 
 import 'dart:ui' as ui;
 
+import '../network/online_reader_image.dart';
+import '../service/path_service.dart';
 import '../service/gallery_download/download_path_resolver.dart';
 import '../service/gallery_download/gallery_download_service.dart';
 
@@ -58,6 +59,9 @@ class EHImage extends StatefulWidget {
   /// alive by the scroll cache extent.
   final bool animateOnlyWhenVisible;
 
+  /// Set only for the full-size, resolved body of an online reader page.
+  final OnlineReaderImageLoad? onlineReaderLoad;
+
   const EHImage({
     Key? key,
     required this.galleryImage,
@@ -75,6 +79,7 @@ class EHImage extends StatefulWidget {
     this.maxBytes,
     this.disableAnimation = false,
     this.animateOnlyWhenVisible = false,
+    this.onlineReaderLoad,
     this.loadingProgressWidgetBuilder,
     this.failedWidgetBuilder,
     this.downloadingWidgetBuilder,
@@ -101,6 +106,7 @@ class EHImage extends StatefulWidget {
     this.maxBytes,
     this.disableAnimation = false,
     this.animateOnlyWhenVisible = false,
+    this.onlineReaderLoad,
     this.loadingProgressWidgetBuilder,
     this.failedWidgetBuilder,
     this.downloadingWidgetBuilder,
@@ -121,6 +127,24 @@ class _EHImageState extends State<EHImage> {
   // disposed while the codec is parked on it, freezing the animation even
   // after the image scrolls back into view.
   late final EHImageAnimationGate _gate = EHImageAnimationGateRegistry.gateFor(_imageKey);
+
+  ImageProvider? _onlineReaderProvider;
+
+  @override
+  void dispose() {
+    final provider = _onlineReaderProvider;
+    if (provider != null && widget.clearMemoryCacheWhenDispose && widget.onlineReaderLoad?.isCancelled == false) {
+      // Both reader cache keys resolve synchronously. A superseded widget must
+      // never evict a newer request for the same URL when it is unmounted.
+      provider.obtainKey(ImageConfiguration.empty).then((key) {
+        final cache = PaintingBinding.instance.imageCache;
+        if (cache.statusForKey(key).keepAlive) {
+          cache.evict(key, includeLive: false);
+        }
+      });
+    }
+    super.dispose();
+  }
 
   String get _imageKey => widget.galleryImage.path ?? widget.galleryImage.url;
 
@@ -209,21 +233,34 @@ class _EHImageState extends State<EHImage> {
     final String url = galleryImageDisplayUrl(widget.galleryImage.url);
     final bool useGate = widget.animateOnlyWhenVisible && !widget.disableAnimation;
 
+    final load = widget.onlineReaderLoad;
+    final ImageProvider provider;
+    if (useGate) {
+      provider = _GateExtendedNetworkImageProvider(url, cache: true, printError: kDebugMode, gate: _gate, load: load).imageProvider(maxBytes: widget.maxBytes);
+    } else if (load != null) {
+      provider = OnlineReaderImageProvider(url, cache: true, printError: kDebugMode, load: load).imageProvider(maxBytes: widget.maxBytes);
+    } else {
+      provider = ExtendedResizeImage.resizeIfNeeded(provider: ExtendedNetworkImageProvider(url, cache: true, printError: kDebugMode), maxBytes: widget.maxBytes);
+    }
+
+    if (load != null) {
+      _onlineReaderProvider = provider;
+    }
     return ExtendedImage(
-      image: ExtendedResizeImage.resizeIfNeeded(
-        provider: useGate
-            ? _GateExtendedNetworkImageProvider(url, cache: true, printError: kDebugMode, gate: _gate)
-            : ExtendedNetworkImageProvider(url, cache: true, printError: kDebugMode),
-        maxBytes: widget.maxBytes,
-      ),
+      key: load == null ? null : ObjectKey(load),
+      image: provider,
+      clearMemoryCacheIfFailed: load == null,
       fit: widget.fit,
       height: widget.containerHeight,
       width: widget.containerWidth,
       enableLoadState: true,
       handleLoadingProgress: widget.loadingProgressWidgetBuilder != null,
       enableSlideOutPage: widget.enableSlideOutPage,
-      clearMemoryCacheWhenDispose: widget.clearMemoryCacheWhenDispose,
+      clearMemoryCacheWhenDispose: load == null && widget.clearMemoryCacheWhenDispose,
       loadStateChanged: (ExtendedImageState state) {
+        if (load?.isCancelled == true) {
+          return const SizedBox.shrink();
+        }
         switch (state.extendedImageLoadState) {
           case LoadState.loading:
             return widget.loadingProgressWidgetBuilder != null
@@ -521,8 +558,22 @@ class _GateExtendedFileImageProvider extends ExtendedFileImageProvider {
   }
 }
 
-class _GateExtendedNetworkImageProvider extends network_image_io.ExtendedNetworkImageProvider {
-  _GateExtendedNetworkImageProvider(super.url, {super.cache, super.printError, required this.gate});
+/// The reader uses this gated provider for both still and animated online pages.
+Future<void> evictOnlineReaderImage(String url, {int? maxBytes}) async {
+  final provider = _GateExtendedNetworkImageProvider(galleryImageDisplayUrl(url), cache: true, gate: EHImageAnimationGateRegistry.gateFor(url));
+  await provider.imageProvider(maxBytes: maxBytes).evict();
+  for (final cacheUrl in {galleryImageDisplayUrl(url), url}) {
+    final file = io.File(path.join(pathService.tempDir.path, cacheImageFolderName, keyToMd5(cacheUrl)));
+    try {
+      await file.delete();
+    } on io.PathNotFoundException {
+      // A pending or uncached page has no completed disk entry.
+    }
+  }
+}
+
+class _GateExtendedNetworkImageProvider extends OnlineReaderImageProvider {
+  _GateExtendedNetworkImageProvider(super.url, {super.cache, super.printError, super.load, required this.gate});
 
   final EHImageAnimationGate gate;
 

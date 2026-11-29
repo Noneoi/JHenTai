@@ -87,36 +87,41 @@ class _SettingKeyboardShortcutsPageState extends State<SettingKeyboardShortcutsP
     final int capturingSlot = _capturingSlot;
     final List<ReadActionBinding?> bindings = keyboardShortcutSetting.bindingsFor(action);
 
-    return ListTile(
-      title: Text(_actionLabel(action)),
-      subtitle: isCapturing
-          ? Text(
-              'pressAnyKey'.tr,
-              style: TextStyle(color: Theme.of(context).colorScheme.primary),
-            )
-          : null,
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          SizedBox(
-            width: _slotWidth,
-            child: _buildSlotChip(action, 0, bindings[0], isCapturing && capturingSlot == 0),
+    final title = action == ReadAction.reloadCurrentOnlinePage
+        ? Tooltip(message: 'reloadCurrentOnlinePageHint'.tr, child: Text(_actionLabel(action)))
+        : Text(_actionLabel(action));
+    final prompt = isCapturing ? Text('pressAnyKey'.tr, style: TextStyle(color: Theme.of(context).colorScheme.primary)) : null;
+    final slots = List.generate(2, (slot) => SizedBox(
+      width: _slotWidth,
+      child: _buildSlotChip(action, slot, bindings[slot], isCapturing && capturingSlot == slot),
+    ));
+
+    return LayoutBuilder(key: ValueKey(action), builder: (context, constraints) {
+      // The reader's settings drawer can be as narrow as 360 logical pixels.
+      if (constraints.maxWidth < 560) {
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              DefaultTextStyle(style: Theme.of(context).textTheme.titleMedium!, child: title),
+              if (prompt != null) prompt,
+              const SizedBox(height: 4),
+              Wrap(spacing: 12, children: slots),
+            ],
           ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: Container(
-              width: 1,
-              height: 20,
-              color: Theme.of(context).dividerColor,
-            ),
-          ),
-          SizedBox(
-            width: _slotWidth,
-            child: _buildSlotChip(action, 1, bindings[1], isCapturing && capturingSlot == 1),
-          ),
-        ],
-      ),
-    );
+        );
+      }
+      return ListTile(
+        title: title,
+        subtitle: prompt,
+        trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+          slots.first,
+          VerticalDivider(width: 25, indent: 12, endIndent: 12, color: Theme.of(context).dividerColor),
+          slots.last,
+        ]),
+      );
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -362,6 +367,8 @@ class _SettingKeyboardShortcutsPageState extends State<SettingKeyboardShortcutsP
         return 'displayFirstPageAlone'.tr;
       case ReadAction.toggleFullScreen:
         return 'toggleFullScreen'.tr;
+      case ReadAction.reloadCurrentOnlinePage:
+        return 'reloadCurrentOnlinePage'.tr;
     }
   }
 }
