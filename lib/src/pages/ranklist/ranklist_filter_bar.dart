@@ -27,6 +27,9 @@ class _RanklistFilterBarState extends State<RanklistFilterBar> {
   }
 
   void _submit() {
+    if (_input.value.isComposingRangeValid && !_input.value.composing.isCollapsed) {
+      return;
+    }
     final result = widget.logic.addFilter(_input.text, exclude: _exclude);
     if (result == RanklistFilterAddResult.added) {
       _input.clear();

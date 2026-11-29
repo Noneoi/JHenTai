@@ -26,6 +26,7 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
   final RanklistPageState state = RanklistPageState();
 
   static const _pagesPerDemand = 3;
+  final scanProgressId = 'ranklistScanProgress';
 
   RanklistPageCache _cache = RanklistPageCache();
   final _browsingPages = SplayTreeSet<int>();
@@ -43,6 +44,7 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
   Worker? _accountWorker;
 
   CancelToken? _scan;
+  int? _matchesBeforeFill;
   _NavigationRequest? _navigation;
   bool _legacyAllowAfterCooldown = false;
 
@@ -58,6 +60,7 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
   }
 
   DateTime? get ranklistCooldownUntil => ehRequest.ranklistCooldownUntil;
+  DateTime get ranklistNow => DateTime.now();
 
   @override
   bool get useSearchConfig => false;
@@ -72,7 +75,7 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
   Future<void> onInit() async {
     if (usesRanklistFill) {
       final binding = WidgetsBinding.instance;
-      _foreground = binding.lifecycleState == null || binding.lifecycleState == AppLifecycleState.resumed;
+      _foreground = _appIsVisible(binding.lifecycleState);
       binding.addObserver(this);
       _accountRevision = ehRequest.ranklistAccountRevision.value;
       _accountWorker = ever(ehRequest.ranklistAccountRevision, _handleRanklistAccountChange);
@@ -98,7 +101,7 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    _foreground = state == AppLifecycleState.resumed;
+    _foreground = _appIsVisible(state);
     if (_foreground) {
       _loadInitialPageIfNeeded();
     } else {
@@ -106,6 +109,9 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
       updateSafely();
     }
   }
+
+  // An inactive macOS window can still be visible beside another application.
+  bool _appIsVisible(AppLifecycleState? state) => state == null || state == AppLifecycleState.resumed || state == AppLifecycleState.inactive;
 
   /// The page supplies a stable owner while visible and relinquishes it on hide/dispose.
   void setRanklistVisibility(Object owner, {required bool visible}) {
@@ -139,6 +145,14 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
       return;
     }
     _viewportMatches = max(0, minimumMatches);
+    final before = _matchesBeforeFill;
+    // The first estimate may precede the layout of a new page. If its cards
+    // already fill the screen, release the queued request before it goes out.
+    if (before != null && _viewportMatches > 0 && state.waitingForRanklistRequest && state.visibleGalleries.length >= before + _viewportMatches) {
+      _cancelScan();
+      _settleFilterStatus();
+      updateSafely();
+    }
     _fillViewportIfNeeded();
   }
 
@@ -149,7 +163,7 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
     }
     _lastGesture = gestureId;
     if (_canScan && _scan == null && _browsingPages.isNotEmpty && _viewportMatches > 0) {
-      await _scanMatches(allPages: false, targetMatches: state.visibleGalleries.length + _viewportMatches);
+      await _scanMatches(allPages: false, matchesAtStart: state.visibleGalleries.length);
     }
   }
 
@@ -206,6 +220,8 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
     if (usesRanklistFill) {
       _cancelScan();
       state.filterRevision++;
+      // A new chip or a wrapped status line changes the available result height.
+      _viewportMatches = 0;
       _viewportDemandPending = state.filters.isNotEmpty;
       _settleFilterStatus();
     }
@@ -472,11 +488,13 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
 
   void _fillViewportIfNeeded() {
     if (_viewportDemandPending && _canScan && _scan == null && _browsingPages.isNotEmpty && _viewportMatches > 0) {
-      unawaited(_scanMatches(allPages: false, targetMatches: _viewportMatches));
+      unawaited(_scanMatches(allPages: false));
     }
   }
 
-  Future<void> _scanMatches({required bool allPages, int targetMatches = 0}) async {
+  Future<void> _scanMatches({required bool allPages, int matchesAtStart = 0}) async {
+    final targetMatches = matchesAtStart + _viewportMatches;
+    _matchesBeforeFill = allPages ? null : matchesAtStart;
     _viewportDemandPending = false;
     final token = _scan = CancelToken();
     final cache = _cache;
@@ -537,6 +555,7 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
     } finally {
       if (identical(_scan, token)) {
         _scan = null;
+        _matchesBeforeFill = null;
         _clearWait();
         updateSafely();
       }
@@ -561,7 +580,7 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
         if (_isActiveRequest(token) && (waiting != state.waitingForRanklistRequest || until != state.ranklistRequestReadyAt)) {
           state.waitingForRanklistRequest = waiting;
           state.ranklistRequestReadyAt = until;
-          updateSafely();
+          updateSafely([scanProgressId]);
         }
       },
     );
@@ -590,6 +609,7 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
     final token = _scan;
     if (token != null) {
       _scan = null;
+      _matchesBeforeFill = null;
       token.cancel();
       _clearWait();
       state.filterStatus = RanklistFilterStatus.paused;
@@ -626,7 +646,9 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
 
   void _handleFailure(Object error, String message) {
     state.filterStatus = error is RanklistCooldown ? RanklistFilterStatus.cooldown : RanklistFilterStatus.error;
-    notifyIndexedFailure(message, error);
+    if (error is! RanklistCooldown) {
+      notifyIndexedFailure(message, error);
+    }
   }
 }
 

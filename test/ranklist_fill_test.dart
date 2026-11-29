@@ -51,8 +51,8 @@ void main() {
   test('cached and locally eligible matches determine when the first screen is full', () async {
     final logic = _logic((type, page) => _page(type, page, 7, title: page == 1 ? 'Blocked Atlas' : 'Atlas'));
     await logic.loadMore();
-    logic.viewport(1);
     logic.addFilter('Atlas');
+    logic.viewport(1);
     expect(logic.visibleRanks, [7]);
     expect(logic.indexes, [0]);
 
@@ -61,6 +61,7 @@ void main() {
     expect(logic.indexes, [0, 1, 2]);
     logic.removeFilter(logic.state.filters.single);
     logic.addFilter('Notes', exclude: true);
+    logic.viewport(1);
     await _settle();
     expect(logic.visibleRanks, [7, 107]);
     expect(logic.indexes, [0, 1, 2]);
@@ -139,15 +140,15 @@ void main() {
       return _page(type, page, 5, title: type == RanklistType.day ? 'Atlas' : 'Map');
     });
     await logic.loadMore();
-    logic.viewport(3);
     logic.addFilter('Atlas');
+    logic.viewport(3);
     await _settle();
     expect(logic.visibleRanks, [7, 57]);
     final old = logic.calls.last.token!;
     final revision = logic.state.filterRevision;
 
-    logic.viewport(1);
     logic.addFilter('Map', exclude: true);
+    logic.viewport(1);
     expect(old.isCancelled, isTrue);
     expect(logic.visibleRanks, [7, 57]);
     await logic.requestMoreRanklistMatches(logic.owner, gestureId: 1, revision: revision);
@@ -180,8 +181,8 @@ void main() {
       return waiting.future;
     });
     await logic.loadMore();
-    logic.viewport(1);
     logic.addFilter('Atlas');
+    logic.viewport(1);
     await _settle();
     final active = logic.calls.last;
     final until = DateTime.utc(2026, 1, 1);
@@ -319,8 +320,8 @@ void main() {
     addTearDown(logic.state.scrollController.dispose);
     logic.setRanklistVisibility(logic.owner, visible: true);
     await logic.loadMore();
-    logic.viewport(2);
     logic.addFilter('Atlas');
+    logic.viewport(2);
     expect(logic.state.waitingForRanklistRequest, isTrue);
     await tester.pump(RanklistRequestGate.interval);
     expect(logic.state.filterStatus, RanklistFilterStatus.cooldown);
@@ -328,6 +329,7 @@ void main() {
 
     logic.clearFilters();
     logic.addFilter('Atlas');
+    logic.viewport(2);
     await tester.pump();
     await logic.handleRefresh();
     expect(logic.state.refreshState, LoadingState.error);

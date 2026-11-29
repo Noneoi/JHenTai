@@ -73,7 +73,11 @@ class MobileLayoutPageV2State with DoubleTapToRefreshStateMixin {
         routeName: Routes.ranklist,
         selectedIcon: const Icon(Icons.bar_chart_rounded, shadows: [Shadow(blurRadius: 2)]),
         unselectedIcon: const Icon(Icons.bar_chart_outlined),
-        page: () => const RanklistPage(showMenuButton: true, showTitle: true),
+        page: () => RanklistPage(
+          showMenuButton: true,
+          showTitle: true,
+          isActive: selectedNavigationIndex == 0 && icons[selectedDrawerTabIndex].routeName == Routes.ranklist,
+        ),
         scrollController: () => Get.find<RanklistPageLogic>().scroll2TopState.scrollController,
         shouldRender: false,
       ),

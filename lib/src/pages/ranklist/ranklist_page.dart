@@ -1,16 +1,27 @@
+import 'dart:math';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/pages/base/base_page.dart';
 import 'package:jhentai/src/pages/ranklist/ranklist_page_logic.dart';
 import 'package:jhentai/src/pages/ranklist/ranklist_page_state.dart';
 
+import '../../config/ui_config.dart';
+import '../../setting/style_setting.dart';
+import '../../utils/route_util.dart';
 import '../../widget/loading_state_indicator.dart';
+import 'ranklist_scan_status.dart';
+import 'ranklist_scroll_intent.dart';
 import 'ranklist_filter_bar.dart';
 
 class RanklistPage extends BasePage<RanklistPageLogic, RanklistPageState> {
+  final bool isActive;
+
   const RanklistPage({
     Key? key,
+    this.isActive = true,
     bool showMenuButton = false,
     bool showTitle = false,
     bool showScroll2TopButton = true,
@@ -98,79 +109,214 @@ class RanklistPage extends BasePage<RanklistPageLogic, RanklistPageState> {
   }
 
   @override
-  Widget buildListBody(BuildContext context) {
-    if (!_macFilters) {
-      return super.buildListBody(context);
+  Widget build(BuildContext context) => _macFilters ? _MacRanklist(page: this, logic: logic) : super.build(context);
+}
+
+class _MacRanklist extends StatefulWidget {
+  const _MacRanklist({required this.page, required this.logic});
+
+  final RanklistPage page;
+  final RanklistPageLogic logic;
+
+  @override
+  State<_MacRanklist> createState() => _MacRanklistState();
+}
+
+class _MacRanklistState extends State<_MacRanklist> {
+  final _owner = Object();
+  ModalRoute<dynamic>? _route;
+  VoidCallback? _unwatchRoute;
+  bool _pageVisible = false;
+  bool? _visible;
+  (int, int, Object)? _measurement;
+
+  RanklistPageLogic get logic => widget.logic;
+  RanklistPageState get state => logic.state;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (route != _route) {
+      _unwatchRoute?.call();
+      _route = route;
+      if (route != null) {
+        _unwatchRoute = RouteDepartureObserver.watchPageVisibility(route, (visible) {
+          _pageVisible = visible;
+          _syncVisibility();
+        });
+      }
     }
+  }
+
+  @override
+  void didUpdateWidget(_MacRanklist oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncVisibility();
+  }
+
+  void _syncVisibility() {
+    final visible = widget.page.isActive && _pageVisible;
+    if (_visible == visible) {
+      return;
+    }
+    _visible = visible;
+    _measurement = null;
+    if (!visible) {
+      logic.setRanklistVisibility(_owner, visible: false);
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _visible == true) {
+        logic.setRanklistVisibility(_owner, visible: true);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _unwatchRoute?.call();
+    logic.setRanklistVisibility(_owner, visible: false);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final page = widget.page;
     return GetBuilder<RanklistPageLogic>(
       global: false,
       init: logic,
-      id: logic.bodyId,
-      builder: (_) {
-        final filtering = state.filters.isNotEmpty;
-        final waitingForPage =
-            state.galleries.isEmpty && (state.pageCount <= 0 || state.loadingState == LoadingState.loading || state.loadingState == LoadingState.error);
-        return buildScrollView([
-          buildPullDownIndicator(),
-          SliverToBoxAdapter(child: RanklistFilterBar(logic: logic)),
-          if (waitingForPage)
-            SliverFillRemaining(hasScrollBody: false, child: buildCenterStatusIndicator())
-          else ...[
-            if (filtering && state.visibleGalleries.isEmpty)
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 20, 12, 8),
-                  child: Text('rankNoMatches'.tr, textAlign: TextAlign.center),
-                ),
-              )
-            else
-              // The list anchors prepended pages to their old first gallery. A filter edit starts a new result sequence.
-              Obx(
-                () => buildGallerySliver(context, state.visibleGalleries, filtering ? null : logic.handleAutomaticLoadMore, rankOf: state.rankOf),
-                key: ValueKey(state.filters.length),
-              ),
-            filtering ? _buildRankingPageButtons() : buildLoadMoreIndicator(),
-          ],
-        ]);
-      },
+      builder: (_) => LayoutBuilder(builder: (context, constraints) {
+        return Scaffold(
+          backgroundColor: UIConfig.backGroundColor(context),
+          appBar: page.buildAppBar(context),
+          body: SafeArea(child: _buildResults(context)),
+          floatingActionButton: page.showScroll2TopButton ? page.buildFloatingActionButton() : null,
+          bottomNavigationBar: GetBuilder<RanklistPageLogic>(
+            init: logic,
+            global: false,
+            id: logic.scanProgressId,
+            builder: (_) => TickerMode(
+              enabled: page.isActive,
+              child: RanklistScanStatus(logic: logic, owner: _owner, maxHeight: constraints.maxHeight * 0.45),
+            ),
+          ),
+        );
+      }),
     );
   }
 
-  Widget _buildRankingPageButtons() {
-    return SliverToBoxAdapter(
-      child: GetBuilder<RanklistPageLogic>(
-        global: false,
-        init: logic,
-        id: logic.loadingStateId,
-        builder: (_) {
-          final loading = state.loadingState == LoadingState.loading;
-          return Padding(
-            padding: const EdgeInsets.fromLTRB(12, 4, 12, 44),
-            child: Column(
-              children: [
-                if (loading) const LinearProgressIndicator(),
-                Wrap(
-                  alignment: WrapAlignment.center,
-                  spacing: 8,
-                  children: [
-                    if (state.prevPageIndexToLoad != null)
-                      TextButton.icon(
-                        onPressed: loading ? null : logic.loadBefore,
-                        icon: const Icon(Icons.chevron_left),
-                        label: Text('rankPreviousPage'.tr),
-                      ),
-                    if (state.nextPageIndexToLoad != null)
-                      TextButton.icon(
-                        onPressed: loading ? null : logic.loadMore,
-                        icon: const Icon(Icons.chevron_right),
-                        label: Text('rankNextPage'.tr),
-                      ),
-                  ],
-                ),
-              ],
+  Widget _buildResults(BuildContext context) {
+    final page = widget.page;
+    final filtering = state.filters.isNotEmpty;
+    final revision = state.filterRevision;
+    final firstPagePending = state.galleries.isEmpty && state.scannedPageCount == 0;
+    final results = state.visibleGalleries;
+    final gallerySliver = filtering && results.isEmpty
+        ? SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 20, 12, 8),
+              child: Text((state.filterStatus == RanklistFilterStatus.complete ? 'rankNoMatchesComplete' : 'rankNoMatches').tr, textAlign: TextAlign.center),
             ),
+          )
+        : Obx(
+            () => page.buildGallerySliver(
+              context,
+              results,
+              filtering ? null : () => logic.handleAutomaticLoadMore(owner: _owner, revision: revision),
+              rankOf: state.rankOf,
+            ),
+            key: ValueKey(state.filters.length),
           );
-        },
+    return RanklistScrollIntent(
+      logic: logic,
+      owner: _owner,
+      child: page.buildScrollView([
+        page.buildPullDownIndicator(),
+        SliverToBoxAdapter(child: RanklistFilterBar(logic: logic)),
+        if (firstPagePending)
+          SliverFillRemaining(hasScrollBody: false, child: page.buildCenterStatusIndicator())
+        else ...[
+          if (filtering) _measureResults(gallerySliver, revision) else gallerySliver,
+          if (filtering || state.galleries.isEmpty) _buildPageButtons() else page.buildLoadMoreIndicator(),
+        ],
+      ]),
+    );
+  }
+
+  // The preceding slivers consume only the part of the viewport where they are
+  // still painted. Scrolling the filter bar offscreen frees that space for cards.
+  Widget _measureResults(Widget gallerySliver, int revision) {
+    return Obx(() {
+      final mode = styleSetting.pageListMode[state.route] ?? styleSetting.listMode.value;
+      final fixedColumns = styleSetting.crossAxisCountInWaterFallFlow.value;
+      return SliverLayoutBuilder(builder: (context, constraints) {
+        final height = constraints.remainingPaintExtent;
+        var columns = 1;
+        double rowHeight;
+        switch (mode) {
+          case ListMode.listWithTags:
+          case ListMode.flat:
+            rowHeight = UIConfig.galleryCardHeight + 10;
+          case ListMode.listWithoutTags:
+          case ListMode.flatWithoutTags:
+            rowHeight = UIConfig.galleryCardHeightWithoutTags + 10;
+          default:
+            final big = mode == ListMode.waterfallFlowBig;
+            final width = max(1.0, constraints.crossAxisExtent - 20);
+            final maxWidth = big ? UIConfig.waterFallFlowCardWidthBig : UIConfig.waterFallFlowCardWidthSmall;
+            columns = fixedColumns ?? max(1, (width / (maxWidth + 5)).ceil());
+            final tileWidth = max(1.0, (width - (columns - 1) * 5) / columns - 8);
+            final cover = state.visibleGalleries.firstOrNull?.cover;
+            final ratio = (cover?.height ?? 200) / max(1.0, cover?.width ?? 150);
+            final coverHeight = min(tileWidth * ratio, big ? UIConfig.waterFallFlowCardMaxHeightBig : UIConfig.waterFallFlowCardMaxHeightSmall);
+            rowHeight = coverHeight +
+                (big
+                    ? UIConfig.waterFallFlowCardInfoHeight
+                    : mode == ListMode.waterfallFlowMedium
+                        ? 20
+                        : 0) +
+                (big ? 18 : 13);
+        }
+        final count = columns * max<int>(1, (height / rowHeight).ceil());
+        final results = state.visibleGalleries;
+        final measurement = (revision, count, results);
+        if (_visible == true && _measurement != measurement) {
+          _measurement = measurement;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted || !context.mounted || _visible != true || _measurement != measurement || !identical(results, state.visibleGalleries)) {
+              return;
+            }
+            var demand = count;
+            final sliver = context.findRenderObject() as RenderSliver;
+            final extent = sliver.geometry?.scrollExtent;
+            if (results.isNotEmpty && extent != null && extent > 0) {
+              // Use the laid-out cards when the estimate misses a tall cover or wrapped text.
+              demand = extent >= height ? min(count, max(columns, results.length)) : max(count, results.length + 1);
+            }
+            logic.reportRanklistViewport(_owner, minimumMatches: demand, revision: revision);
+          });
+        }
+        return gallerySliver;
+      });
+    });
+  }
+
+  Widget _buildPageButtons() {
+    final busy = state.loadingState == LoadingState.loading || state.refreshState == LoadingState.loading;
+    return SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 4, 12, 44),
+        child: Wrap(
+          alignment: WrapAlignment.center,
+          spacing: 8,
+          children: [
+            if (state.prevPageIndexToLoad != null)
+              TextButton.icon(onPressed: busy ? null : logic.loadBefore, icon: const Icon(Icons.chevron_left), label: Text('rankPreviousPage'.tr)),
+            if (state.nextPageIndexToLoad != null)
+              TextButton.icon(onPressed: busy ? null : logic.loadMore, icon: const Icon(Icons.chevron_right), label: Text('rankNextPage'.tr)),
+          ],
+        ),
       ),
     );
   }

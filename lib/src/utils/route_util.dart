@@ -101,6 +101,28 @@ bool isRouteVisible(Route<dynamic> route) => route.isCurrent && (ModalRoute.of(r
 /// Cancel asynchronous navigation as soon as its source route or enclosing column is covered.
 class RouteDepartureObserver extends NavigatorObserver {
   static final _departures = Expando<List<VoidCallback>>();
+  static final _topPages = Expando<ValueNotifier<Route<dynamic>?>>();
+
+  static ValueNotifier<Route<dynamic>?> _topPage(NavigatorState navigator) => _topPages[navigator] ??= ValueNotifier(null);
+
+  /// Observe the page in its own navigator and in each enclosing navigator.
+  /// Menus and dialogs leave the underlying page visible.
+  static VoidCallback watchPageVisibility(ModalRoute<dynamic> route, ValueChanged<bool> changed) {
+    final pages = <(Route<dynamic>, ValueNotifier<Route<dynamic>?>)>[];
+    for (ModalRoute<dynamic>? page = route; page?.navigator != null; page = ModalRoute.of(page.navigator!.context)) {
+      pages.add((page!, _topPage(page.navigator!)));
+    }
+    void notify() => changed(pages.every((entry) => entry.$2.value == null ? entry.$1.isCurrent : identical(entry.$2.value, entry.$1)));
+    for (final (_, top) in pages) {
+      top.addListener(notify);
+    }
+    notify();
+    return () {
+      for (final (_, top) in pages) {
+        top.removeListener(notify);
+      }
+    };
+  }
 
   static VoidCallback watch(Route<dynamic> route, VoidCallback cancel) {
     final parent = ModalRoute.of(route.navigator!.context);
@@ -122,6 +144,10 @@ class RouteDepartureObserver extends NavigatorObserver {
 
   @override
   void didChangeTop(Route<dynamic> topRoute, Route<dynamic>? previousTopRoute) {
+    if (topRoute is PageRoute && topRoute.navigator != null) {
+      // A nested navigator can also notify the observer of its enclosing navigator.
+      _topPage(topRoute.navigator!).value = topRoute;
+    }
     final callbacks = previousTopRoute == null ? null : _departures[previousTopRoute];
     if (callbacks != null && callbacks.isNotEmpty) {
       for (final cancel in callbacks.toList()) {

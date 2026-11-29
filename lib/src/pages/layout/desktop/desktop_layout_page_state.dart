@@ -69,7 +69,7 @@ class DesktopLayoutPageState with DoubleTapToRefreshStateMixin {
         routeName: Routes.ranklist,
         selectedIcon: const Icon(Icons.bar_chart_rounded, shadows: [Shadow(blurRadius: 2)]),
         unselectedIcon: const Icon(Icons.bar_chart_outlined),
-        page: () => const RanklistPage(),
+        page: () => RanklistPage(isActive: icons[selectedTabIndex].routeName == Routes.ranklist),
         scrollController: () => Get.find<RanklistPageLogic>().state.scrollController,
         shouldRender: false,
       ),
