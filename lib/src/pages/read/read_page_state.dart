@@ -1,4 +1,5 @@
 import 'package:battery_plus/battery_plus.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:jhentai/src/mixin/scroll_status_listener_state.dart';
 import 'package:jhentai/src/model/read_page_info.dart';
@@ -14,6 +15,21 @@ import '../../widget/loading_state_indicator.dart';
 class ReadPageState with ScrollStatusListerState {
   /// gallery info
   final ReadPageInfo readPageInfo;
+  final _visibleImageIndices = ValueNotifier<List<int>>(const []);
+
+  /// Original page indices in reading order, including visible placeholders.
+  ValueListenable<List<int>> get visibleImageIndices => _visibleImageIndices;
+
+  void updateVisibleImageIndices(List<int> indices) {
+    if (!listEquals(indices, _visibleImageIndices.value)) {
+      _visibleImageIndices.value = List.unmodifiable(indices);
+    }
+  }
+
+  void dispose() {
+    _visibleImageIndices.dispose();
+    focusNode.dispose();
+  }
 
   /// property used for parsing and loading
   int thumbnailsCountPerPage = SiteSetting.thumbnailsCountPerPage.value;

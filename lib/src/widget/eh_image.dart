@@ -49,6 +49,7 @@ class EHImage extends StatefulWidget {
   final PausedWidgetBuilder? pausedWidgetBuilder;
   final LoadingWidgetBuilder? loadingWidgetBuilder;
   final CompletedWidgetBuilder? completedWidgetBuilder;
+  final Widget Function(Widget image)? decodedImageBuilder;
   final bool disableAnimation;
 
   /// If true, an animated image only plays its animation while it is visible in
@@ -80,6 +81,7 @@ class EHImage extends StatefulWidget {
     this.pausedWidgetBuilder,
     this.loadingWidgetBuilder,
     this.completedWidgetBuilder,
+    this.decodedImageBuilder,
   }) : super(key: key);
 
   const EHImage.autoLayout({
@@ -105,6 +107,7 @@ class EHImage extends StatefulWidget {
     this.pausedWidgetBuilder,
     this.loadingWidgetBuilder,
     this.completedWidgetBuilder,
+    this.decodedImageBuilder,
   }) : super(key: key);
 
   @override
@@ -235,6 +238,7 @@ class _EHImageState extends State<EHImage> {
             state.returnLoadStateChangedWidget = true;
 
             Widget child = widget.completedWidgetBuilder?.call(state) ?? _buildExtendedRawImage(state);
+            child = widget.decodedImageBuilder?.call(child) ?? child;
 
             if (widget.borderRadius != BorderRadius.zero) {
               child = ClipRRect(child: child, borderRadius: widget.borderRadius);
@@ -302,6 +306,7 @@ class _EHImageState extends State<EHImage> {
             state.returnLoadStateChangedWidget = true;
 
             Widget child = widget.completedWidgetBuilder?.call(state) ?? _buildExtendedRawImage(state);
+            child = widget.decodedImageBuilder?.call(child) ?? child;
 
             child = ClipRRect(child: child, borderRadius: widget.borderRadius);
 

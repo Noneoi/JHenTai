@@ -15,6 +15,7 @@ import 'package:jhentai/src/extension/dio_exception_extension.dart';
 import 'package:jhentai/src/extension/get_logic_extension.dart';
 import 'package:jhentai/src/model/tap_zone_config.dart';
 import 'package:jhentai/src/pages/read/layout/base/base_layout_logic.dart';
+import 'package:jhentai/src/pages/read/layout/base/reader_viewport.dart';
 import 'package:jhentai/src/pages/read/layout/horizontal_double_column/horizontal_double_column_layout_logic.dart';
 import 'package:jhentai/src/pages/read/layout/horizontal_list/horizontal_list_layout_logic.dart';
 import 'package:jhentai/src/pages/read/layout/horizontal_page/horizontal_page_layout_logic.dart';
@@ -297,10 +298,12 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver, GalleryI
 
     WidgetsBinding.instance.removeObserver(this);
 
-    state.focusNode.dispose();
+    readerViewport.dispose();
+    state.dispose();
     refreshCurrentTimeAndBatteryLevelTimer.cancel();
     toggleTurnPageByVolumeKeyLister.dispose();
     toggleCurrentImmersiveModeLister.dispose();
+    toggleDeviceOrientationLister.dispose();
     readDirectionLister.dispose();
     imageSpaceLister.dispose();
     flushReadProgressTimer.cancel();
@@ -934,9 +937,34 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver, GalleryI
     switchGalleryHandler!.call(readPageInfo);
   }
 
-  void recordReadProgress(int index) {
+  int? _lastReadImageIndex;
+  late final readerViewport = ReaderViewport(pageCount: state.readPageInfo.pageCount, onChanged: _recordVisiblePages);
+
+  void _recordVisiblePages(List<int> visible, int? readIndex) {
+    if (isClosed) {
+      return;
+    }
+    final previousAnchor = state.visibleImageIndices.value.firstOrNull;
+    state.updateVisibleImageIndices(visible);
+    if (visible.isEmpty) {
+      return;
+    }
+
+    final anchor = visible.first;
+    if (readIndex != null) {
+      _lastReadImageIndex = readIndex;
+    }
+    if (previousAnchor != anchor) {
+      syncThumbnails(anchor);
+    }
+    final current = state.readPageInfo.currentImageIndex;
+    final index = readIndex ?? (visible.contains(current) ? current : anchor);
+    if (state.readPageInfo.currentImageIndex == index) {
+      return;
+    }
+
     /// left the first or last page
-    if (state.switchGalleryHint != null && index != state.readPageInfo.currentImageIndex) {
+    if (state.switchGalleryHint != null) {
       hideSwitchGalleryHint();
     }
 
@@ -945,9 +973,13 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver, GalleryI
   }
 
   Future<void> _flushReadProgress() async {
-    readProgressService.updateReadProgress(
+    final index = _lastReadImageIndex;
+    if (index == null) {
+      return;
+    }
+    await readProgressService.updateReadProgress(
       state.readPageInfo.readProgressRecordStorageKey,
-      state.readPageInfo.currentImageIndex,
+      index,
     );
   }
 

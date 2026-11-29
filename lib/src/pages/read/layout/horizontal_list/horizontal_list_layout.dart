@@ -49,8 +49,7 @@ class HorizontalListLayout extends BaseLayout {
             itemScrollController: state.itemScrollController,
             itemPositionsListener: state.itemPositionsListener,
             scrollOffsetController: state.scrollOffsetController,
-            itemBuilder: (context, index) =>
-            readPageState.readPageInfo.mode == ReadMode.online ? buildItemInOnlineMode(context, index) : buildItemInLocalMode(context, index),
+            itemBuilder: buildItem,
             separatorBuilder: (_, __) => Obx(() => SizedBox(width: readSetting.imageSpace.value.toDouble())),
           ),
         ),

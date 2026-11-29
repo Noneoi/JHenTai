@@ -16,10 +16,16 @@ class HorizontalPageLayoutLogic extends BaseLayoutLogic {
   void onInit() {
     super.onInit();
 
-    pageController = PageController(initialPage: readPageState.readPageInfo.currentImageIndex);
+    pageController = PageController(
+      initialPage: readPageState.readPageInfo.currentImageIndex,
+      onAttach: (_) => pageController.jumpToPage(readPageState.readPageInfo.currentImageIndex),
+    );
+  }
 
-    /// record reading progress and sync thumbnails list index
-    pageController.addListener(_readProgressListener);
+  @override
+  void onClose() {
+    pageController.dispose();
+    super.onClose();
   }
 
   @override
@@ -108,11 +114,5 @@ class HorizontalPageLayoutLogic extends BaseLayoutLogic {
         toNext();
       },
     );
-  }
-
-  void _readProgressListener() {
-    int currentPage = pageController.page!.toInt();
-    readPageLogic.recordReadProgress(currentPage);
-    readPageLogic.syncThumbnails(currentPage);
   }
 }

@@ -66,7 +66,7 @@ class VerticalListLayout extends BaseLayout {
         ),
         Expanded(
           flex: logic.readPageLogic.effectiveImageRegionWidthRatio * 2,
-          child: readPageState.readPageInfo.mode == ReadMode.online ? buildItemInOnlineMode(context, index) : buildItemInLocalMode(context, index),
+          child: buildItem(context, index),
         ),
         Expanded(
           flex: 100 - logic.readPageLogic.effectiveImageRegionWidthRatio,
