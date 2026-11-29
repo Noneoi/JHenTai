@@ -26,6 +26,7 @@ import 'package:jhentai/src/service/read_progress_service.dart';
 import 'package:jhentai/src/setting/download_setting.dart';
 import 'package:jhentai/src/utils/eh_executor.dart';
 import 'package:jhentai/src/utils/read_page_info_util.dart';
+import 'package:logger/logger.dart';
 import 'package:path/path.dart' as path;
 import 'package:sqlite3/sqlite3.dart';
 
@@ -59,6 +60,15 @@ void main() {
       secondQueue.onClose();
       appDb = firstDb;
       await secondDb.close();
+    }
+  }
+
+  Future<void> withProgressTableUnavailable(Future<void> Function() run) async {
+    await appDb.customStatement('ALTER TABLE local_config RENAME TO unavailable_local_config');
+    try {
+      await run();
+    } finally {
+      await appDb.customStatement('ALTER TABLE unavailable_local_config RENAME TO local_config');
     }
   }
 
@@ -356,6 +366,80 @@ void main() {
     await Get.delete<GalleryGridDownloadPageLogic>(force: true);
     await reading;
     expect(grid.galleryReadProgress(gallery), isNull);
+  });
+
+  test('a failed SQLite progress refresh logs the error and marks completed books unknown until recovery', () async {
+    final grid = Get.put(GalleryGridDownloadPageLogic())..enterGroup(groupA);
+    final gallery = task(12);
+    await readProgressService.updateReadProgress('12', 0);
+    await grid.refreshGalleryReadProgress();
+    grid.setReadStatusFilter(GalleryReadStatus.lastPage);
+    grid.enterSelectMode();
+    grid.selectAllItem();
+    expect(grid.state.selectedGids, {12});
+
+    final previousLog = log;
+    final realLog = log = LogService();
+    final logged = Completer<LogEvent>();
+    void recordLog(LogEvent event) {
+      if (event.level == Level.error && event.message == 'Read downloaded gallery progress' && !logged.isCompleted) {
+        logged.complete(event);
+      }
+    }
+
+    Logger.addLogListener(recordLog);
+    addTearDown(() async {
+      Logger.removeLogListener(recordLog);
+      log = previousLog;
+      if (realLog.logDirPath != null) {
+        await realLog.clear();
+      }
+    });
+
+    await withProgressTableUnavailable(grid.refreshGalleryReadProgress);
+    final event = await logged.future.timeout(const Duration(seconds: 5));
+    expect(event.error, isA<SqliteException>().having((error) => error.message, 'message', contains('no such table: local_config')));
+    expect(event.stackTrace, isNotNull);
+    expect(grid.galleryReadProgress(gallery), (status: GalleryReadStatus.unknown, pageIndex: null));
+    expect(grid.galleryReadProgress(task(11)), isNull);
+    expect(grid.state.currentGalleryObjects, isEmpty);
+    expect(grid.state.selectedGids, isEmpty);
+    grid.setReadStatusFilter(GalleryReadStatus.noRecord);
+    expect(grid.state.currentGalleryObjects, isEmpty);
+    grid.setReadStatusFilter(null);
+    expect(grid.state.currentGalleryObjects, contains(gallery));
+
+    await grid.refreshGalleryReadProgress();
+    expect(grid.galleryReadProgress(gallery), (status: GalleryReadStatus.lastPage, pageIndex: 0));
+  });
+
+  test('a failed progress query from a departed scope is discarded before querying on re-entry', () async {
+    final previousConfig = localConfigService;
+    final config = _HeldProgressFailureConfig();
+    localConfigService = config;
+    addTearDown(() => localConfigService = previousConfig);
+    final recordingLog = log = _RecordingLog();
+    final grid = Get.put(GalleryGridDownloadPageLogic())..enterGroup(groupA);
+    final gallery = task(12);
+    await readProgressService.updateReadProgress('12', 0);
+    await grid.refreshGalleryReadProgress();
+
+    Future<void>? reading;
+    try {
+      await withProgressTableUnavailable(() async {
+        reading = grid.refreshGalleryReadProgress();
+        await config.failureCaught.future;
+        grid.leaveDownloadScope();
+        expect(grid.galleryReadProgress(gallery), isNull);
+      });
+      grid.enterDownloadScope();
+    } finally {
+      config.releaseFailure.complete();
+      await reading;
+    }
+
+    expect(recordingLog.errors, isEmpty);
+    expect(grid.galleryReadProgress(gallery), (status: GalleryReadStatus.lastPage, pageIndex: 0));
   });
 
   test('ordinary download resumes the last saved original page and then an earlier page', () async {
@@ -761,4 +845,29 @@ class _SilentLog extends LogService {
 
   @override
   void error(Object msg, [Object? error, StackTrace? stackTrace]) {}
+}
+
+class _RecordingLog extends _SilentLog {
+  final errors = <Object>[];
+
+  @override
+  void error(Object msg, [Object? error, StackTrace? stackTrace]) => errors.add(msg);
+}
+
+class _HeldProgressFailureConfig extends LocalConfigService {
+  final failureCaught = Completer<void>();
+  final releaseFailure = Completer<void>();
+
+  @override
+  Future<Map<String, String>> readValues(AppDb db, ConfigEnum configKey, Iterable<String> subConfigKeys) async {
+    try {
+      return await super.readValues(db, configKey, subConfigKeys);
+    } on SqliteException {
+      if (!failureCaught.isCompleted) {
+        failureCaught.complete();
+        await releaseFailure.future;
+      }
+      rethrow;
+    }
+  }
 }

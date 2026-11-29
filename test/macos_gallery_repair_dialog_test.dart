@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
+import 'package:jhentai/src/database/database.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
 import 'package:jhentai/src/l18n/locale_text.dart';
 import 'package:jhentai/src/model/jh_layout.dart';
@@ -398,7 +399,14 @@ GalleryDownloadInfo _book() => GalleryDownloadInfo(
 
 class _Config extends LocalConfigService {
   @override
-  Future<String?> read({required ConfigEnum configKey, String subConfigKey = ''}) async => configKey == ConfigEnum.displayGalleryGroups ? '["Shelf"]' : null;
+  Future<String?> read({required ConfigEnum configKey, String subConfigKey = ''}) async =>
+      configKey == ConfigEnum.displayGalleryGroups && subConfigKey.isEmpty ? '["Shelf"]' : null;
+
+  @override
+  Future<Map<String, String>> readValues(AppDb db, ConfigEnum configKey, Iterable<String> subConfigKeys) async => {
+        for (final key in subConfigKeys)
+          if (await read(configKey: configKey, subConfigKey: key) case final value?) key: value,
+      };
 
   @override
   Future<int> write({required ConfigEnum configKey, String subConfigKey = '', required String value}) async => 1;

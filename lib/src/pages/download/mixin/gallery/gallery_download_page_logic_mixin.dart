@@ -163,10 +163,11 @@ mixin GalleryDownloadPageLogicMixin
         try {
           records = await readProgressService.getGalleryReadProgress({for (final gallery in galleries.values) gallery.gid: gallery.pageCount});
         } catch (error, stackTrace) {
-          if (_progressScopeRevision == revision) {
-            log.error('Read downloaded gallery progress', error, stackTrace);
+          if (_progressScopeRevision != revision) {
+            continue;
           }
-          records = const {};
+          log.error('Read downloaded gallery progress', error, stackTrace);
+          records = {for (final gid in galleries.keys) gid: (status: GalleryReadStatus.unknown, pageIndex: null)};
         }
         if (_progressScopeRevision != revision) {
           continue;
