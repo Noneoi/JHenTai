@@ -44,6 +44,8 @@ import '../service/log.dart';
 
 typedef HtmlParser<T> = T Function(Headers headers, dynamic data);
 
+typedef RanklistPageInfo = ({List<Gallery> galleries, int pageCount, int? prevPageIndex, int? nextPageIndex, Map<Gallery, int> ranks});
+
 HtmlParser<String> simpleParser = (headers, data) => data as String;
 
 class EHSpiderParser {
@@ -235,23 +237,42 @@ class EHSpiderParser {
   }
 
   static List<dynamic> ranklistPage2GalleryPageInfo(Headers headers, dynamic data) {
-    String html = data as String;
-    Document document = parse(html);
+    final page = _parseRanklistPage(data as String, includeRanks: false);
+    return [page.galleries, page.pageCount, page.prevPageIndex, page.nextPageIndex];
+  }
 
-    List<Element> galleryListElements = document.querySelectorAll('.itg.gltc > tbody > tr');
+  static RanklistPageInfo ranklistPageWithRanks(Headers headers, dynamic data) => _parseRanklistPage(data as String, includeRanks: true);
 
-    List<Gallery> galleries = galleryListElements
+  static RanklistPageInfo _parseRanklistPage(String html, {required bool includeRanks}) {
+    final document = parse(html);
+    final galleries = <Gallery>[];
+    final ranks = includeRanks ? <Gallery, int>{} : const <Gallery, int>{};
 
-        /// remove ad and table header
-        .where((element) => element.children.length != 1 && element.querySelector('th') == null)
-        .map((e) => _parseCompactGallery(e))
-        .toList();
+    for (final row in document.querySelectorAll('.itg.gltc > tbody > tr')) {
+      // Ignore the table header and ads.
+      if (row.children.length <= 1 || row.querySelector('th') != null) {
+        continue;
+      }
 
-    int pageCount = _ranklistPageDocument2TotalPageCount(document);
-    int? prevPageIndex = _ranklistPageDocument2PrevPageIndex(document);
-    int? nextPageIndex = _ranklistPageDocument2NextPageIndex(document);
+      final gallery = _parseCompactGallery(row);
+      galleries.add(gallery);
+      if (includeRanks) {
+        // The first cell has separate paragraphs for the rank and the score.
+        final text = row.children.first.children.firstOrNull?.text.trim();
+        final rank = text != null && text.startsWith('#') ? int.tryParse(text.substring(1).replaceAll(',', '')) : null;
+        if (rank != null && rank > 0) {
+          ranks[gallery] = rank;
+        }
+      }
+    }
 
-    return [galleries, pageCount, prevPageIndex, nextPageIndex];
+    return (
+      galleries: galleries,
+      pageCount: _ranklistPageDocument2TotalPageCount(document),
+      prevPageIndex: _ranklistPageDocument2PrevPageIndex(document),
+      nextPageIndex: _ranklistPageDocument2NextPageIndex(document),
+      ranks: ranks,
+    );
   }
 
   static int _ranklistPageDocument2TotalPageCount(Document document) {
