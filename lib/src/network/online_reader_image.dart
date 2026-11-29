@@ -12,6 +12,7 @@ import 'package:flutter/foundation.dart' show DiagnosticsNode, InformationCollec
 import 'package:flutter/painting.dart';
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
+import 'package:uuid/uuid.dart';
 
 part 'online_reader_image_request.dart';
 
@@ -202,6 +203,9 @@ class _PendingOnlineReaderImage {
   void updateObservation() => _request?.setIdleTimeout(_visibleIdleTimeout);
 
   void _cancel() {
+    if (_cancelled) {
+      return;
+    }
     _cancelled = true;
     _request?.cancel(_cancelError);
     for (final owner in _owners) {
@@ -276,10 +280,17 @@ class _PendingOnlineReaderImage {
         final bytes = await request.fetch();
         _request = null;
         _checkActive();
-        codec = await provider.instantiateImageCodec(bytes, decode);
-        _checkActive();
-        if (cacheFile != null) {
-          await _publishCacheFile(cacheFile, bytes);
+
+        final staging = cacheFile == null ? null : _stageCacheFile(cacheFile, bytes);
+        try {
+          codec = await provider.instantiateImageCodec(bytes, decode);
+        } finally {
+          if (staging != null) {
+            final file = await staging;
+            if (file != null) {
+              await _finishCacheFile(file, cacheFile!, decoded: codec != null);
+            }
+          }
         }
       }
       _checkActive();
@@ -301,30 +312,46 @@ class _PendingOnlineReaderImage {
     }
   }
 
-  Future<void> _publishCacheFile(File destination, Uint8List bytes) async {
-    Directory? staging;
+  Future<File?> _stageCacheFile(File destination, Uint8List bytes) async {
+    final directory = destination.parent;
+    // Stage beside cacheimage while the codec checks the image header. Cache
+    // scans and readers only see files that this generation has published.
+    final staging = File(path.join(directory.parent.path, 'jhentai-reader-${const Uuid().v4()}.part'));
     try {
-      final directory = await destination.parent.create(recursive: true);
-      _checkActive();
-      // Stage beside cacheimage so directory scans see only published images.
-      staging = await directory.parent.createTemp('jhentai-reader-image-');
-      _checkActive();
-      final image = File(path.join(staging.path, 'image'));
-      await image.writeAsBytes(bytes);
-      _checkActive();
-      // A cancellation cannot interleave with this same-volume atomic rename.
-      image.renameSync(destination.path);
-    } on OperationCanceledError {
-      rethrow;
+      if (!directory.existsSync()) {
+        await directory.create(recursive: true);
+        if (_cancelled) {
+          return null;
+        }
+      }
+      await staging.writeAsBytes(bytes);
+      return staging;
     } on FileSystemException catch (error) {
       _log(error);
-    } finally {
-      if (staging != null) {
-        try {
-          await staging.delete(recursive: true);
-        } on FileSystemException catch (error) {
-          _log(error);
-        }
+      await _removeStagingFile(staging);
+      return null;
+    }
+  }
+
+  Future<void> _finishCacheFile(File staging, File destination, {required bool decoded}) async {
+    if (!_cancelled && decoded) {
+      try {
+        // A cancellation cannot interleave with this same-volume atomic rename.
+        staging.renameSync(destination.path);
+        return;
+      } on FileSystemException catch (error) {
+        _log(error);
+      }
+    }
+    await _removeStagingFile(staging);
+  }
+
+  Future<void> _removeStagingFile(File staging) async {
+    if (staging.existsSync()) {
+      try {
+        await staging.delete();
+      } on FileSystemException catch (error) {
+        _log(error);
       }
     }
   }

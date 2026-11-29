@@ -165,6 +165,23 @@ void main() {
     expect(await cacheFile(url).readAsBytes(), _otherPng);
   });
 
+  test('a connection error on the recovery spends the final attempt', () async {
+    final url = server.url('/recovery-error.png');
+    final image = _ResolvedImage(provider(url, location()));
+    final expectedFailure = expectLater(image.finished, throwsStateError);
+    final first = await server.next();
+    first.headers(_png.length);
+    await first.write(_png.sublist(0, 10));
+    await image.untilBytes(10);
+
+    final second = await server.next();
+    second.socket.destroy();
+    await expectedFailure;
+    await Future<void>.delayed(_idle * 2);
+    expect(server.targets, ['/recovery-error.png', '/recovery-error.png']);
+    expect(await cacheFile(url).exists(), isFalse);
+  });
+
   test('leaving cancels a body immediately while an unseen neighbor continues prefetching', () async {
     final url = server.url('/leave.png');
     final visible = location();

@@ -48,7 +48,7 @@ class _OnlineReaderImageRequest {
 
   Future<HttpClientResponse> _open(Uri uri) {
     _opening.throwIfCancellationRequested();
-    final response = _getResponse(uri);
+    final response = _getResponse(uri, provider.headers, _opening);
     return CancellationTokenSource.register(_opening, response).onError<OperationCanceledError>(
       (error, stack) {
         // While close() waits for headers, dart:io can move a redirect or an
@@ -60,18 +60,18 @@ class _OnlineReaderImageRequest {
     );
   }
 
-  Future<HttpClientResponse> _getResponse(Uri uri) async {
+  static Future<HttpClientResponse> _getResponse(Uri uri, Map<String, String>? headers, CancellationToken opening) async {
     final HttpClient client = ExtendedNetworkImageProvider.httpClient;
     final request = await client.getUrl(uri);
-    if (_opening.isCanceled) {
+    if (opening.isCanceled) {
       // A shared client's getUrl exposes the request only once it is opened.
       // Abort a late handle before writing request headers.
       request.done.ignore();
-      request.abort(_opening.cancelError);
-      throw _opening.cancelError!;
+      request.abort(opening.cancelError);
+      throw opening.cancelError!;
     }
 
-    provider.headers?.forEach(request.headers.add);
+    headers?.forEach(request.headers.add);
     return request.close();
   }
 
@@ -104,7 +104,7 @@ class _OnlineReaderImageRequest {
     }
   }
 
-  Future<void> _discardResponse(HttpClientResponse response) {
+  static Future<void> _discardResponse(HttpClientResponse response) {
     return response.listen(null, onError: (Object error, StackTrace stack) {}).cancel();
   }
 }
