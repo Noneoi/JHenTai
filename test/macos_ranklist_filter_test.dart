@@ -139,6 +139,7 @@ void main() {
 
   testWidgets('other platforms keep the original ranklist controls', (tester) async {
     final logic = await pumpRanklistFixture(tester);
+    expect(find.byTooltip('rankTimingTitle'.tr), findsNothing);
     expect(find.byType(TextField), findsNothing);
     expect(rankCard('Coastal Sketch 1'), findsOneWidget);
     expect(rankLabel(1), findsNothing);

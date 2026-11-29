@@ -58,6 +58,7 @@ Future<FixtureRanklistLogic> pumpRanklistFixture(
   double scale = 1,
   Brightness brightness = Brightness.light,
   Locale locale = const Locale('en', 'US'),
+  List<Locale>? supportedLocales,
   ListMode mode = ListMode.listWithTags,
   bool desktop = false,
 }) async {
@@ -84,7 +85,7 @@ Future<FixtureRanklistLogic> pumpRanklistFixture(
   await tester.pumpWidget(GetMaterialApp(
     locale: locale,
     navigatorObservers: [RouteDepartureObserver()],
-    supportedLocales: [locale],
+    supportedLocales: supportedLocales ?? [locale],
     translations: LocaleText(),
     localizationsDelegates: GlobalMaterialLocalizations.delegates,
     theme: ThemeConfig.theme(brightness == Brightness.dark ? UIConfig.defaultDarkThemeColor : UIConfig.defaultLightThemeColor, brightness),
@@ -114,6 +115,9 @@ Future<FixtureRanklistLogic> pumpRanklistFixture(
 Widget _details(Object? argument) => Scaffold(appBar: AppBar(), body: Text('Fixture details #${(argument as DetailsPageArgument).galleryUrl.gid}'));
 
 class _FixtureLog extends LogService {
+  @override
+  void debug(Object msg, [bool withStack = false]) {}
+
   @override
   void info(Object msg, [bool withStack = false]) {}
 }

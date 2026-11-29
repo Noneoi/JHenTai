@@ -3,6 +3,7 @@ import 'package:get/get.dart';
 
 import 'ranklist_filter.dart';
 import 'ranklist_page_logic.dart';
+import 'ranklist_timing_dialog.dart';
 
 class RanklistFilterBar extends StatefulWidget {
   final RanklistPageLogic logic;
@@ -98,6 +99,14 @@ class _RanklistFilterBarState extends State<RanklistFilterBar> {
       onEditingComplete: () {}, // Keep the field focused for the next condition.
       onSubmitted: (_) => _submit(),
     );
+    final settings = IconButton(
+      icon: const Icon(Icons.settings_outlined),
+      tooltip: 'rankTimingTitle'.tr,
+      onPressed: () => showDialog<void>(
+        context: context,
+        builder: (context) => Localizations.override(context: context, locale: Get.locale, child: const RanklistTimingDialog()),
+      ),
+    );
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
@@ -105,13 +114,16 @@ class _RanklistFilterBarState extends State<RanklistFilterBar> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           LayoutBuilder(builder: (context, constraints) {
-            if (constraints.maxWidth < MediaQuery.textScalerOf(context).scale(360)) {
+            if (constraints.maxWidth < MediaQuery.textScalerOf(context).scale(360) + kMinInteractiveDimension) {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
-                children: [input, const SizedBox(height: 4), mode],
+                children: [
+                  input,
+                  Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Flexible(child: mode), settings]),
+                ],
               );
             }
-            return Row(children: [mode, const SizedBox(width: 12), Expanded(child: input)]);
+            return Row(children: [mode, const SizedBox(width: 12), Expanded(child: input), settings]);
           }),
           if (_errorKey != null)
             Semantics(

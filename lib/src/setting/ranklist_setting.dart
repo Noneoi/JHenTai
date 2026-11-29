@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -19,17 +20,24 @@ class RanklistSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCi
 
   static bool get isSupported => !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
 
-  static final _secondsPattern = RegExp(r'^(\d*)(?:\.(\d{1,3})0*)?$');
+  static final _secondsPattern = RegExp(r'^(\d*)(?:([.,])(\d{1,3})0*)?$');
+  static final _singleThousandsGroup = RegExp(r'^[1-9]\d{0,2}[.,]\d{3}$');
   static final _trailingZeros = RegExp(r'0+$');
   final _timing = ValueNotifier<RanklistTiming>(defaults);
-  Future<void> _pendingSave = Future<void>.value();
+  Completer<void>? _pendingSave;
 
   ValueListenable<RanklistTiming> get timing => _timing;
 
   /// Decimal seconds, represented exactly to whole milliseconds.
-  static Duration? parseSeconds(String input) {
-    final match = _secondsPattern.firstMatch(input.trim());
+  static Duration? parseSeconds(String input, {String decimalSeparator = '.'}) {
+    final text = input.trim();
+    final match = _secondsPattern.firstMatch(text);
     if (match == null) {
+      return null;
+    }
+    // Accept either decimal keyboard. A foreign separator in e.g. "1,234"
+    // could group thousands. Require an ungrouped, localized value in that case.
+    if (match[2] != decimalSeparator && _singleThousandsGroup.hasMatch(text)) {
       return null;
     }
     final seconds = match[1]!;
@@ -37,15 +45,15 @@ class RanklistSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCi
     if (wholeSeconds == null || wholeSeconds > maxMilliseconds ~/ Duration.millisecondsPerSecond) {
       return null;
     }
-    final fraction = int.parse((match[2] ?? '').padRight(3, '0'));
+    final fraction = int.parse((match[3] ?? '').padRight(3, '0'));
     return _fromMilliseconds(wholeSeconds * Duration.millisecondsPerSecond + fraction);
   }
 
-  static String formatSeconds(Duration duration) {
+  static String formatSeconds(Duration duration, {String decimalSeparator = '.'}) {
     final milliseconds = duration.inMilliseconds;
     final wholeSeconds = milliseconds ~/ Duration.millisecondsPerSecond;
     final fraction = milliseconds % Duration.millisecondsPerSecond;
-    return fraction == 0 ? '$wholeSeconds' : '$wholeSeconds.${fraction.toString().padLeft(3, '0').replaceFirst(_trailingZeros, '')}';
+    return fraction == 0 ? '$wholeSeconds' : '$wholeSeconds$decimalSeparator${fraction.toString().padLeft(3, '0').replaceFirst(_trailingZeros, '')}';
   }
 
   static Duration? _fromMilliseconds(Object? value) =>
@@ -59,15 +67,23 @@ class RanklistSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCi
     if (!_isValid(value.requestInterval) || !_isValid(value.fallbackCooldown)) {
       throw ArgumentError.value(value, 'value', 'Both times must be supported whole milliseconds');
     }
-    final save = _pendingSave.then((_) async {
+    final previous = _pendingSave;
+    final done = _pendingSave = Completer<void>();
+    try {
+      if (previous != null) {
+        await previous.future;
+      }
       if (value == _timing.value) {
         return;
       }
       await localConfigService.write(configKey: configEnum, value: _encode(value));
       _timing.value = value;
-    });
-    _pendingSave = save.then<void>((_) {}, onError: (Object _, StackTrace __) {});
-    await save;
+    } finally {
+      if (identical(_pendingSave, done)) {
+        _pendingSave = null;
+      }
+      done.complete();
+    }
   }
 
   @override

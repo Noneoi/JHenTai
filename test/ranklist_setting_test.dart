@@ -32,17 +32,33 @@ void main() {
       '.',
       '0',
       '-2',
+      '-0,5',
       '0.0009',
       '1.0009',
       '1..5',
-      '1,5',
+      '1,23,45',
       '1e4',
       'NaN',
       'Infinity',
       '8640000000000.001',
-      '99999999999999999999'
+      '99999999999999999999',
     ]) {
       expect(RanklistSetting.parseSeconds(input), isNull, reason: input);
+    }
+  });
+
+  test('decimal keyboards preserve milliseconds and never discard grouping separators', () {
+    for (final decimal in ['.', ',']) {
+      final alternate = decimal == ',' ? '.' : ',';
+      for (final input in ['0.5', '0,5', ',5000', '.5000']) {
+        expect(RanklistSetting.parseSeconds(input, decimalSeparator: decimal), const Duration(milliseconds: 500));
+      }
+      final precise = '12${decimal}125';
+      expect(RanklistSetting.parseSeconds(precise, decimalSeparator: decimal), const Duration(milliseconds: 12125));
+      expect(RanklistSetting.formatSeconds(const Duration(milliseconds: 12125), decimalSeparator: decimal), precise);
+      for (final input in ['1${alternate}000', '12${alternate}345', '1,234.5', '1.234,5', '1 000', '1\u00a0000', '1\u202f000', "1'000", '1,000,000']) {
+        expect(RanklistSetting.parseSeconds(input, decimalSeparator: decimal), isNull, reason: input);
+      }
     }
   });
 
