@@ -42,6 +42,12 @@ class SettingPreferencePage extends StatelessWidget {
               if (styleSetting.isInV2Layout) _buildEnableLeftMenuDrawerGesture(),
               if (styleSetting.isInV2Layout) _buildQuickSearch(),
               if (styleSetting.isInV2Layout) _buildDrawerGestureEdgeWidth(context),
+              if (GetPlatform.isMacOS)
+                SwitchListTile(
+                  title: Text('readFromCover'.tr),
+                  value: preferenceSetting.readFromCover.value,
+                  onChanged: preferenceSetting.saveReadFromCover,
+                ),
               _buildShowAllGalleryTitles(),
               _buildShowGalleryTagVoteStatus(),
               _buildShowComments(),

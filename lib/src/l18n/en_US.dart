@@ -151,6 +151,7 @@ class en_US {
       'getGalleryDetailFailed': 'Get Gallery Detail Failed',
       'cloudflare403': 'You have been restricted by Cloudflare from making network requests. Please try switching networks or using another login method.',
       'invisible2User': 'This Gallery is invisible to You',
+      'linkedPageUnavailable': 'The linked page (@page) is unavailable for this gallery.',
       'invisibleHints': 'This gallery is removed or unavailable.',
       'copyRightHints': 'This gallery is unavailable due to a copyright claim by: ',
       'refreshGalleryDetailsFailed': 'Refresh Gallery Details Failed',
@@ -413,6 +414,7 @@ class en_US {
       'inheritPartiallyHint': 'Use last search options for next search(except language and category)',
       'none': 'None',
       'noneHint': 'Use default search options for next search',
+      'readFromCover': 'Start or resume reading from the cover',
       'showAllGalleryTitles': 'Show All Gallery Titles',
       'showAllGalleryTitlesHint': 'Show both original and japanese titles if available',
       'showGalleryTagVoteStatus': 'Show Gallery Tag Vote Status',
@@ -426,6 +428,7 @@ class en_US {
 
       /// theme color setting page
       'themeColorSettingHint': 'Assign different color for light and dark theme',
+      'previewCover': 'Preview cover',
       'preview': 'Preview',
       'preset': 'Preset',
       'custom': 'Custom',

@@ -9,6 +9,7 @@ import '../../../config/ui_config.dart';
 import '../../../routes/routes.dart';
 import '../../../service/windows_service.dart';
 import '../../../setting/preference_setting.dart';
+import '../../../utils/route_util.dart';
 import '../../blank_page.dart';
 import 'desktop_layout_page_logic.dart';
 
@@ -166,7 +167,7 @@ class DesktopLayoutPage extends StatelessWidget {
   Widget _rightColumn() {
     return Navigator(
       key: Get.nestedKey(right),
-      observers: [GetObserver(null, rightRouting)],
+      observers: [GetObserver(null, rightRouting), RouteDepartureObserver()],
       onGenerateInitialRoutes: (_, __) => [
         GetPageRoute(
           settings: const RouteSettings(name: Routes.blank),

@@ -151,6 +151,7 @@ class ko_KR {
       'getGalleryDetailFailed': '갤러리 세부 정보 가져오기 실패',
       'cloudflare403': 'You have been restricted by Cloudflare from making network requests. Please try switching networks or using another login method.',
       'invisible2User': '이 갤러리는 사용자에게 보이지 않습니다.',
+      'linkedPageUnavailable': '이 갤러리에서 링크된 @page페이지를 열 수 없습니다.',
       'invisibleHints': '이 갤러리는 삭제되었거나 사용할 수 없습니다.',
       'copyRightHints': '이 갤러리는 다음 저작권자로 인해 사용할 수 없음: ',
       'refreshGalleryDetailsFailed': '갤러리 세부 정보 새로고침 실패',
@@ -413,6 +414,7 @@ class ko_KR {
       'inheritPartiallyHint': 'Use last search options for next search(except language and category)',
       'none': '없음',
       'noneHint': 'Use default search options for next search',
+      'readFromCover': '표지를 눌러 처음부터 또는 이어서 읽기',
       'showAllGalleryTitles': 'Show All Gallery Titles',
       'showAllGalleryTitlesHint': 'Show both original and japanese titles if available',
       'showGalleryTagVoteStatus': 'Show Gallery Tag Vote Status',
@@ -434,6 +436,7 @@ class ko_KR {
 
       /// mouse wheel setting page
       'themeColorSettingHint': '라이트 모드와 다크 모드 각각에 다른 색을 지정합니다',
+      'previewCover': '표지 미리 보기',
       'preview': '미리 보기',
       'wheelScrollSpeed': '휠 스크롤 속도',
       'ineffectiveInGalleryPage': '현재 갤러리 페이지에서 유효하지 않습니다.',

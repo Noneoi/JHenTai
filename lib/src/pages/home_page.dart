@@ -136,11 +136,7 @@ class _HomePageState extends State<HomePage> with LoginRequiredMixin, WindowList
 
         GalleryImagePageUrl? galleryImagePageUrl = GalleryImagePageUrl.tryParse(file.path);
         if (galleryImagePageUrl != null) {
-          toRoute(
-            Routes.imagePage,
-            arguments: GalleryImagePageArgument(galleryImagePageUrl: galleryImagePageUrl),
-            offAllBefore: false,
-          );
+          openGalleryImageLink(galleryImagePageUrl);
           return;
         }
 
@@ -175,12 +171,7 @@ class _HomePageState extends State<HomePage> with LoginRequiredMixin, WindowList
 
         GalleryImagePageUrl? galleryImagePageUrl = GalleryImagePageUrl.tryParse(file.path);
         if (galleryImagePageUrl != null) {
-          untilRoute(currentRoute: Routes.details, predicate: (route) => route.settings.name != Routes.read);
-          toRoute(
-            Routes.imagePage,
-            arguments: GalleryImagePageArgument(galleryImagePageUrl: galleryImagePageUrl),
-            offAllBefore: false,
-          );
+          openGalleryImageLink(galleryImagePageUrl);
           return;
         }
       },
@@ -225,11 +216,7 @@ class _HomePageState extends State<HomePage> with LoginRequiredMixin, WindowList
 
       GalleryImagePageUrl? galleryImagePageUrl = GalleryImagePageUrl.tryParse(url);
       if (galleryImagePageUrl != null) {
-        toRoute(
-          Routes.imagePage,
-          arguments: GalleryImagePageArgument(galleryImagePageUrl: galleryImagePageUrl),
-          offAllBefore: false,
-        );
+        openGalleryImageLink(galleryImagePageUrl);
         return;
       }
 
@@ -315,11 +302,7 @@ class _HomePageState extends State<HomePage> with LoginRequiredMixin, WindowList
             showLoginToast();
             return;
           }
-          toRoute(
-            Routes.imagePage,
-            arguments: GalleryImagePageArgument(galleryImagePageUrl: galleryImagePageUrl),
-            offAllBefore: false,
-          );
+          openGalleryImageLink(galleryImagePageUrl);
         },
         isShort: true,
       );

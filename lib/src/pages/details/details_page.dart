@@ -45,7 +45,7 @@ import 'details_page_state.dart';
 
 class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
   final String tag = newUUID();
-  final bool enableLocalTitleBlocking;
+  final bool _isPreview;
 
   late final DetailsPageLogic logic;
   late final DetailsPageState state;
@@ -56,15 +56,16 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
   @override
   Scroll2TopStateMixin get scroll2TopState => state;
 
-  DetailsPage({super.key}) : enableLocalTitleBlocking = true {
+  DetailsPage({super.key}) : _isPreview = false {
     logic = Get.put(DetailsPageLogic(), tag: tag);
     state = logic.state;
   }
 
-  DetailsPage.preview({super.key}) : enableLocalTitleBlocking = false;
+  DetailsPage.preview({super.key}) : _isPreview = true;
 
   @override
   Widget build(BuildContext context) {
+    logic.bindRoute(ModalRoute.of(context)!);
     return GetBuilder<DetailsPageLogic>(
       global: false,
       init: logic,
@@ -269,23 +270,64 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
           );
         }
 
-        return GestureDetector(
-          onTap: () => toRoute(Routes.singleImagePage, arguments: cover),
-          child: EHImage(
-            galleryImage: cover,
-            containerHeight: UIConfig.detailsPageCoverHeight,
-            containerWidth: UIConfig.detailsPageCoverWidth,
-            borderRadius: BorderRadius.circular(UIConfig.detailsPageCoverBorderRadius),
-            heroTag: cover,
-            shadows: [
-              BoxShadow(
-                color: UIConfig.detailPageCoverShadowColor(context),
-                blurRadius: 5,
-                offset: const Offset(3, 5),
-              ),
-            ],
-          ),
+        void preview() {
+          logic.cancelPendingRead();
+          toRoute(Routes.singleImagePage, arguments: cover);
+        }
+
+        final image = EHImage(
+          galleryImage: cover,
+          containerHeight: UIConfig.detailsPageCoverHeight,
+          containerWidth: UIConfig.detailsPageCoverWidth,
+          borderRadius: BorderRadius.circular(UIConfig.detailsPageCoverBorderRadius),
+          heroTag: cover,
+          shadows: [
+            BoxShadow(
+              color: UIConfig.detailPageCoverShadowColor(context),
+              blurRadius: 5,
+              offset: const Offset(3, 5),
+            ),
+          ],
         );
+        if (!GetPlatform.isMacOS || _isPreview) {
+          return GestureDetector(onTap: preview, child: image);
+        }
+
+        return Obx(() {
+          final read = preferenceSetting.readFromCover.value;
+          return GetBuilder<DetailsPageLogic>(
+            id: DetailsPageLogic.pageCountId,
+            global: false,
+            init: logic,
+            builder: (_) => Stack(
+              children: [
+                image,
+                Positioned.fill(
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: Tooltip(
+                      message: (read ? 'read' : 'previewCover').tr,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(UIConfig.detailsPageCoverBorderRadius),
+                        onTap: read ? (logic.canRead ? logic.goToReadPage : null) : preview,
+                      ),
+                    ),
+                  ),
+                ),
+                if (read)
+                  PositionedDirectional(
+                    end: 4,
+                    bottom: 4,
+                    child: IconButton.filledTonal(
+                      tooltip: 'previewCover'.tr,
+                      icon: const Icon(Icons.zoom_in),
+                      onPressed: preview,
+                    ),
+                  ),
+              ],
+            ),
+          );
+        });
       },
     );
   }
@@ -411,7 +453,7 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
     );
 
     String selectedText = rawSelectedText.trim();
-    if (!enableLocalTitleBlocking || selectedText.isEmpty) {
+    if (_isPreview || selectedText.isEmpty) {
       return;
     }
 
@@ -714,12 +756,16 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
           children: [
             Icon(Icons.cloud_upload, size: iconSize, color: UIConfig.detailsPageIconColor(context)),
             SizedBox(width: space),
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: UIConfig.detailsPageAnimationDuration),
-              child: Text(
-                publishTime,
-                key: ValueKey(publishTime),
-                style: const TextStyle(fontSize: UIConfig.detailsPageInfoTextSize),
+            Flexible(
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: UIConfig.detailsPageAnimationDuration),
+                child: Text(
+                  publishTime,
+                  key: ValueKey(publishTime),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: UIConfig.detailsPageInfoTextSize),
+                ),
               ),
             )
           ],
@@ -903,7 +949,7 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
       global: false,
       init: logic,
       builder: (_) {
-        bool disabled = state.galleryDetails?.pageCount == null && state.gallery?.pageCount == null && state.galleryMetadata?.pageCount == null;
+        bool disabled = !logic.canRead;
 
         return GetBuilder<DetailsPageLogic>(
           id: DetailsPageLogic.readButtonId,
@@ -1399,7 +1445,7 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
                         });
                       }
 
-                      GalleryImage? downloadedImage = galleryDownloadService.galleryDownloadInfos[state.galleryUrl.gid]?.imageAtSync(index);
+                      GalleryImage? downloadedImage = galleryDownloadService.galleryDownloadInfos[state.galleryUrl.gid]?.images?.elementAtOrNull(index);
 
                       return Column(
                         children: [

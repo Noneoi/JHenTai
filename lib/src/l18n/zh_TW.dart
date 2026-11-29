@@ -151,6 +151,7 @@ class zh_TW {
       'getGalleryDetailFailed': '獲取畫廊詳情失敗',
       'cloudflare403': '你已被 Cloudflare 限制網路請求，請嘗試切換網路或使用其他登入方式。',
       'invisible2User': '此畫廊對您不可見',
+      'linkedPageUnavailable': '無法開啟此圖庫的連結頁（第 @page 頁）。',
       'invisibleHints': '畫廊已被刪除或對您進行了限制',
       'copyRightHints': '該畫廊因為版權已被刪除，版權作者：',
       'refreshGalleryDetailsFailed': '重新整理畫廊詳情失敗',
@@ -413,6 +414,7 @@ class zh_TW {
       'inheritPartiallyHint': '搜尋時使用上一次搜尋選項（除開種類和語言）',
       'none': '無',
       'noneHint': '搜尋時使用新的初始搜尋選項',
+      'readFromCover': '點按詳情封面開始或繼續閱讀',
       'showAllGalleryTitles': '顯示所有畫廊標題',
       'showAllGalleryTitlesHint': '同時顯示原標題和日文標題（如果可用）',
       'showGalleryTagVoteStatus': '顯示畫廊標籤投票狀態',
@@ -426,6 +428,7 @@ class zh_TW {
 
       /// theme color setting page
       'themeColorSettingHint': '你可以為明亮和黑暗主題分配不同的主題色',
+      'previewCover': '預覽封面',
       'preview': '預覽',
       'preset': '預設',
       'custom': '自訂',

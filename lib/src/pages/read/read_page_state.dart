@@ -86,6 +86,18 @@ class ReadPageState with ScrollStatusListerState {
     }
     thumbnails = List.generate(readPageInfo.pageCount, (_) => null, growable: true);
 
+    if (readPageInfo.mode == ReadMode.online) {
+      final first = readPageInfo.initialThumbnails;
+      if (first != null && first.isNotEmpty && first.length <= thumbnails.length) {
+        thumbnails.setRange(0, first.length, first);
+        thumbnailsCountPerPage = first.length;
+      }
+      final linked = readPageInfo.linkedThumbnailGroup;
+      if (linked != null) {
+        thumbnails.setRange(linked.imageNoFrom, linked.imageNoTo + 1, linked.thumbnails);
+      }
+    }
+
     if (readPageInfo.mode == ReadMode.archive || readPageInfo.mode == ReadMode.local) {
       _images = readPageInfo.images!.cast<GalleryImage?>();
     }

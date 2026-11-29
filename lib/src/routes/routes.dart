@@ -192,7 +192,7 @@ class Routes {
     ),
     EHPage(
       name: imagePage,
-      page: () => GalleryImagePage(),
+      page: () => const GalleryImagePage().withEscOrFifthButton2BackRightRoute(),
       transition: defaultTransition,
     ),
     EHPage(

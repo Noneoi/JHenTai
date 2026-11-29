@@ -151,6 +151,7 @@ class zh_CN {
       'getGalleryDetailFailed': '获取画廊详情失败',
       'cloudflare403': '你已被cloudflare限制网络请求，请尝试切换网络或使用其他登录方式。',
       'invisible2User': '此画廊对您不可见',
+      'linkedPageUnavailable': '无法打开此画廊的链接页（第 @page 页）。',
       'invisibleHints': '画廊已被删除或对您进行了限制',
       'copyRightHints': '该画廊因为版权已被删除，版权作者：',
       'refreshGalleryDetailsFailed': '刷新画廊详情失败',
@@ -413,6 +414,7 @@ class zh_CN {
       'inheritPartiallyHint': '搜索时使用上一次搜索选项（除开种类和语言）',
       'none': '无',
       'noneHint': '搜索时使用新的初始搜索选项',
+      'readFromCover': '点击详情封面开始或继续阅读',
       'showAllGalleryTitles': '显示所有画廊标题',
       'showAllGalleryTitlesHint': '同时显示原标题和日文标题（如果可用）',
       'showGalleryTagVoteStatus': '显示画廊标签投票状态',
@@ -426,6 +428,7 @@ class zh_CN {
 
       /// theme color setting page
       'themeColorSettingHint': '你可以为明亮和黑暗主题分配不同的主题色',
+      'previewCover': '预览封面',
       'preview': '预览',
       'preset': '预设',
       'custom': '自定义',

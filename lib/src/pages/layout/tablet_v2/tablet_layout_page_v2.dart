@@ -8,6 +8,7 @@ import '../../../config/ui_config.dart';
 import '../../../routes/routes.dart';
 import '../../../service/windows_service.dart';
 import '../../../setting/preference_setting.dart';
+import '../../../utils/route_util.dart';
 import '../../blank_page.dart';
 import '../../home_page.dart';
 
@@ -104,7 +105,7 @@ class _TabletLayoutPageV2State extends State<TabletLayoutPageV2> {
   Widget _rightColumn() {
     return Navigator(
       key: Get.nestedKey(rightV2),
-      observers: [GetObserver(null, rightRouting)],
+      observers: [GetObserver(null, rightRouting), RouteDepartureObserver()],
       onGenerateInitialRoutes: (_, __) => [
         GetPageRoute(
           settings: const RouteSettings(name: Routes.blank),

@@ -44,7 +44,7 @@ class ReadPage extends StatefulWidget {
 
 class _ReadPageHostState extends State<ReadPage> {
   /// Null while switching gallery
-  ReadPageInfo? readPageInfo = Get.arguments;
+  late ReadPageInfo? readPageInfo = ModalRoute.settingsOf(context)!.arguments as ReadPageInfo;
 
   /// [ReadPageLogic] and layout logics are singletons, so dispose those of the old gallery in one frame, and create new ones in the
   /// next frame.

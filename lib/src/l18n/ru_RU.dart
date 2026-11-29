@@ -153,6 +153,7 @@ class ru_RU {
       'getGalleryDetailFailed': 'Не удалось получить детали галереи',
       'cloudflare403': 'You have been restricted by Cloudflare from making network requests. Please try switching networks or using another login method.',
       'invisible2User': 'Эта галерея невидима для Вас',
+      'linkedPageUnavailable': 'Страница @page по этой ссылке недоступна в этой галерее.',
       'invisibleHints': 'Эта галерея удалена или недоступна.',
       'copyRightHints': 'Эта галерея недоступна из-за претензии по авторским правам от: ',
       'refreshGalleryDetailsFailed': 'Не удалось обновить детали галереи',
@@ -417,6 +418,7 @@ class ru_RU {
       'inheritPartiallyHint': 'Использовать последние параметры (кроме языка и категории)',
       'none': 'Нет',
       'noneHint': 'Использовать параметры по умолчанию для следующего поиска',
+      'readFromCover': 'Начать или продолжить чтение нажатием на обложку',
       'showAllGalleryTitles': 'Показывать все названия галерей',
       'showAllGalleryTitlesHint': 'Показывать оригинальное и японское названия, если доступны',
       'showGalleryTagVoteStatus': 'Показывать статус голосования за теги галереи',
@@ -430,6 +432,7 @@ class ru_RU {
 
       /// theme color setting page
       'themeColorSettingHint': 'Задать разные цвета для светлой и темной тем',
+      'previewCover': 'Посмотреть обложку',
       'preview': 'Предпросмотр',
       'preset': 'Предустановка',
       'custom': 'Пользовательский',

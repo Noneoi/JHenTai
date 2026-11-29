@@ -614,12 +614,17 @@ class EHSpiderParser {
     };
   }
 
-  static GalleryUrl imagePage2GalleryUrl(Headers headers, dynamic data) {
-    String html = data as String;
-    Document document = parse(html);
-
-    String href = document.querySelector('#i5 > .sb > a')!.attributes['href']!;
-    return GalleryUrl.parse(href);
+  static ({GalleryUrl gallery, int? pageNo, String? imageHash})? imagePage2LinkTarget(Headers headers, dynamic data) {
+    final document = parse(data as String);
+    final gallery = GalleryUrl.tryParse(document.querySelector('#i5 > .sb > a')?.attributes['href'] ?? '');
+    final imageSource = document.querySelector('#img')?.attributes['src'];
+    if (gallery == null || imageSource == null || imageSource.trim().isEmpty) {
+      return null;
+    }
+    final pageNo = int.tryParse(document.querySelector('.sn > div > span')?.text.trim() ?? '');
+    final hashLink = document.querySelector('#i6 a[href*="f_shash="]')?.attributes['href'];
+    final imageHash = Uri.tryParse(hashLink ?? '')?.queryParameters['f_shash'];
+    return (gallery: gallery, pageNo: pageNo, imageHash: imageHash);
   }
 
   static GalleryImage imagePage2GalleryImage(Headers headers, dynamic data) {

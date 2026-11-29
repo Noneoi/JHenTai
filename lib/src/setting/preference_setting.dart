@@ -25,6 +25,7 @@ class PreferenceSetting with JHLifeCircleBeanWithConfigStorage implements JHLife
   RxBool enableLeftMenuDrawerGesture = true.obs;
   RxBool enableQuickSearchDrawerGesture = true.obs;
   RxInt drawerGestureEdgeWidth = 100.obs;
+  RxBool readFromCover = false.obs;
   RxBool showAllGalleryTitles = false.obs;
   RxBool showGalleryTagVoteStatus = false.obs;
   RxBool showComments = true.obs;
@@ -63,6 +64,7 @@ class PreferenceSetting with JHLifeCircleBeanWithConfigStorage implements JHLife
     simpleDashboardMode.value = map['simpleDashboardMode'] ?? simpleDashboardMode.value;
     hideBottomBar.value = map['hideBottomBar'] ?? hideBottomBar.value;
     hideScroll2TopButton.value = Scroll2TopButtonModeEnum.values[map['hideScroll2TopButton'] ?? Scroll2TopButtonModeEnum.scrollDown.index];
+    readFromCover.value = map['readFromCover'] == true;
     showAllGalleryTitles.value = map['showAllGalleryTitles'] ?? showAllGalleryTitles.value;
     showGalleryTagVoteStatus.value = map['showGalleryTagVoteStatus'] ?? showGalleryTagVoteStatus.value;
     showComments.value = map['showComments'] ?? showComments.value;
@@ -95,6 +97,7 @@ class PreferenceSetting with JHLifeCircleBeanWithConfigStorage implements JHLife
       'simpleDashboardMode': simpleDashboardMode.value,
       'hideBottomBar': hideBottomBar.value,
       'hideScroll2TopButton': hideScroll2TopButton.value.index,
+      'readFromCover': readFromCover.value,
       'showAllGalleryTitles': showAllGalleryTitles.value,
       'showGalleryTagVoteStatus': showGalleryTagVoteStatus.value,
       'showComments': showComments.value,
@@ -188,6 +191,11 @@ class PreferenceSetting with JHLifeCircleBeanWithConfigStorage implements JHLife
   Future<void> saveHideScroll2TopButton(Scroll2TopButtonModeEnum hideScroll2TopButton) async {
     log.debug('saveHideScroll2TopButton:$hideScroll2TopButton');
     this.hideScroll2TopButton.value = hideScroll2TopButton;
+    await saveBeanConfig();
+  }
+
+  Future<void> saveReadFromCover(bool value) async {
+    readFromCover.value = value;
     await saveBeanConfig();
   }
 
