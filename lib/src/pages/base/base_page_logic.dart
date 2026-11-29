@@ -460,10 +460,7 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
       _cleanDuplicateGallery(galleries);
     }
 
-    await _translateGalleryTagsIfNeeded(galleries);
-
-    List<Gallery> filteredGalleries = await _filterByBlockingRules(galleries);
-
+    final filteredGalleries = await translateAndBlockGalleries(galleries);
     if (preferenceSetting.preloadGalleryCover.isTrue) {
       for (Gallery gallery in galleries) {
         getNetworkImageData(gallery.cover.url, useCache: true);
@@ -471,6 +468,12 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
     }
 
     return filteredGalleries;
+  }
+
+  @protected
+  Future<List<Gallery>> translateAndBlockGalleries(List<Gallery> galleries) async {
+    await _translateGalleryTagsIfNeeded(galleries);
+    return _filterByBlockingRules(galleries);
   }
 
   /// deal with the first and last page

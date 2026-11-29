@@ -10,10 +10,16 @@ import '../utils/cookie_util.dart';
 
 class EHCookieManager extends Interceptor {
   final LocalConfigService localConfigService;
+  final void Function() onAccountChanged;
 
   List<Cookie> cookies = [Cookie('nw', '1'), Cookie('datatags', '1')];
 
-  EHCookieManager(this.localConfigService);
+  EHCookieManager(this.localConfigService, {required this.onAccountChanged});
+
+  (String?, String?) get _account => (
+        cookies.where((cookie) => cookie.name == 'ipb_member_id').firstOrNull?.value,
+        cookies.where((cookie) => cookie.name == 'ipb_pass_hash').firstOrNull?.value,
+      );
 
   Future<void> initCookies() async {
     String? string = await localConfigService.read(configKey: ConfigEnum.ehCookie);
@@ -24,15 +30,23 @@ class EHCookieManager extends Interceptor {
   }
 
   Future<void> replaceCookies(List<Cookie> cookies) async {
+    final previousAccount = _account;
     this.cookies.removeWhere((cookie) => cookies.any((c) => c.name == cookie.name));
     this.cookies.addAll(cookies);
+    if (_account != previousAccount) {
+      onAccountChanged();
+    }
 
     List<Cookie> storeCookies = List.from(this.cookies)..removeWhere((cookie) => cookie.name == 'nw' || cookie.name == 'datatags');
     await localConfigService.write(configKey: ConfigEnum.ehCookie, value: jsonEncode(storeCookies.map((cookie) => cookie.toString()).toList()));
   }
 
   Future<void> removeCookies(List<String> cookieNames) async {
+    final previousAccount = _account;
     cookies.removeWhere((cookie) => cookieNames.any((name) => cookie.name == name));
+    if (_account != previousAccount) {
+      onAccountChanged();
+    }
 
     List<Cookie> storeCookies = List.from(cookies)..removeWhere((cookie) => cookie.name == 'nw' || cookie.name == 'datatags');
     await localConfigService.write(configKey: ConfigEnum.ehCookie, value: jsonEncode(storeCookies.map((cookie) => cookie.toString()).toList()));
@@ -71,7 +85,11 @@ class EHCookieManager extends Interceptor {
 
   Future<bool> removeAllCookies() async {
     bool success = await localConfigService.delete(configKey: ConfigEnum.ehCookie);
+    final previousAccount = _account;
     cookies = [Cookie('nw', '1'), Cookie('datatags', '1')];
+    if (_account != previousAccount) {
+      onAccountChanged();
+    }
     return success;
   }
 

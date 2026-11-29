@@ -1,23 +1,178 @@
+import 'dart:async';
+import 'dart:collection';
+import 'dart:math';
+
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
+import 'package:get/get.dart';
 import 'package:jhentai/src/extension/get_logic_extension.dart';
 import 'package:jhentai/src/network/eh_request.dart';
 import 'package:jhentai/src/pages/ranklist/ranklist_page_state.dart';
 import 'package:jhentai/src/utils/eh_spider_parser.dart';
 import 'package:jhentai/src/widget/loading_state_indicator.dart';
 
+import '../../network/ranklist_request_gate.dart';
 import '../../service/log.dart';
+import '../../utils/uuid_util.dart';
 import '../base/old_base_page_logic.dart';
 import 'ranklist_filter.dart';
+import 'ranklist_page_cache.dart';
 
-class RanklistPageLogic extends OldBasePageLogic {
+enum _RanklistNavigation { next, previous, jump, refresh, initial }
+
+class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
   @override
   final RanklistPageState state = RanklistPageState();
+
+  static const _pagesPerDemand = 3;
+
+  RanklistPageCache _cache = RanklistPageCache();
+  final _browsingPages = SplayTreeSet<int>();
+  bool _showAllCachedPages = false;
+  int? _failedJump;
+
+  Object? _visibleOwner;
+  bool _hasVisibilityOwner = false;
+  bool _foreground = true;
+  bool _needsInitialPage = false;
+  int _viewportMatches = 0;
+  int _lastGesture = -1;
+  bool _viewportDemandPending = false;
+  int? _accountRevision;
+  Worker? _accountWorker;
+
+  CancelToken? _scan;
+  _NavigationRequest? _navigation;
+  bool _legacyAllowAfterCooldown = false;
+
+  @protected
+  bool get usesRanklistFill => !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
+
+  bool get _canBrowse => !isClosed && _foreground && (!_hasVisibilityOwner || _visibleOwner != null);
+  bool get _canScan => _canBrowse && _visibleOwner != null && state.filters.isNotEmpty && _navigation == null;
+
+  bool get _showingCompleteRanklist {
+    final count = _cache.pageCount;
+    return count != null && _cache.scannedPageCount == count && (_showAllCachedPages || _browsingPages.length == count);
+  }
+
+  DateTime? get ranklistCooldownUntil => ehRequest.ranklistCooldownUntil;
 
   @override
   bool get useSearchConfig => false;
 
   @override
+  bool get autoLoadForFirstTime => false;
+
+  @override
   bool get canRequestIndexedPage => super.canRequestIndexedPage && state.refreshState != LoadingState.loading;
+
+  @override
+  Future<void> onInit() async {
+    if (usesRanklistFill) {
+      final binding = WidgetsBinding.instance;
+      _foreground = binding.lifecycleState == null || binding.lifecycleState == AppLifecycleState.resumed;
+      binding.addObserver(this);
+      _accountRevision = ehRequest.ranklistAccountRevision.value;
+      _accountWorker = ever(ehRequest.ranklistAccountRevision, _handleRanklistAccountChange);
+    }
+    await super.onInit();
+    if (usesRanklistFill) {
+      _needsInitialPage = true;
+      _loadInitialPageIfNeeded();
+    } else {
+      unawaited(_loadLegacy(() => super.loadMore(), explicit: false));
+    }
+  }
+
+  @override
+  void onClose() {
+    if (usesRanklistFill) {
+      WidgetsBinding.instance.removeObserver(this);
+      _accountWorker?.dispose();
+      _suspendBrowsing();
+    }
+    super.onClose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
+    if (_foreground) {
+      _loadInitialPageIfNeeded();
+    } else {
+      _suspendBrowsing();
+      updateSafely();
+    }
+  }
+
+  /// The page supplies a stable owner while visible and relinquishes it on hide/dispose.
+  void setRanklistVisibility(Object owner, {required bool visible}) {
+    if (!usesRanklistFill || isClosed) {
+      return;
+    }
+    if (!visible) {
+      if (!_hasVisibilityOwner || identical(owner, _visibleOwner)) {
+        _hasVisibilityOwner = true;
+        _visibleOwner = null;
+        _suspendBrowsing();
+      }
+      return;
+    }
+    if (!identical(_visibleOwner, owner)) {
+      if (_visibleOwner != null) {
+        _suspendBrowsing();
+      }
+      _visibleOwner = owner;
+      _hasVisibilityOwner = true;
+      _viewportMatches = 0;
+      _lastGesture = -1;
+      updateSafely();
+    }
+    _loadInitialPageIfNeeded();
+  }
+
+  /// Repeated measurements only satisfy a pending demand. They never create one.
+  void reportRanklistViewport(Object owner, {required int minimumMatches, required int revision}) {
+    if (!identical(owner, _visibleOwner) || revision != state.filterRevision || isClosed) {
+      return;
+    }
+    _viewportMatches = max(0, minimumMatches);
+    _fillViewportIfNeeded();
+  }
+
+  /// Call once per user gesture that moves towards and reaches the end of the filtered list.
+  Future<void> requestMoreRanklistMatches(Object owner, {required int gestureId, required int revision}) async {
+    if (!identical(owner, _visibleOwner) || revision != state.filterRevision || gestureId <= _lastGesture) {
+      return;
+    }
+    _lastGesture = gestureId;
+    if (_canScan && _scan == null && _browsingPages.isNotEmpty && _viewportMatches > 0) {
+      await _scanMatches(allPages: false, targetMatches: state.visibleGalleries.length + _viewportMatches);
+    }
+  }
+
+  Future<void> startFullRanklistScan(Object owner) async {
+    if (!identical(owner, _visibleOwner) || !_canScan || state.filterStatus == RanklistFilterStatus.scanning) {
+      return;
+    }
+    _cancelScan();
+    await _scanMatches(allPages: true);
+  }
+
+  void stopRanklistScan(Object owner) {
+    if (!identical(owner, _visibleOwner)) {
+      return;
+    }
+    _viewportDemandPending = false;
+    state.filterRevision++;
+    _cancelScan();
+    if (!_showingCompleteRanklist && state.filters.isNotEmpty) {
+      state.filterStatus = RanklistFilterStatus.paused;
+    }
+    updateSafely();
+  }
 
   @override
   void onIndexedResultsChanged() => state.invalidateVisibleGalleries();
@@ -30,52 +185,147 @@ class RanklistPageLogic extends OldBasePageLogic {
     if (!state.addFilter(filter)) {
       return RanklistFilterAddResult.duplicate;
     }
-    updateSafely();
+    _handleFiltersChanged();
     return RanklistFilterAddResult.added;
   }
 
   void removeFilter(RanklistFilter filter) {
     if (state.removeFilter(filter)) {
-      updateSafely();
+      _handleFiltersChanged();
     }
   }
 
   void clearFilters() {
-    if (state.filters.isEmpty) {
-      return;
+    if (state.filters.isNotEmpty) {
+      state.clearFilters();
+      _handleFiltersChanged();
     }
-    state.clearFilters();
-    updateSafely();
   }
 
-  Future<void> handleAutomaticLoadMore() async {
-    if (state.filters.isEmpty && state.loadingState == LoadingState.idle) {
-      await loadMore();
+  void _handleFiltersChanged() {
+    if (usesRanklistFill) {
+      _cancelScan();
+      state.filterRevision++;
+      _viewportDemandPending = state.filters.isNotEmpty;
+      _settleFilterStatus();
+    }
+    updateSafely();
+    _fillViewportIfNeeded();
+  }
+
+  Future<void> handleAutomaticLoadMore({Object? owner, int? revision}) async {
+    if ((owner != null && !identical(owner, _visibleOwner)) ||
+        (revision != null && revision != state.filterRevision) ||
+        state.filters.isNotEmpty ||
+        state.loadingState != LoadingState.idle) {
+      return;
+    }
+    if (usesRanklistFill) {
+      await _loadNext(explicit: false);
+    } else {
+      await _loadLegacy(() => super.loadMore(), explicit: false);
     }
   }
 
   Future<void> handleChangeRanklist(RanklistType newType) async {
-    if (!canRequestIndexedPage || state.loadingState == LoadingState.loading || newType == state.ranklistType) {
+    if (newType == state.ranklistType) {
       return;
     }
+    if (!usesRanklistFill) {
+      if (canRequestIndexedPage && state.loadingState != LoadingState.loading) {
+        state.ranklistType = newType;
+        state.refreshState = LoadingState.idle;
+        await handleClearAndRefresh();
+      }
+      return;
+    }
+    if (_canBrowse) {
+      _resetRanklistScope();
+      state.ranklistType = newType;
+      jump2Top();
+      await _navigate(0, _RanklistNavigation.initial);
+    }
+  }
 
-    state.ranklistType = newType;
-    state.refreshState = LoadingState.idle;
-    await handleClearAndRefresh();
+  @override
+  Future<void> handleClearAndRefresh() {
+    if (!usesRanklistFill) {
+      return super.handleClearAndRefresh();
+    }
+    return handleRefresh();
   }
 
   @override
   Future<void> handleRefresh({String? updateId}) async {
-    if (state.loadingState != LoadingState.loading) {
-      await super.handleRefresh(updateId: updateId);
+    if (usesRanklistFill) {
+      await _navigate(0, _RanklistNavigation.refresh);
+    } else if (state.loadingState != LoadingState.loading) {
+      await _loadLegacy(() => super.handleRefresh(updateId: updateId), explicit: true);
     }
   }
 
   @override
+  Future<void> jumpPageByIndex(int pageIndex) async {
+    if (!usesRanklistFill) {
+      await _loadLegacy(() => super.jumpPageByIndex(pageIndex), explicit: true);
+    } else if (state.pageCount > 0) {
+      await _navigate(pageIndex.clamp(0, state.pageCount - 1), _RanklistNavigation.jump);
+    }
+  }
+
+  @override
+  Future<void> loadBefore() async {
+    if (!usesRanklistFill) {
+      await _loadLegacy(super.loadBefore, explicit: true);
+      return;
+    }
+    final index = state.prevPageIndexToLoad;
+    if (index != null) {
+      await _navigate(index, _RanklistNavigation.previous);
+    }
+  }
+
+  @override
+  Future<void> loadMore({bool checkLoadingState = true}) {
+    if (!usesRanklistFill) {
+      final retry = state.loadingState == LoadingState.error || state.loadingState == LoadingState.noData;
+      return _loadLegacy(() => super.loadMore(checkLoadingState: checkLoadingState), explicit: !checkLoadingState || retry);
+    }
+    return _loadNext(explicit: true);
+  }
+
+  Future<void> _loadNext({required bool explicit}) async {
+    final failedJump = _failedJump;
+    final index = failedJump ?? state.nextPageIndexToLoad;
+    if (index != null) {
+      final action = failedJump != null
+          ? _RanklistNavigation.jump
+          : _browsingPages.isEmpty
+              ? _RanklistNavigation.initial
+              : _RanklistNavigation.next;
+      await _navigate(index, action, explicit: explicit);
+    }
+  }
+
+  Future<void> _loadLegacy(Future<void> Function() load, {required bool explicit}) async {
+    // The legacy controller guards concurrent calls with its existing loading state.
+    if (!canRequestIndexedPage) {
+      return;
+    }
+    final previous = _legacyAllowAfterCooldown;
+    _legacyAllowAfterCooldown = explicit;
+    final Future<void> pending;
+    try {
+      pending = load();
+    } finally {
+      _legacyAllowAfterCooldown = previous;
+    }
+    await pending;
+  }
+
+  @override
   Future<List<dynamic>> getGalleriesAndPageInfoByPage(int pageIndex) async {
-    final type = state.ranklistType;
-    log.info('Get ranklist data, type:${type.name}, pageIndex:$pageIndex');
-    final page = await requestRanklistPage(type, pageIndex);
+    final page = await requestRanklistPage(state.ranklistType, pageIndex, allowAfterCooldown: _legacyAllowAfterCooldown);
     if (acceptsGalleryPage) {
       state.registerRanks(page.ranks);
     }
@@ -83,6 +333,308 @@ class RanklistPageLogic extends OldBasePageLogic {
   }
 
   @protected
-  Future<RanklistPageInfo> requestRanklistPage(RanklistType type, int pageIndex) =>
-      ehRequest.requestRanklistPage(ranklistType: type, pageNo: pageIndex, parser: EHSpiderParser.ranklistPageWithRanks);
+  Future<RanklistPageInfo> requestRanklistPage(
+    RanklistType type,
+    int pageIndex, {
+    CancelToken? cancelToken,
+    bool allowAfterCooldown = false,
+    void Function(bool waiting, DateTime? until)? onWaitChanged,
+  }) =>
+      ehRequest.requestRanklistPage(
+        ranklistType: type,
+        pageNo: pageIndex,
+        parser: EHSpiderParser.ranklistParserFor(type.siteParameter, pageIndex),
+        cancelToken: cancelToken,
+        allowAfterCooldown: allowAfterCooldown,
+        onWaitChanged: onWaitChanged,
+      );
+
+  void _suspendBrowsing() {
+    _viewportDemandPending = false;
+    state.filterRevision++;
+    _cancelScan();
+    final request = _navigation;
+    if (request != null) {
+      _navigation = null;
+      request.token.cancel();
+      _needsInitialPage = request.action == _RanklistNavigation.initial;
+      state.loadingState = request.previousLoading;
+      state.refreshState = request.previousRefresh;
+      _clearWait();
+    }
+  }
+
+  void _handleRanklistAccountChange(int revision) {
+    if (revision == _accountRevision) {
+      return;
+    }
+    _accountRevision = revision;
+    _resetRanklistScope();
+    updateSafely();
+    _needsInitialPage = true;
+    _loadInitialPageIfNeeded();
+  }
+
+  void _resetRanklistScope() {
+    _suspendBrowsing();
+    _needsInitialPage = false;
+    _cache = RanklistPageCache();
+    _browsingPages.clear();
+    _showAllCachedPages = false;
+    _failedJump = null;
+    state.loadingState = LoadingState.idle;
+    state.refreshState = LoadingState.idle;
+    state.galleryCollectionKey = Key(newUUID());
+    _publishPages();
+    _settleFilterStatus();
+  }
+
+  void _loadInitialPageIfNeeded() {
+    if (_canBrowse && _needsInitialPage && _navigation == null) {
+      _needsInitialPage = false;
+      unawaited(_navigate(0, _RanklistNavigation.initial, explicit: false));
+    }
+  }
+
+  Future<void> _navigate(int index, _RanklistNavigation action, {bool explicit = true}) async {
+    if (!_canBrowse || _navigation != null) {
+      return;
+    }
+    final replace = action == _RanklistNavigation.initial || action == _RanklistNavigation.refresh || action == _RanklistNavigation.jump;
+    final refresh = action == _RanklistNavigation.refresh;
+    if (explicit) {
+      _viewportDemandPending = false;
+      state.filterRevision++;
+    }
+    final revision = state.filterRevision;
+    _cancelScan();
+    _failedJump = null;
+    final request = _navigation = _NavigationRequest(action, state.loadingState, state.refreshState);
+    if (refresh) {
+      state.refreshState = LoadingState.loading;
+    } else {
+      state.loadingState = LoadingState.loading;
+    }
+    updateSafely();
+
+    final cache = refresh ? RanklistPageCache() : _cache;
+    try {
+      if (cache[index] == null && !await _fetchPage(index, cache, request.token, scanning: false, allowAfterCooldown: explicit)) {
+        return;
+      }
+      if (!_isActiveRequest(request.token)) {
+        return;
+      }
+
+      _cache = cache;
+      if (replace) {
+        _browsingPages.clear();
+        _showAllCachedPages = false;
+        state.galleryCollectionKey = Key(newUUID());
+        if (action == _RanklistNavigation.jump) {
+          jump2Top();
+        }
+      }
+      _browsingPages.add(index);
+      _publishPages();
+      state.refreshState = LoadingState.idle;
+      _settleLoadingState();
+      _settleFilterStatus();
+      if ((refresh || action == _RanklistNavigation.initial) && explicit && state.filterRevision == revision) {
+        _viewportDemandPending = state.filters.isNotEmpty;
+      }
+    } catch (error) {
+      if (_isActiveRequest(request.token)) {
+        if (refresh) {
+          state.refreshState = LoadingState.error;
+        } else {
+          state.loadingState = action == _RanklistNavigation.previous ? request.previousLoading : LoadingState.error;
+          _failedJump = action == _RanklistNavigation.jump ? index : null;
+        }
+        _viewportDemandPending = false;
+        _handleFailure(error, refresh || action == _RanklistNavigation.jump ? 'refreshGalleryFailed'.tr : 'getGalleriesFailed'.tr);
+      }
+    } finally {
+      if (identical(_navigation, request)) {
+        _navigation = null;
+        if (state.loadingState == LoadingState.loading) {
+          state.loadingState = request.previousLoading;
+        }
+        if (state.refreshState == LoadingState.loading) {
+          state.refreshState = request.previousRefresh;
+        }
+        _clearWait();
+        updateSafely();
+        _fillViewportIfNeeded();
+      }
+    }
+  }
+
+  void _fillViewportIfNeeded() {
+    if (_viewportDemandPending && _canScan && _scan == null && _browsingPages.isNotEmpty && _viewportMatches > 0) {
+      unawaited(_scanMatches(allPages: false, targetMatches: _viewportMatches));
+    }
+  }
+
+  Future<void> _scanMatches({required bool allPages, int targetMatches = 0}) async {
+    _viewportDemandPending = false;
+    final token = _scan = CancelToken();
+    final cache = _cache;
+    var remaining = _pagesPerDemand;
+    var allowAfterCooldown = allPages;
+    if (allPages) {
+      _showAllCachedPages = true;
+      _publishPages(browsingChanged: false);
+    }
+    state.filterStatus = allPages ? RanklistFilterStatus.scanning : RanklistFilterStatus.filling;
+    updateSafely();
+
+    try {
+      while (_isActiveRequest(token)) {
+        final count = cache.pageCount;
+        if (_showingCompleteRanklist || (!allPages && state.visibleGalleries.length >= targetMatches)) {
+          _settleFilterStatus();
+          return;
+        }
+        if (count == null && !cache.isEmpty) {
+          throw RanklistPageCache.invalidPage();
+        }
+        final int index;
+        if (allPages) {
+          index = cache.firstMissing;
+        } else {
+          final last = _browsingPages.last;
+          index = cache[last]!.next ?? last + 1;
+          if (index >= count!) {
+            state.filterStatus = RanklistFilterStatus.endOfList;
+            return;
+          }
+        }
+
+        if (cache[index]?.verified != true) {
+          if (!allPages && remaining == 0) {
+            state.filterStatus = RanklistFilterStatus.awaitingScroll;
+            return;
+          }
+          if (!await _fetchPage(index, cache, token, scanning: true, allowAfterCooldown: allowAfterCooldown)) {
+            return;
+          }
+          remaining--;
+          allowAfterCooldown = false;
+        }
+        final extendBrowsing = !allPages || _browsingPages.isEmpty;
+        if (extendBrowsing) {
+          _browsingPages.add(index);
+        }
+        _publishPages(browsingChanged: extendBrowsing);
+        _settleLoadingState();
+        updateSafely();
+      }
+    } catch (error) {
+      if (_isActiveRequest(token)) {
+        _handleFailure(error, 'getGalleriesFailed'.tr);
+      }
+    } finally {
+      if (identical(_scan, token)) {
+        _scan = null;
+        _clearWait();
+        updateSafely();
+      }
+    }
+  }
+
+  Future<bool> _fetchPage(
+    int index,
+    RanklistPageCache cache,
+    CancelToken token, {
+    required bool scanning,
+    required bool allowAfterCooldown,
+  }) async {
+    final type = state.ranklistType;
+    log.info('Get ranklist data, type:${type.name}, pageIndex:$index');
+    final page = await requestRanklistPage(
+      type,
+      index,
+      cancelToken: token,
+      allowAfterCooldown: allowAfterCooldown,
+      onWaitChanged: (waiting, until) {
+        if (_isActiveRequest(token) && (waiting != state.waitingForRanklistRequest || until != state.ranklistRequestReadyAt)) {
+          state.waitingForRanklistRequest = waiting;
+          state.ranklistRequestReadyAt = until;
+          updateSafely();
+        }
+      },
+    );
+    if (!_isActiveRequest(token)) {
+      return false;
+    }
+    final gids = cache.validate(index, page, scanning: scanning);
+    final galleries = scanning || state.filters.isNotEmpty
+        ? await translateAndBlockGalleries(page.galleries)
+        : await postHandleNewGalleries(page.galleries, cleanDuplicate: false);
+    if (!_isActiveRequest(token)) {
+      return false;
+    }
+    cache.add(index, page, galleries, gids);
+    state.registerRanks(page.ranks);
+    return true;
+  }
+
+  bool _isActiveRequest(CancelToken token) =>
+      _canBrowse &&
+      !token.isCancelled &&
+      (_accountRevision == null || _accountRevision == ehRequest.ranklistAccountRevision.value) &&
+      (identical(token, _scan) || identical(token, _navigation?.token));
+
+  void _cancelScan() {
+    final token = _scan;
+    if (token != null) {
+      _scan = null;
+      token.cancel();
+      _clearWait();
+      state.filterStatus = RanklistFilterStatus.paused;
+    }
+  }
+
+  void _clearWait() {
+    state.waitingForRanklistRequest = false;
+    state.ranklistRequestReadyAt = null;
+  }
+
+  void _publishPages({bool browsingChanged = true}) {
+    state.scannedPageCount = _cache.scannedPageCount;
+    state.pageCount = _cache.pageCount ?? -1;
+    if (browsingChanged) {
+      state.prevPageIndexToLoad = _browsingPages.isEmpty ? null : _cache[_browsingPages.first]!.prev;
+      state.nextPageIndexToLoad = _browsingPages.isEmpty ? 0 : _cache[_browsingPages.last]!.next;
+      state.galleries = _cache.galleriesInSiteOrder(_browsingPages);
+    }
+    state.showFullScanGalleries(_showAllCachedPages ? _cache.galleriesInSiteOrder() : null);
+  }
+
+  void _settleLoadingState() {
+    if (state.nextPageIndexToLoad == null) {
+      state.loadingState = state.galleries.isEmpty ? LoadingState.noData : LoadingState.noMore;
+    } else {
+      state.loadingState = LoadingState.idle;
+    }
+  }
+
+  void _settleFilterStatus() {
+    state.filterStatus = state.filters.isNotEmpty && _showingCompleteRanklist ? RanklistFilterStatus.complete : RanklistFilterStatus.idle;
+  }
+
+  void _handleFailure(Object error, String message) {
+    state.filterStatus = error is RanklistCooldown ? RanklistFilterStatus.cooldown : RanklistFilterStatus.error;
+    notifyIndexedFailure(message, error);
+  }
+}
+
+class _NavigationRequest {
+  _NavigationRequest(this.action, this.previousLoading, this.previousRefresh);
+
+  final _RanklistNavigation action;
+  final LoadingState previousLoading;
+  final LoadingState previousRefresh;
+  final token = CancelToken();
 }

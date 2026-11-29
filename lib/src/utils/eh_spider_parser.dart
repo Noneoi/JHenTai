@@ -33,6 +33,7 @@ import '../config/ui_config.dart';
 import '../consts/eh_consts.dart';
 import '../database/database.dart';
 import '../exception/eh_parse_exception.dart';
+import '../exception/eh_site_exception.dart';
 import '../model/archive_unlock_result.dart';
 import '../model/detail_page_info.dart';
 import '../model/gallery.dart';
@@ -242,61 +243,113 @@ class EHSpiderParser {
 
   static RanklistPageInfo ranklistPageWithRanks(Headers headers, dynamic data) => _parseRanklistPage(data as String, includeRanks: true);
 
-  static RanklistPageInfo _parseRanklistPage(String html, {required bool includeRanks}) {
+  static HtmlParser<RanklistPageInfo> ranklistParserFor(int period, int pageIndex) =>
+      (_, data) => _parseRanklistPage(data as String, includeRanks: true, period: period, pageIndex: pageIndex);
+
+  static RanklistPageInfo _parseRanklistPage(String html, {required bool includeRanks, int? period, int? pageIndex}) {
     final document = parse(html);
+    final table = document.querySelector('table.itg.gltc');
+    if (table == null) {
+      throw _invalidRanklistPage();
+    }
     final galleries = <Gallery>[];
     final ranks = includeRanks ? <Gallery, int>{} : const <Gallery, int>{};
 
-    for (final row in document.querySelectorAll('.itg.gltc > tbody > tr')) {
+    for (final row in table.querySelectorAll('tbody > tr')) {
       // Ignore the table header and ads.
       if (row.children.length <= 1 || row.querySelector('th') != null) {
         continue;
       }
 
-      final gallery = _parseCompactGallery(row);
+      final rankCell = row.children.first;
+      if (rankCell.classes.contains('gl1c') || row.querySelector('.gl1c') == null) {
+        throw _invalidRanklistPage();
+      }
+      final Gallery gallery;
+      try {
+        gallery = _parseCompactGallery(row);
+      } catch (_) {
+        throw _invalidRanklistPage();
+      }
       galleries.add(gallery);
       if (includeRanks) {
         // The first cell has separate paragraphs for the rank and the score.
-        final text = row.children.first.children.firstOrNull?.text.trim();
-        final rank = text != null && text.startsWith('#') ? int.tryParse(text.substring(1).replaceAll(',', '')) : null;
+        final text = rankCell.children.firstOrNull?.text.trim() ?? '';
+        final rank = text.startsWith('#') ? int.tryParse(text.substring(1).replaceAll(',', '')) : null;
         if (rank != null && rank > 0) {
           ranks[gallery] = rank;
         }
       }
     }
 
+    final pagination = document.querySelector('.ptt > tbody > tr')?.children;
+    final countCell = switch (pagination?.length ?? 0) {
+      1 => pagination!.single,
+      >= 3 => pagination![pagination.length - 2],
+      _ => null,
+    };
+    final countLink = countCell?.querySelector('a');
+    final pageCount = countLink != null || countCell?.classes.contains('ptds') == true ? int.tryParse(countCell!.text.trim()) ?? -1 : -1;
+    if (pageCount >= 0 && (pageCount == 0 || (countLink != null && _ranklistPageIndex(countLink, period) != pageCount - 1))) {
+      throw _invalidRanklistPage();
+    }
+    final selected = pagination?.where((cell) => cell.classes.contains('ptds')).toList();
+    if (selected != null && selected.isNotEmpty) {
+      final index = int.tryParse(selected.first.text.trim());
+      final link = selected.first.querySelector('a');
+      if (selected.length != 1 ||
+          index == null ||
+          index < 1 ||
+          (pageCount > 0 && index > pageCount) ||
+          (link != null && _ranklistPageIndex(link, period) != index - 1) ||
+          (pageIndex != null && index != pageIndex + 1)) {
+        throw _invalidRanklistPage();
+      }
+    }
+
+    int? cursor(Element? cell) {
+      final link = cell?.querySelector('a');
+      return link == null || cell!.classes.contains('ptdd') ? null : _ranklistPageIndex(link, period);
+    }
+
+    final prev = pagination != null && pagination.length >= 3 ? cursor(pagination.first) : null;
+    final next = pagination != null && pagination.length >= 3 ? cursor(pagination.last) : null;
+    final confirmsEmptyPage = pageIndex == null || selected?.isNotEmpty == true || pageCount == 1 || prev == pageIndex - 1 || next == pageIndex + 1;
+    if ((pageCount > 0 && [pageIndex, prev, next].nonNulls.any((index) => index >= pageCount)) ||
+        (pageIndex != null && ((prev != null && prev >= pageIndex) || (next != null && next <= pageIndex))) ||
+        (galleries.isEmpty && (pageCount < 0 || !confirmsEmptyPage))) {
+      throw _invalidRanklistPage();
+    }
     return (
       galleries: galleries,
-      pageCount: _ranklistPageDocument2TotalPageCount(document),
-      prevPageIndex: _ranklistPageDocument2PrevPageIndex(document),
-      nextPageIndex: _ranklistPageDocument2NextPageIndex(document),
+      pageCount: pageCount,
+      prevPageIndex: prev,
+      nextPageIndex: next,
       ranks: ranks,
     );
   }
 
-  static int _ranklistPageDocument2TotalPageCount(Document document) {
-    Element? tr = document.querySelector('.ptt > tbody > tr');
-    if (tr == null || tr.children.isEmpty) {
-      return 0;
+  static int _ranklistPageIndex(Element link, int? period) {
+    final href = link.attributes['href'];
+    final uri = href == null ? null : Uri.tryParse(href);
+    if (uri == null ||
+        (uri.hasAuthority && uri.host != 'e-hentai.org') ||
+        (uri.hasScheme && uri.scheme != 'https') ||
+        (uri.path.isNotEmpty && uri.path != '/toplist.php' && uri.path != 'toplist.php')) {
+      throw _invalidRanklistPage();
     }
-    Element td = tr.children[tr.children.length - 2];
-    return int.parse(td.querySelector('a')!.text);
-  }
-
-  static int? _ranklistPageDocument2NextPageIndex(Document document) {
-    Element? tr = document.querySelector('.ptt > tbody > tr');
-    Element? td = tr?.children[tr.children.length - 1];
-    return int.tryParse(RegExp(r'p(age)?=(\d+)').firstMatch(td?.querySelector('a')?.attributes['href'] ?? '')?.group(2) ?? '');
-  }
-
-  static int? _ranklistPageDocument2PrevPageIndex(Document document) {
-    Element? a = document.querySelector('.ptt > tbody > tr')?.children[0].querySelector('a');
-    if (a == null) {
-      return null;
+    final params = uri.queryParametersAll;
+    final type = params['tl'];
+    final indexes = [...?params['p'], ...?params['page']];
+    final index = indexes.isEmpty && type != null ? 0 : int.tryParse(indexes.singleOrNull ?? '');
+    if (index == null || index < 0 || (type != null && (type.length != 1 || (period != null && type.single != '$period')))) {
+      throw _invalidRanklistPage();
     }
-
-    return int.tryParse(RegExp(r'p(age)?=(\d+)').firstMatch(a.attributes['href'] ?? '')?.group(2) ?? '0');
+    return index;
   }
+
+  static EHSiteException _invalidRanklistPage() =>
+      EHSiteException(type: EHSiteExceptionType.ehServerError, message: 'ehServerError'.tr, shouldPauseAllDownloadTasks: false);
 
   // In some page like favorite page or ranklist page, infos like uploader, pageCount, favorited info, rated info is
   // missing. So we need to extract these infos in details page.

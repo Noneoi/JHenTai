@@ -74,7 +74,8 @@ void main() {
 
   test('ranks stay attached to the parsed gallery objects across isolates', () async {
     final html = _html([_row(20, 'Sun Atlas', rank: '56')]);
-    final page = await Isolate.run(() => _parse(html));
+    final parser = EHSpiderParser.ranklistParserFor(RanklistType.day.siteParameter, 0);
+    final page = await Isolate.run(() => parser(Headers(), html));
     expect(page.ranks[page.galleries.single], 56);
   });
 
@@ -225,7 +226,16 @@ class _FixtureRanklistLogic extends RanklistPageLogic {
   _FixtureRanklistLogic(this.load);
 
   @override
-  Future<RanklistPageInfo> requestRanklistPage(RanklistType type, int pageIndex) async {
+  bool get usesRanklistFill => false;
+
+  @override
+  Future<RanklistPageInfo> requestRanklistPage(
+    RanklistType type,
+    int pageIndex, {
+    CancelToken? cancelToken,
+    bool allowAfterCooldown = false,
+    void Function(bool waiting, DateTime? until)? onWaitChanged,
+  }) async {
     calls.add((type, pageIndex));
     return _parse(await load(type, pageIndex));
   }

@@ -1,4 +1,4 @@
-import 'package:dio/dio.dart' show Headers;
+import 'package:dio/dio.dart' show CancelToken, Headers;
 import 'package:jhentai/src/model/gallery.dart';
 import 'package:jhentai/src/pages/ranklist/ranklist_page_logic.dart';
 import 'package:jhentai/src/pages/ranklist/ranklist_page_state.dart';
@@ -9,7 +9,13 @@ class FixtureRanklistLogic extends RanklistPageLogic {
   final requests = <(RanklistType, int)>[];
 
   @override
-  Future<RanklistPageInfo> requestRanklistPage(RanklistType type, int pageIndex) async {
+  Future<RanklistPageInfo> requestRanklistPage(
+    RanklistType type,
+    int pageIndex, {
+    CancelToken? cancelToken,
+    bool allowAfterCooldown = false,
+    void Function(bool waiting, DateTime? until)? onWaitChanged,
+  }) async {
     requests.add((type, pageIndex));
     final rows = switch (pageIndex) {
       0 => List.generate(50, (i) => (i + 1, 'Coastal Sketch ${i + 1}', i.isEven ? 'english' : '')),
@@ -31,6 +37,9 @@ class FixtureRanklistLogic extends RanklistPageLogic {
   // Production parsing, navigation and filtering stay in use. The fixture has no user database.
   @override
   Future<List<Gallery>> postHandleNewGalleries(List<Gallery> galleries, {bool cleanDuplicate = true}) async => galleries;
+
+  @override
+  Future<List<Gallery>> translateAndBlockGalleries(List<Gallery> galleries) async => galleries;
 
   String _row(int rank, String title, String language) => '''
     <tr>
