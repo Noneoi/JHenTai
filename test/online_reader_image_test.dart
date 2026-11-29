@@ -416,6 +416,31 @@ void main() {
     expect(await cache.list().map((entry) => path.basename(entry.path)).toList(), [cacheImageFolderName]);
   });
 
+  test('a mount switching to a warm resize key releases its previous pending work', () async {
+    const target = '/switch-resize.png';
+    final url = server.url(target);
+    final warm = _ResolvedImage(provider(url, location(), maxBytes: 1024));
+    await (await server.next()).complete(_otherPng);
+    await warm.finished;
+    await cacheFile(url).delete();
+
+    final load = location();
+    final original = _ResolvedImage(provider(url, load));
+    final pending = await server.next();
+    pending.headers(_png.length);
+    await pending.write(_png.sublist(0, 10));
+    await original.untilBytes(10);
+
+    final resized = _ResolvedImage(provider(url, load, maxBytes: 1024), capturePixels: true);
+    expect(resized.stream.completer, same(warm.stream.completer));
+    load.cancelUnfinished();
+    expect(load.isCancelled, isFalse);
+    await pending.peerClosed.timeout(_wait);
+    await expectLater(original.finished, throwsA(isA<OperationCanceledError>()));
+    expect(await resized.pixels, [42, 77, 209, 255]);
+    expect(server.targets, [target, target]);
+  });
+
   test('a cancelled decode cannot overwrite the fresh generation or its disk cache', () async {
     final url = server.url('/refresh.png');
     final load = location();

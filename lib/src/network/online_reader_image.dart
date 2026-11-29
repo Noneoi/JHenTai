@@ -139,6 +139,13 @@ class OnlineReaderImageProvider extends network_image_io.ExtendedNetworkImagePro
       return;
     }
 
+    final previous = owner._pending;
+    if (previous != null && previous.cacheKey != key) {
+      // A warm resize variant may not have a pending entry to take ownership.
+      owner._pending = null;
+      previous.detach(owner);
+    }
+
     final refresh = owner.refresh?._satisfied == false ? owner.refresh : null;
     var entry = _images[url]?[key];
     if (refresh != null && !identical(entry?.refresh, refresh)) {
