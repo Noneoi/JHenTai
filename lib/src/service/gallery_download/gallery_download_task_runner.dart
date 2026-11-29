@@ -2,6 +2,11 @@ part of 'gallery_download_service.dart';
 
 enum _GalleryPageStage { href, url, transfer }
 
+/// Rolls back the uncommitted page row when the file cannot be published.
+class _PagePublicationRejected implements Exception {
+  const _PagePublicationRejected();
+}
+
 /// Tracks one queued or running attempt, including its next parser/transfer stage.
 class _GalleryPageAttempt {
   final int serialNo;
@@ -17,36 +22,6 @@ class _GalleryPageAttempt {
   CancelToken get cancelToken => _cancelToken ??= CancelToken();
 
   void cancel() => _cancelToken?.cancel();
-}
-
-/// A stale writer can only touch its own staging file. Stage on the download
-/// volume, outside the gallery directory, so late data cannot recreate a
-/// gallery after deletion. Atomic rename publishes the finished page.
-class _StagedGalleryImage {
-  static final String _session = const Uuid().v4();
-  static int _sequence = 0;
-  final String root = downloadSetting.downloadPath.value;
-  late final io.File file = io.File(path.join(root, '.jhentai-download-$_session-${_sequence++}.part'));
-  bool _published = false;
-
-  void publish(String destination) {
-    io.File(destination).parent.createSync(recursive: true);
-    file.renameSync(destination);
-    _published = true;
-  }
-
-  void discard() {
-    if (_published) {
-      return;
-    }
-    try {
-      if (file.existsSync()) {
-        file.deleteSync();
-      }
-    } on io.FileSystemException catch (error, stack) {
-      log.error('Remove temporary gallery image failed', error, stack);
-    }
-  }
 }
 
 class _GalleryDownloadTaskRunner {
@@ -183,6 +158,9 @@ class _GalleryDownloadTaskRunner {
         final pending = _service._queueMutations[gallery.gid];
         if (pending != null) {
           await pending;
+        }
+        if (!_isCurrent(attempt)) {
+          return;
         }
         await gallery.ensureImagesLoaded();
         if (!_isCurrent(attempt) || gallery.imageAtSync(attempt.serialNo)?.downloadStatus == DownloadStatus.downloaded) {
@@ -325,7 +303,9 @@ class _GalleryDownloadTaskRunner {
       if (!_isCurrent(attempt)) {
         return null;
       }
-      await _service._putImageInDatabase(image, serialNo, gallery.gid);
+      if (!await _service._putImageInDatabase(image, serialNo, gallery, DownloadStatus.downloading)) {
+        return null;
+      }
       gallery.upsertImage(serialNo, image);
       _service._publishImageChange(gallery, serialNo);
       attempt.refreshUrl = false;
@@ -370,39 +350,51 @@ class _GalleryDownloadTaskRunner {
 
     final data = gallery.toGalleryDownloadedData();
     final downloadUrl = _downloadUrlFor(data, image);
+    final root = downloadSetting.downloadPath.value;
     final destination = DownloadPathResolver.computeImageDownloadAbsolutePath(data, downloadUrl, serialNo);
     final cachedImage = await getCachedImageFile(downloadUrl);
-    if (!_isCurrent(attempt)) {
+    if (!_isCurrent(attempt) || root != downloadSetting.downloadPath.value) {
       return null;
     }
     if (cachedImage != null && cachedImage.existsSync()) {
       log.debug('Download image from cache, gallery: ${gallery.gid}, serialNo: $serialNo');
-      if (await _copyImage(attempt, image, cachedImage, destination)) {
+      if (await _reuseImage(attempt, image, cachedImage, destination)) {
         return null;
       }
-      if (!_isCurrent(attempt)) {
+      if (!_isCurrent(attempt) || root != downloadSetting.downloadPath.value) {
         return null;
       }
     }
 
-    final staged = _StagedGalleryImage();
+    final staged = _StagedGalleryImage.open(root, destination);
     final token = attempt.cancelToken;
     final speed = gallery.speedComputer;
     try {
       final Response response;
+      var retrying = false;
       try {
         response = await retry(
-          () => ehRequest.download(
-            url: downloadUrl,
-            path: staged.file.path,
-            receiveTimeout: 3 * 60 * 1000,
-            cancelToken: token,
-            onReceiveProgress: (count, total) {
-              if (!token.isCancelled) {
-                speed.updateProgress(count, total, serialNo);
-              }
-            },
-          ),
+          () {
+            if (!_isCurrent(attempt) || root != downloadSetting.downloadPath.value || (retrying && !staged.isInCurrentAlbum)) {
+              throw CancelException();
+            }
+            if (retrying) {
+              staged.reset();
+            }
+            retrying = true;
+            return ehRequest.download<Response>(
+              url: downloadUrl,
+              path: staged.downloadPath,
+              receiveTimeout: 3 * 60 * 1000,
+              cancelToken: token,
+              deleteOnError: false,
+              onReceiveProgress: (count, total) {
+                if (!token.isCancelled) {
+                  speed.updateProgress(count, total, serialNo);
+                }
+              },
+            );
+          },
           maxAttempts: _maxRetryTimes,
           // A 403 or a transfer without any bytes is a sign to re-parse the URL.
           retryIf: (e) =>
@@ -411,18 +403,21 @@ class _GalleryDownloadTaskRunner {
               (e as DioException).response?.statusCode != 403 &&
               speed.getImageDownloadedBytes(serialNo) > 0,
           onRetry: (e) {
+            if (!_isCurrent(attempt)) {
+              throw CancelException();
+            }
             log.download('Download ${gallery.title} image: $serialNo failed, retry. Reason: ${(e as DioException).errorMsg}. URL: $downloadUrl');
             speed.resetProgress(serialNo);
           },
         );
       } on DioException catch (e) {
-        if (!_canRetryRequest(e) || !_isCurrent(attempt)) {
+        if (!_canRetryRequest(e) || !_isCurrent(attempt) || !staged.isInCurrentAlbum) {
           return null;
         }
         log.download('Download ${gallery.title} image: $serialNo failed, try re-parse. Reason: ${e.errorMsg}. URL: $downloadUrl');
         return await _reParse(attempt, image);
       } on EHSiteException catch (e) {
-        return await _pause(attempt, pauseAll: e.shouldPauseAllDownloadTasks, message: e.message);
+        return staged.isInCurrentAlbum ? await _pause(attempt, pauseAll: e.shouldPauseAllDownloadTasks, message: e.message) : null;
       }
 
       if (!_isCurrent(attempt)) {
@@ -430,7 +425,10 @@ class _GalleryDownloadTaskRunner {
       }
       final htmlResponse = response.headers[Headers.contentTypeHeader]?.any((type) => type.toLowerCase().startsWith('text/html')) ?? false;
       if (!response.isRedirect && htmlResponse) {
-        final exception = EHImageExceptionMatcher.match(staged.file.readAsStringSync());
+        if (!staged.isInCurrentAlbum) {
+          return null;
+        }
+        final exception = EHImageExceptionMatcher.match(staged.readAsString());
         log.error('Download ${gallery.title} image: $serialNo failed: $exception');
         if (exception?.operation == EHImageExceptionAfterOperation.reParse) {
           return await _reParse(attempt, image);
@@ -442,7 +440,7 @@ class _GalleryDownloadTaskRunner {
         );
       }
 
-      if (await _commitImage(attempt, image, staged, destination)) {
+      if (await _commitImage(attempt, image, staged)) {
         log.download('Download ${gallery.title} image: $serialNo success');
       }
       return null;
@@ -462,7 +460,16 @@ class _GalleryDownloadTaskRunner {
       if (!_isCurrent(attempt)) {
         return null;
       }
-      await GalleryImageDao.deleteImage(gallery.gid, serialNo);
+      if (await GalleryImageDao.deleteImageForTask(
+            gallery.gid,
+            serialNo,
+            gallery._databaseTaskId,
+            activeStatus: DownloadStatus.downloading.index,
+            completedStatus: DownloadStatus.downloaded.index,
+          ) ==
+          0) {
+        return null;
+      }
       gallery.clearImage(serialNo);
       _service._publishImageChange(gallery, serialNo);
       final next = _nextStage(attempt);
@@ -471,13 +478,20 @@ class _GalleryDownloadTaskRunner {
   }
 
   Future<_GalleryPageStage?> _pause(_GalleryPageAttempt attempt, {required bool pauseAll, required String message}) async {
-    if (_isCurrent(attempt)) {
+    if (!_isCurrent(attempt)) {
+      return null;
+    }
+    // A stale site response from another database owner must not pause its
+    // replacement task. This lookup only runs on errors that request a pause.
+    final saved = await GalleryDao.selectGallery(gallery.gid, taskId: gallery._databaseTaskId);
+    if (_isCurrent(attempt) && saved?.downloadStatusIndex == DownloadStatus.downloading.index) {
       await _service._pauseOnSiteError(gallery: gallery, pauseAll: pauseAll, message: message);
     }
     return null;
   }
 
-  Future<bool> _copyImage(
+  /// Returns false when the copy failed and this attempt can use HTTP instead.
+  Future<bool> _reuseImage(
     _GalleryPageAttempt attempt,
     GalleryImage image,
     io.File source,
@@ -485,15 +499,22 @@ class _GalleryDownloadTaskRunner {
     bool insert = false,
     Future<void> Function()? onStored,
   }) async {
-    final staged = _StagedGalleryImage();
+    if (!_isCurrent(attempt)) {
+      return true;
+    }
+    final staged = _StagedGalleryImage.open(downloadSetting.downloadPath.value, destination);
     try {
       try {
-        await source.copy(staged.file.path);
-      } on io.FileSystemException catch (error, stack) {
+        await staged.copyFrom(source);
+      } on Object catch (error, stack) {
+        if (error is! io.FileSystemException && error is! _RepairDiskFailure) {
+          rethrow;
+        }
         log.error('Copy gallery image failed', error, stack);
-        return false;
+        return !_isCurrent(attempt) || !staged.isInCurrentAlbum;
       }
-      return await _commitImage(attempt, image, staged, destination, insert: insert, onStored: onStored);
+      await _commitImage(attempt, image, staged, insert: insert, onStored: onStored);
+      return true;
     } finally {
       staged.discard();
     }
@@ -502,8 +523,7 @@ class _GalleryDownloadTaskRunner {
   Future<bool> _commitImage(
     _GalleryPageAttempt attempt,
     GalleryImage image,
-    _StagedGalleryImage staged,
-    String destination, {
+    _StagedGalleryImage staged, {
     bool insert = false,
     Future<void> Function()? onStored,
   }) {
@@ -516,15 +536,34 @@ class _GalleryDownloadTaskRunner {
         return false;
       }
 
-      staged.publish(destination);
-      if (insert) {
-        image.downloadStatus = DownloadStatus.downloaded;
-        await _service._putImageInDatabase(image, serialNo, gallery.gid);
-        gallery.upsertImage(serialNo, image);
-        _service._publishImageChange(gallery, serialNo);
-      } else if (!await _service._updateImageStatus(gallery, image, serialNo, DownloadStatus.downloaded)) {
+      try {
+        // The conditional row write holds SQLite's writer lock while the
+        // page is published. Another process cannot replace the task in
+        // between, and a rejected publication rolls back the row.
+        final committed = await appDb.transaction(() async {
+          final rowSaved = insert
+              ? await _service._putImageInDatabase(image, serialNo, gallery, DownloadStatus.downloaded)
+              : await _service._saveImageStatusForTask(gallery, serialNo, DownloadStatus.downloaded);
+          if (!rowSaved) {
+            return false;
+          }
+          if (!_isCurrent(attempt) || !staged.publish()) {
+            throw const _PagePublicationRejected();
+          }
+          return true;
+        });
+        if (!committed) {
+          return false;
+        }
+      } on _PagePublicationRejected {
+        log.download('Gallery image destination or attempt changed, gid: ${gallery.gid}, page index: $serialNo');
         return false;
       }
+      image.downloadStatus = DownloadStatus.downloaded;
+      if (insert) {
+        gallery.upsertImage(serialNo, image);
+      }
+      _service._publishImageChange(gallery, serialNo);
       try {
         if (onStored != null) {
           await onStored();

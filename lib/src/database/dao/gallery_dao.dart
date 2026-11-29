@@ -11,7 +11,10 @@ class GalleryDao {
       SELECT g.*, q.task_id, q.scope_revision
       FROM gallery_downloaded_v2 AS g JOIN gallery_queue_identity AS q USING (gid)
       $where
-    ''', variables: [if (gids != null) for (final gid in gids) Variable<int>(gid)]).get();
+    ''', variables: [
+      if (gids != null)
+        for (final gid in gids) Variable<int>(gid)
+    ]).get();
     return [
       for (final row in rows)
         (gallery: db.galleryDownloaded.map(row.data), taskId: row.read<String>('task_id'), revision: row.read<int>('scope_revision'))
@@ -65,9 +68,25 @@ class GalleryDao {
     if (fromStatusIndex == null) {
       return (update..where((a) => a.gid.equals(gallery.gid.value))).write(gallery);
     }
-    return (update
-          ..where((a) => a.gid.equals(gallery.gid.value) & a.downloadStatusIndex.equals(fromStatusIndex)))
-        .write(gallery);
+    return (update..where((a) => a.gid.equals(gallery.gid.value) & a.downloadStatusIndex.equals(fromStatusIndex))).write(gallery);
+  }
+
+  static Future<int> updateStatusForTask(int gid, String taskId, int fromStatusIndex, int toStatusIndex) {
+    final db = appDb;
+    return db.customUpdate('''
+      UPDATE gallery_downloaded_v2 SET download_status_index = ?
+      WHERE gid = ? AND download_status_index = ? AND EXISTS (
+        SELECT 1 FROM gallery_queue_identity WHERE gid = ? AND task_id = ?
+      )
+    ''', variables: [
+      Variable<int>(toStatusIndex),
+      Variable<int>(gid),
+      Variable<int>(fromStatusIndex),
+      Variable<int>(gid),
+      Variable<String>(taskId),
+    ], updates: {
+      db.galleryDownloaded
+    });
   }
 
   static Future<int> updateGalleryTags(int gid, String tags) {

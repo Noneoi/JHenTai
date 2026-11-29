@@ -63,7 +63,7 @@ class _GalleryUpgradeMigrator {
         existing ??
         oldImage!.copyWith(path: DownloadPathResolver.computeImageDownloadRelativePath(newData, _downloadUrlFor(oldData, oldImage), serialNo));
     log.download('Copy old image, new serialNo: $serialNo');
-    return runner._copyImage(
+    return runner._reuseImage(
       attempt,
       image,
       io.File(DownloadPathResolver.computeImageDownloadAbsolutePathFromRelativePath(oldImage!.path!)),

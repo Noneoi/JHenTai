@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/database/dao/gallery_dao.dart';
@@ -18,6 +19,7 @@ import 'package:jhentai/src/service/log.dart';
 import 'package:jhentai/src/service/path_service.dart';
 import 'package:jhentai/src/setting/download_setting.dart';
 import 'package:jhentai/src/utils/eh_spider_parser.dart';
+import 'package:jhentai/src/utils/file_util.dart';
 import 'package:path/path.dart' as path;
 // The path provider package delegates to this interface.
 // ignore: depend_on_referenced_packages
@@ -33,6 +35,181 @@ void main() {
     addTearDown(fixture.close);
   });
 
+  test('writes to a writable album under a read-only download root', () async {
+    final row = await fixture.insertGallery(10, 2);
+    final neighbor = await fixture.addImage(row, 0, '/neighbor.jpg', complete: true);
+    await fixture.addImage(row, 1, '/target.jpg');
+    final transfer = fixture.network.hold('/target.jpg', [4, 5, 6]);
+
+    Future<void> chmod(String mode, Directory directory) async {
+      final result = await Process.run('/bin/chmod', [mode, directory.path]);
+      expect(result.exitCode, 0, reason: '${result.stderr}');
+    }
+
+    addTearDown(() => chmod('0755', fixture.downloads));
+    await chmod('0755', fixture.page(row, 1).parent);
+    await chmod('0555', fixture.downloads);
+    expect(() => File(path.join(fixture.downloads.path, 'permission-check')).createSync(), throwsA(isA<FileSystemException>()));
+    await fixture.start();
+    await transfer.arrived.future;
+    transfer.finish();
+    await fixture.service.executor.join(withWaiting: true);
+
+    expect(fixture.service.galleryDownloadInfos[10]!.downloadProgress.curCount, 2);
+    expect(await fixture.page(row, 1).readAsBytes(), [4, 5, 6]);
+    expect(await fixture.page(row, 0).readAsBytes(), [30]);
+    expect((await GalleryImageDao.selectImagesByGalleryId(10)).first, neighbor);
+    expect(fixture.network.requests, ['/target.jpg']);
+    expect(fixture.stagingFiles, isEmpty);
+  }, skip: !Platform.isMacOS || Platform.environment['USER'] == 'root');
+
+  test('does not publish through an album path replaced during transfer', () async {
+    final row = await fixture.insertGallery(10, 2);
+    final neighbor = await fixture.addImage(row, 0, '/neighbor.jpg', complete: true);
+    await fixture.addImage(row, 1, '/target.jpg');
+    final target = fixture.page(row, 1);
+    await target.writeAsBytes([7]);
+    final transfer = fixture.network.hold('/target.jpg', [1, 2, 3], sendFirstByte: true, ignoreCancellation: true);
+
+    await fixture.start();
+    await transfer.writing.future;
+    final album = target.parent;
+    final original = await album.rename('${album.path}-original');
+    await album.create();
+    await target.writeAsBytes([8]);
+    transfer.finish();
+    await fixture.service.executor.join(withWaiting: true);
+
+    expect(await target.readAsBytes(), [8]);
+    expect(await File(path.join(original.path, '1.jpg')).readAsBytes(), [7]);
+    expect(await File(path.join(original.path, '0.jpg')).readAsBytes(), [30]);
+    final images = await GalleryImageDao.selectImagesByGalleryId(10);
+    expect(images.first, neighbor);
+    expect(images.last.downloadStatusIndex, DownloadStatus.downloading.index);
+    expect(fixture.service.galleryDownloadInfos[10]!.downloadProgress.curCount, 1);
+    expect(fixture.stagingFiles, isEmpty);
+  }, skip: !Platform.isMacOS);
+
+  test('keeps a page and staging path replaced by another writer', () async {
+    final row = await fixture.insertGallery(10, 2);
+    await fixture.addImage(row, 0, '/neighbor.jpg', complete: true);
+    await fixture.addImage(row, 1, '/target.jpg');
+    final target = fixture.page(row, 1);
+    await target.writeAsBytes([7]);
+    final transfer = fixture.network.hold('/target.jpg', [1, 2, 3], sendFirstByte: true, ignoreCancellation: true);
+
+    await fixture.start();
+    await transfer.writing.future;
+    final stagingPath = fixture.stagingFiles.single.path;
+    final oldStage = await File(stagingPath).rename('$stagingPath-moved');
+    final newStage = await File(stagingPath).writeAsBytes([9]);
+    final oldTarget = await target.rename('${target.path}-saved');
+    await target.writeAsBytes([8]);
+    transfer.finish();
+    await fixture.service.executor.join(withWaiting: true);
+
+    expect(await target.readAsBytes(), [8]);
+    expect(await oldTarget.readAsBytes(), [7]);
+    expect(await newStage.readAsBytes(), [9]);
+    expect(await oldStage.readAsBytes(), [1, 2, 3]);
+    expect(FileUtil.isJHenTaiFile(newStage), isFalse);
+    expect(FileUtil.isJHenTaiFile(target), isTrue);
+    expect((await GalleryImageDao.selectImagesByGalleryId(10)).last.downloadStatusIndex, DownloadStatus.downloading.index);
+    expect(fixture.service.galleryDownloadInfos[10]!.downloadProgress.curCount, 1);
+  }, skip: !Platform.isMacOS);
+
+  test('settles the final metadata before download resources are released', () async {
+    final row = await fixture.insertGallery(10, 2);
+    await fixture.addImage(row, 0, '/neighbor.jpg', complete: true);
+    await fixture.addImage(row, 1, '/target.jpg');
+    final transfer = fixture.network.hold('/target.jpg', [4, 5, 6]);
+
+    await fixture.start();
+    await transfer.arrived.future;
+    final gallery = fixture.service.galleryDownloadInfos[10]!;
+    expect(await fixture.service.updateGroup(gallery, 'other group'), isTrue);
+    transfer.finish();
+    await fixture.service.executor.join(withWaiting: true);
+    await Get.delete<GalleryDownloadService>(force: true);
+    await fixture.service.shutdown();
+
+    final metadata = File(path.join(fixture.page(row, 0).parent.path, GalleryDownloadService.metadataFileName));
+    final saved = jsonDecode(await metadata.readAsString()) as Map<String, dynamic>;
+    expect(saved['gallery']['groupName'], 'other group');
+    expect(saved['gallery']['downloadStatusIndex'], DownloadStatus.downloaded.index);
+    final images = jsonDecode(saved['images'] as String) as List;
+    expect(images.map((image) => image['downloadStatus']), everyElement(DownloadStatus.downloaded.index));
+  });
+
+  test('deleting a completed task with images kept preserves its last restore snapshot', () async {
+    final row = await fixture.insertGallery(10, 2);
+    await fixture.addImage(row, 0, '/neighbor.jpg', complete: true);
+    await fixture.addImage(row, 1, '/target.jpg');
+    final transfer = fixture.network.hold('/target.jpg', [4, 5, 6]);
+
+    await fixture.start();
+    await transfer.arrived.future;
+    final original = fixture.service.galleryDownloadInfos[10]!;
+    transfer.finish();
+    await fixture.service.executor.join(withWaiting: true);
+    await fixture.service.deleteGallery(original, deleteImages: false);
+
+    expect(await fixture.service.restoreTasks(), 1);
+    final restored = fixture.service.galleryDownloadInfos[10]!;
+    expect(restored, isNot(same(original)));
+    expect(restored.downloadProgress.downloadStatus, DownloadStatus.downloaded);
+    expect(restored.downloadProgress.curCount, 2);
+    expect(
+        (await GalleryImageDao.selectImagesByGalleryId(10)).map((image) => image.downloadStatusIndex), everyElement(DownloadStatus.downloaded.index));
+    expect(await fixture.page(row, 1).readAsBytes(), [4, 5, 6]);
+  });
+
+  for (final status in [HttpStatus.ok, HttpStatus.forbidden]) {
+    test('a late HTTP $status cannot modify a replacement task from another SQLite connection', () async {
+      final row = await fixture.insertGallery(10, 2);
+      await fixture.addImage(row, 0, '/neighbor.jpg', complete: true);
+      await fixture.addImage(row, 1, '/old.jpg');
+      final transfer = fixture.network.hold('/old.jpg', [4, 5, 6], status: status, ignoreCancellation: true);
+
+      await fixture.start();
+      await transfer.arrived.future;
+      final gallery = fixture.service.galleryDownloadInfos[10]!;
+      expect(await fixture.service.updateGroup(gallery, 'old task group'), isTrue);
+      final db = appDb;
+      final before = (await GalleryDao.selectQueueEntries(db, gids: [row.gid])).single;
+      final other = AppDb();
+      late final ImageData newImage;
+      try {
+        appDb = other;
+        await other.transaction(() async {
+          await GalleryImageDao.deleteImagesWithGid(row.gid);
+          await GalleryDao.deleteGallery(row.gid);
+          await GalleryDao.insertGalleryIfAbsent(row.copyWith(token: '9876543210'));
+          await fixture.addImage(row, 0, '/neighbor.jpg', complete: true);
+          newImage = await fixture.addImage(row, 1, '/new.jpg');
+        });
+        expect((await GalleryDao.selectQueueEntries(other, gids: [row.gid])).single.taskId, isNot(before.taskId));
+      } finally {
+        appDb = db;
+        await other.close();
+      }
+      final metadata = File(path.join(fixture.page(row, 0).parent.path, GalleryDownloadService.metadataFileName));
+      const replacementMetadata = '{"owner":"replacement task"}';
+      await metadata.writeAsString(replacementMetadata);
+
+      transfer.finish();
+      await fixture.service.executor.join(withWaiting: true);
+      await fixture.service.shutdown();
+
+      expect(await metadata.readAsString(), replacementMetadata);
+      expect((await GalleryImageDao.selectImagesByGalleryId(10)).last, newImage);
+      expect(await fixture.page(row, 1).exists(), isFalse);
+      expect(gallery.downloadProgress.curCount, 1);
+      expect(fixture.stagingFiles, isEmpty);
+      expect(fixture.network.requests, ['/old.jpg']);
+    });
+  }
+
   test('replaces only the original page while late bytes keep writing to the old attempt', () async {
     final first = await fixture.insertGallery(10, 3);
     final second = await fixture.insertGallery(20, 1);
@@ -47,6 +224,9 @@ void main() {
 
     await fixture.start();
     await Future.wait([old.writing.future, after.arrived.future, other.arrived.future]);
+    final oldStagePath = Platform.isMacOS
+        ? fixture.page(first, 1).parent.listSync().whereType<File>().singleWhere((file) => file.path.endsWith('.part') && file.lengthSync() == 1).path
+        : old.destination!;
     final gallery = fixture.service.galleryDownloadInfos[10]!;
     gallery.retainImages(owner: 'test reader');
 
@@ -71,7 +251,7 @@ void main() {
     expect((await GalleryImageDao.selectImagesByGalleryId(10)).first, preceding);
 
     old.finish();
-    await _until(() => !File(old.destination!).existsSync());
+    await _until(() => !File(oldStagePath).existsSync());
     expect(await finalPage.readAsBytes(), [5, 6, 7]);
     expect(gallery.downloadProgress.curCount, 2);
     expect(gallery.speedComputer.getImageDownloadedBytes(1), 3);
@@ -320,7 +500,7 @@ class _DownloadFixture {
     if (_started) {
       await Get.delete<GalleryDownloadService>(force: true);
       network.releaseAll();
-      await service.executor.join(withWaiting: true);
+      await service.shutdown();
     }
     await network.close();
     await appDb.close();
@@ -377,7 +557,7 @@ class _DownloadFixture {
 
   File page(GalleryDownloadedData row, int serial) => File(path.join(DownloadPathResolver.computeGalleryDownloadAbsolutePath(row), '$serial.jpg'));
 
-  Iterable<FileSystemEntity> get stagingFiles => downloads.listSync().where((entry) => entry.path.endsWith('.part'));
+  Iterable<FileSystemEntity> get stagingFiles => downloads.listSync(recursive: true).where((entry) => entry.path.endsWith('.part'));
 
   Map<String, dynamic>? metadata(GalleryDownloadedData row) {
     final file = File(path.join(page(row, 0).parent.path, GalleryDownloadService.metadataFileName));
@@ -448,12 +628,20 @@ class _LoopbackGallery extends EHRequest {
     _clientHolds.putIfAbsent(request, Queue.new).add(null);
   }
 
-  _HeldResponse hold(String request, List<int> bytes, {ContentType? type, bool sendFirstByte = false, bool ignoreCancellation = false}) {
+  _HeldResponse hold(
+    String request,
+    List<int> bytes, {
+    ContentType? type,
+    bool sendFirstByte = false,
+    bool ignoreCancellation = false,
+    int status = HttpStatus.ok,
+  }) {
     final held = _HeldResponse();
     _holds.add(held);
     _clientHolds.putIfAbsent(request, Queue.new).add(ignoreCancellation ? held : null);
     _handlers.putIfAbsent(request, Queue.new).add((response) async {
       held.arrived.complete();
+      response.statusCode = status;
       response.headers.contentType = type ?? ContentType('image', 'jpeg');
       response.contentLength = bytes.length;
       if (sendFirstByte) {
@@ -586,7 +774,14 @@ class _SilentLog extends LogService {
   void info(Object msg, [bool withStack = false]) {}
 
   @override
-  void error(Object msg, [Object? error, StackTrace? stackTrace]) {}
+  void error(Object msg, [Object? error, StackTrace? stackTrace]) {
+    if (error != null && error is! UnsupportedError) {
+      debugPrint('$msg $error\n$stackTrace');
+    }
+  }
+
+  @override
+  Future<void> uploadError(dynamic throwable, {dynamic stackTrace, Map<String, dynamic>? extraInfos}) async {}
 
   @override
   void download(Object msg) {}

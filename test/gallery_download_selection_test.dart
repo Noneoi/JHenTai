@@ -57,7 +57,7 @@ void main() {
       await mutate(secondQueue);
     } finally {
       secondQueue.galleryDownloadInfos.clear();
-      secondQueue.onClose();
+      await secondQueue.shutdown();
       appDb = firstDb;
       await secondDb.close();
     }
@@ -94,6 +94,7 @@ void main() {
       for (final gallery in service.galleries.toList()) {
         await service.deleteGallery(gallery, deleteImages: false);
       }
+      await service.shutdown();
       Get.reset();
       await appDb.close();
       appDb = previousDb;

@@ -1,0 +1,174 @@
+part of 'gallery_download_service.dart';
+
+/// The writer and the final rename use the same album on macOS. Keep both
+/// descriptors open so a late response cannot follow a reused directory name.
+class _StagedGalleryImage {
+  static final String _session = const Uuid().v4();
+  static int _sequence = 0;
+
+  final String root;
+  final String destination;
+  final io.File _file;
+  final _RepairDirectory? _album;
+  final int? _fd;
+  final _RepairFileId? _identity;
+  final _RepairFile? _previous;
+  final String _name;
+  bool _published = false;
+
+  _StagedGalleryImage._(this.root, this.destination, this._name, this._file, this._album, this._fd, this._identity, this._previous);
+
+  static _StagedGalleryImage open(String root, String destination) {
+    final name = '${FileUtil.galleryDownloadStagingPrefix}$_session-${_sequence++}.part';
+    if (!io.Platform.isMacOS) {
+      final file = io.File(path.join(root, name))..createSync(exclusive: true);
+      return _StagedGalleryImage._(root, destination, name, file, null, null, null, null);
+    }
+
+    _requireMountedDownloadVolume(root);
+    final album = _openAlbum(path.dirname(destination));
+    var fd = -1;
+    try {
+      final previous = _repairPosix.fileAt(album._fd, path.basename(destination), regular: true);
+      fd = using<int>((arena) => _repairPosix.createAt(album._fd, name.toNativeUtf8(allocator: arena), _Darwin.createReadWritePage, 0x1b6));
+      if (fd < 0) {
+        throw _repairPosix.failure('create temporary gallery image');
+      }
+      final identity = _repairPosix.file(fd, regular: true).id;
+      // Dio opens a duplicate of our reserved descriptor and can keep its
+      // existing asynchronous writer. No pathname under the album is reopened.
+      return _StagedGalleryImage._(root, destination, name, io.File('/dev/fd/$fd'), album, fd, identity, previous);
+    } catch (_) {
+      if (fd >= 0) {
+        _repairPosix.close(fd);
+      }
+      album.close();
+      rethrow;
+    }
+  }
+
+  static _RepairDirectory _openAlbum(String album) {
+    try {
+      return _RepairDirectory.open(album, followLinks: true);
+    } on _RepairDiskFailure catch (error) {
+      if (error.errno != _Darwin.noEntry) {
+        rethrow;
+      }
+      io.Directory(album).createSync(recursive: true);
+      return _RepairDirectory.open(album, followLinks: true);
+    }
+  }
+
+  String get downloadPath => _file.path;
+
+  bool get isInCurrentAlbum {
+    final album = _album;
+    try {
+      return root == downloadSetting.downloadPath.value &&
+          (album == null || _repairPosix.fileAt(_Darwin.currentDirectory, album.id.path, followLinks: true)?.id == album.id.file);
+    } on _RepairDiskFailure catch (error) {
+      if (error.unavailable) {
+        return false;
+      }
+      rethrow;
+    }
+  }
+
+  void reset() {
+    final fd = _fd;
+    if (fd != null && (_repairPosix.truncate(fd, 0) != 0 || _repairPosix.seek(fd, 0, 0) < 0)) {
+      throw _repairPosix.failure('reset temporary gallery image');
+    }
+  }
+
+  String readAsString() {
+    final fd = _fd;
+    if (fd != null && _repairPosix.seek(fd, 0, 0) < 0) {
+      throw _repairPosix.failure('rewind temporary gallery image');
+    }
+    return _file.readAsStringSync();
+  }
+
+  Future<void> copyFrom(io.File source) async {
+    final fd = _fd;
+    if (fd == null) {
+      await source.copy(_file.path);
+    } else {
+      await _copyDownloadImage(source.path, fd);
+    }
+  }
+
+  bool publish() {
+    final album = _album;
+    if (album == null) {
+      io.File(destination).parent.createSync(recursive: true);
+      _file.renameSync(destination);
+    } else {
+      final name = path.basename(destination);
+      try {
+        if (!isInCurrentAlbum || _repairPosix.fileAt(album._fd, _name)?.id != _identity || _repairPosix.fileAt(album._fd, name) != _previous) {
+          return false;
+        }
+        // An exclusive rename also covers a new page appearing between the
+        // check and rename. Filesystems without the flag use the checked path.
+        int error = album._rename(_name, name, _previous == null ? _Darwin.renameExclusive : 0);
+        if (_previous == null && (error == _Darwin.notSupported || error == _Darwin.operationNotSupported)) {
+          if (_repairPosix.fileAt(album._fd, name) != null) {
+            return false;
+          }
+          error = album._rename(_name, name, 0);
+        }
+        if (error == _Darwin.alreadyExists || error == _Darwin.noEntry || _isDisconnected(error)) {
+          return false;
+        }
+        if (error != 0) {
+          throw _RepairDiskFailure('publish gallery image', errno: error);
+        }
+      } on _RepairDiskFailure catch (error) {
+        if (error.unavailable) {
+          return false;
+        }
+        rethrow;
+      }
+    }
+    _published = true;
+    return true;
+  }
+
+  void discard() {
+    final album = _album;
+    try {
+      if (!_published) {
+        if (album == null) {
+          if (_file.existsSync()) {
+            _file.deleteSync();
+          }
+        } else if (_repairPosix.fileAt(album._fd, _name)?.id == _identity) {
+          album._remove(_name);
+        }
+      }
+    } catch (error, stack) {
+      log.error('Remove temporary gallery image failed', error, stack);
+    } finally {
+      if (album != null) {
+        _repairPosix.close(_fd!);
+        album.close();
+      }
+    }
+  }
+}
+
+Future<void> _copyDownloadImage(String source, int output) => Isolate.run(() {
+      final input = using((arena) => _repairPosix.open(source.toNativeUtf8(allocator: arena), _Darwin.openPage & ~_Darwin._noFollow));
+      if (input < 0) {
+        throw _repairPosix.failure('open image for download copy');
+      }
+      try {
+        _repairPosix.file(input, regular: true);
+        if (_repairPosix.copy(input, output, ffi.nullptr, _Darwin.copyData) != 0) {
+          throw _repairPosix.failure('copy temporary gallery image');
+        }
+      } finally {
+        _repairPosix.close(input);
+      }
+    });
