@@ -1089,10 +1089,12 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
       return;
     }
 
+    await gallery.ensureImagesLoaded();
     toRoute(
       Routes.read,
       arguments: ReadPageInfo(
         mode: ReadMode.downloaded,
+        downloadGallery: gallery,
         gid: gallery.gid,
         token: gallery.token,
         galleryTitle: gallery.title,

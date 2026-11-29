@@ -331,6 +331,8 @@ abstract class BaseLayout extends StatelessWidget {
         containerWidth: logic.readPageState.imageContainerSizes[index]?.width ?? logic.getPlaceHolderSize(index).width,
         containerHeight: logic.readPageState.imageContainerSizes[index]?.height ?? logic.getPlaceHolderSize(index).height,
         clearMemoryCacheWhenDispose: true,
+        pausedWidgetBuilder: () => _localFileStatus(index, paused: true),
+        downloadingWidgetBuilder: () => _localFileStatus(index, paused: false),
         loadingWidgetBuilder: () => _loadingWidgetBuilder(context, index),
         failedWidgetBuilder: (state) => _failedWidgetBuilderForLocalMode(index, state),
         completedWidgetBuilder: (state) => _onImageDecoded(index, state),
@@ -338,6 +340,17 @@ abstract class BaseLayout extends StatelessWidget {
         animateOnlyWhenVisible: true,
         maxBytes: readSetting.enableMaxImageKilobyte.isTrue ? readSetting.maxImageKilobyte.toInt() * 1024 : null,
       ),
+    );
+  }
+
+  Widget _localFileStatus(int index, {required bool paused}) {
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        if (paused) const Icon(Icons.pause_circle_outline, color: UIConfig.readPageButtonColor) else const CircularProgressIndicator(),
+        Text((paused ? 'paused' : 'downloading').tr).marginOnly(top: 8),
+        Text((index + 1).toString()),
+      ],
     );
   }
 
