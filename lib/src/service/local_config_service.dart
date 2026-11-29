@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:collection/collection.dart';
 import 'package:drift/drift.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
 import 'package:jhentai/src/service/jh_service.dart';
@@ -41,6 +44,11 @@ LocalConfigService localConfigService = LocalConfigService();
 class LocalConfigService with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
   static const String defaultSubConfigKey = '';
 
+  final _readIndexChanges = StreamController<Map<String, String?>>.broadcast(sync: true);
+
+  /// The keys and values committed by this instance. A null value means a deleted row.
+  Stream<Map<String, String?>> get readIndexChanges => _readIndexChanges.stream;
+
   @override
   Future<void> doInitBean() async {}
 
@@ -48,14 +56,21 @@ class LocalConfigService with JHLifeCircleBeanErrorCatch implements JHLifeCircle
   Future<void> doAfterBeanReady() async {}
 
   Future<int> write({required ConfigEnum configKey, String subConfigKey = defaultSubConfigKey, required String value}) {
-    return appDb.managers.localConfig.create(
+    final write = appDb.managers.localConfig.create(
       (l) => l(configKey: configKey.key, subConfigKey: subConfigKey, value: value, utime: DateTime.now().toString()),
       mode: InsertMode.insertOrReplace,
     );
+    if (configKey != ConfigEnum.readIndexRecord) {
+      return write;
+    }
+    return write.then((result) {
+      _readIndexChanges.add({subConfigKey: value});
+      return result;
+    });
   }
 
   Future<void> batchWrite(List<LocalConfigCompanion> localConfigs) async {
-    return appDb.managers.localConfig.bulkCreate(
+    await appDb.managers.localConfig.bulkCreate(
       (l) => localConfigs
           .map((i) => l(
                 configKey: i.configKey.value,
@@ -66,6 +81,13 @@ class LocalConfigService with JHLifeCircleBeanErrorCatch implements JHLifeCircle
           .toList(),
       mode: InsertMode.insertOrReplace,
     );
+    final changes = {
+      for (final config in localConfigs)
+        if (config.configKey.value == ConfigEnum.readIndexRecord.key) config.subConfigKey.value: config.value.value,
+    };
+    if (changes.isNotEmpty) {
+      _readIndexChanges.add(changes);
+    }
   }
 
   Future<String?> read({required ConfigEnum configKey, String subConfigKey = defaultSubConfigKey}) {
@@ -73,6 +95,21 @@ class LocalConfigService with JHLifeCircleBeanErrorCatch implements JHLifeCircle
         .filter((config) => config.configKey.equals(configKey.key) & config.subConfigKey.equals(subConfigKey))
         .getSingleOrNull()
         .then((value) => value?.value);
+  }
+
+  /// Read only the requested keys. The composite primary key also covers legacy rows.
+  Future<Map<String, String>> readValues(AppDb db, ConfigEnum configKey, Iterable<String> subConfigKeys) async {
+    final table = db.localConfig;
+    final values = <String, String>{};
+    for (final keys in subConfigKeys.slices(500)) {
+      final query = db.selectOnly(table)
+        ..addColumns([table.subConfigKey, table.value])
+        ..where(table.configKey.equals(configKey.key) & table.subConfigKey.isIn(keys));
+      for (final row in await query.get()) {
+        values[row.read(table.subConfigKey)!] = row.read(table.value)!;
+      }
+    }
+    return values;
   }
 
   Future<List<LocalConfig>> readWithAllSubKeys({required ConfigEnum configKey}) {
@@ -89,9 +126,16 @@ class LocalConfigService with JHLifeCircleBeanErrorCatch implements JHLifeCircle
   }
 
   Future<bool> delete({required ConfigEnum configKey, String subConfigKey = defaultSubConfigKey}) {
-    return appDb.managers.localConfig
+    final delete = appDb.managers.localConfig
         .filter((config) => config.configKey.equals(configKey.key) & config.subConfigKey.equals(subConfigKey))
         .delete()
         .then((value) => value > 0);
+    if (configKey != ConfigEnum.readIndexRecord) {
+      return delete;
+    }
+    return delete.then((result) {
+      _readIndexChanges.add({subConfigKey: null});
+      return result;
+    });
   }
 }

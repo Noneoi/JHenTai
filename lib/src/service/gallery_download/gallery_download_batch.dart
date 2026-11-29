@@ -125,6 +125,7 @@ extension GalleryDownloadBatches on GalleryDownloadService {
     required bool hasUpdatingDependent,
     required bool Function() selectionIsCurrent,
     required void Function() onCommitted,
+    GalleryReadStatus? readStatusFilter,
     String? newGroup,
   }) async {
     final gids = [for (final target in targets) target.gallery.gid];
@@ -168,6 +169,7 @@ extension GalleryDownloadBatches on GalleryDownloadService {
           hasUpdatingDependent: hasUpdatingDependent,
           isCurrent: isCurrent,
           onCommitted: onCommitted,
+          readStatusFilter: readStatusFilter,
           newGroup: newGroup,
         );
       } finally {
@@ -197,6 +199,7 @@ extension GalleryDownloadBatches on GalleryDownloadService {
     required bool hasUpdatingDependent,
     required bool Function() isCurrent,
     required void Function() onCommitted,
+    required GalleryReadStatus? readStatusFilter,
     required String? newGroup,
   }) async {
     // Let existing metadata writes finish before blocking this DB connection.
@@ -228,6 +231,17 @@ extension GalleryDownloadBatches on GalleryDownloadService {
         final rows = [for (final gid in gids) entries[gid]!.gallery];
         if (action == GalleryBatchAction.delete && hasUpdatingDependent != await _hasDatabaseUpdatingDependent(db, rows)) {
           return false;
+        }
+        if (readStatusFilter != null) {
+          if (rows.any((row) => row.downloadStatusIndex != DownloadStatus.downloaded.index)) {
+            return false;
+          }
+          // Other app instances may have saved progress since the dialog opened.
+          // This read shares the queue transaction's writer lock.
+          final progress = await readProgressService.getGalleryReadProgress({for (final row in rows) row.gid: row.pageCount}, db: db);
+          if (progress.values.any((record) => record.status != readStatusFilter) || !isCurrent()) {
+            return false;
+          }
         }
 
         await _writeBatch(db, action, gids, newGroup: newGroup);

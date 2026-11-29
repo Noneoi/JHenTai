@@ -27,6 +27,7 @@ import 'package:jhentai/src/exception/eh_image_exception.dart';
 import 'package:jhentai/src/exception/eh_parse_exception.dart';
 import 'package:jhentai/src/extension/dio_exception_extension.dart';
 import 'package:jhentai/src/extension/list_extension.dart';
+import 'package:jhentai/src/model/gallery_read_progress.dart';
 import 'package:jhentai/src/model/gallery_thumbnail.dart';
 import 'package:jhentai/src/model/gallery_url.dart';
 import 'package:jhentai/src/model/jh_response/fetch_image_hashes_vo.dart';
@@ -65,6 +66,7 @@ import '../../utils/image_file_type.dart';
 import '../../utils/snack_util.dart';
 import '../jh_service.dart';
 import '../path_service.dart';
+import '../read_progress_service.dart';
 import 'download_path_resolver.dart';
 import 'eh_image_exception_matcher.dart';
 import 'gallery_repair_sha256.dart';
@@ -88,6 +90,10 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
   final String galleryDownloadSuccessId = 'galleryDownloadSuccessId';
   final String galleryQueueChangedId = 'galleryQueueChangedId';
   final String galleryQueueStatusChangedId = 'galleryQueueStatusChangedId';
+  final _completedGalleryChanges = StreamController<int>.broadcast(sync: true);
+
+  /// Membership changes in the set of completed ordinary downloads.
+  Stream<int> get completedGalleryChanges => _completedGalleryChanges.stream;
 
   late EHExecutor executor;
 
@@ -200,6 +206,7 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
   void onClose() {
     super.onClose();
 
+    unawaited(_completedGalleryChanges.close());
     _downloadSettingListener?.dispose();
     _repair.dispose();
   }
@@ -1576,7 +1583,11 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
     if (!identical(_findGalleryByGid(gallery.gid), gallery)) {
       return false;
     }
+    final wasCompleted = gallery.downloadProgress.downloadStatus == DownloadStatus.downloaded;
     gallery.downloadProgress.downloadStatus = downloadStatus;
+    if (wasCompleted != (downloadStatus == DownloadStatus.downloaded)) {
+      _notifyCompletedGalleryChanged(gallery.gid);
+    }
     update([galleryQueueStatusChangedId]);
 
     _saveGalleryMetadataInDisk(gallery);
@@ -1661,7 +1672,12 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
     if (!allGroups.contains(gallery.group)) {
       allGroups.add(gallery.group);
     }
+    final replaced = galleryDownloadInfos[gallery.gid];
     galleryDownloadInfos[gallery.gid] = gallery;
+    if (gallery.downloadProgress.downloadStatus == DownloadStatus.downloaded ||
+        replaced?.downloadProgress.downloadStatus == DownloadStatus.downloaded) {
+      _notifyCompletedGalleryChanged(gallery.gid);
+    }
 
     _invalidateGalleriesCache();
     update([galleryCountChangedId, galleryQueueChangedId, '$galleryDownloadProgressId::${gallery.gid}']);
@@ -1671,9 +1687,18 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
     _metadataStore.cancel(gallery.gid);
     GalleryDownloadInfo? galleryDownloadInfo = galleryDownloadInfos.remove(gallery.gid);
     galleryDownloadInfo?._speedComputer?.dispose();
+    if (galleryDownloadInfo?.downloadProgress.downloadStatus == DownloadStatus.downloaded) {
+      _notifyCompletedGalleryChanged(gallery.gid);
+    }
 
     _invalidateGalleriesCache();
     update([galleryCountChangedId, galleryQueueChangedId, '$galleryDownloadProgressId::${gallery.gid}']);
+  }
+
+  void _notifyCompletedGalleryChanged(int gid) {
+    if (_completedGalleryChanges.hasListener && !_completedGalleryChanges.isClosed) {
+      _completedGalleryChanges.add(gid);
+    }
   }
 
   // DB

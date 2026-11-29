@@ -1,4 +1,5 @@
 import 'package:collection/collection.dart';
+import 'package:flutter/foundation.dart';
 
 import '../database/database.dart';
 import '../enum/config_enum.dart';
@@ -18,7 +19,14 @@ import 'convert_util.dart';
 /// [initialIndex] defaults to the read progress recorded before.
 
 Future<ReadPageInfo> buildDownloadedGalleryReadPageInfo(GalleryDownloadInfo gallery, {int? initialIndex}) async {
-  initialIndex ??= await readProgressService.getReadProgress(gallery.gid);
+  if (initialIndex == null) {
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.macOS && gallery.downloadProgress.downloadStatus == DownloadStatus.downloaded) {
+      final progress = await readProgressService.getGalleryReadProgress({gallery.gid: gallery.pageCount});
+      initialIndex = progress[gallery.gid]?.pageIndex ?? 0;
+    } else {
+      initialIndex = await readProgressService.getReadProgress(gallery.gid);
+    }
+  }
 
   /// Ensure the gallery's image list is resident before entering read
   /// page — ReadPageState's constructor reads [imageAtSync] synchronously

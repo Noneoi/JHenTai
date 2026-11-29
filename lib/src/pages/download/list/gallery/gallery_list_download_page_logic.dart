@@ -127,8 +127,9 @@ class GalleryListDownloadPageLogic extends GetxController
 
   @override
   void handleRemoveItem(GalleryDownloadInfo gallery, bool deleteImages, BuildContext context) async {
+    final isInScope = captureGalleryItemScope(gallery);
     bool confirmed = await confirmDestructiveAction(title: deleteImages ? 'deleteTaskAndImages'.tr + '?' : 'deleteTask'.tr + '?');
-    if (!confirmed) {
+    if (!confirmed || !isInScope() || !context.mounted) {
       return;
     }
 
@@ -142,24 +143,23 @@ class GalleryListDownloadPageLogic extends GetxController
           content: 'deleteUpdatingDependentHint'.tr,
         ),
       );
-      if (result == null || !result) {
+      if (result != true || !isInScope()) {
         return;
       }
     }
 
     if (usesMacosDownloadSelection) {
-      if (!identical(downloadService.galleryDownloadInfos[gallery.gid], gallery)) {
-        return;
-      }
-      if (statusFilter == null && showsGroupForSelection(gallery.group) && state.groupedListController.isAttached) {
+      if (!hasActiveGalleryFilter && state.groupedListController.isAttached) {
         await state.groupedListController.removeElement(gallery);
       }
     } else {
       await state.groupedListController.removeElement(gallery);
       state.selectedGids.remove(gallery.gid);
     }
-    downloadService.deleteGallery(gallery, deleteImages: deleteImages);
-    updateGlobalGalleryStatus();
+    if (isInScope()) {
+      downloadService.deleteGallery(gallery, deleteImages: deleteImages);
+      updateGlobalGalleryStatus();
+    }
   }
 
   @override

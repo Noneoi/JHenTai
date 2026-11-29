@@ -2,15 +2,18 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:drift/drift.dart' show Value;
 import 'package:executor/executor.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:get/get.dart';
+import 'package:get/get.dart' hide Value;
 import 'package:jhentai/src/database/dao/gallery_dao.dart';
 import 'package:jhentai/src/database/dao/gallery_group_dao.dart';
 import 'package:jhentai/src/database/dao/gallery_image_dao.dart';
 import 'package:jhentai/src/database/database.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
+import 'package:jhentai/src/model/gallery_read_progress.dart';
 import 'package:jhentai/src/pages/download/grid/gallery/gallery_grid_download_page_logic.dart';
 import 'package:jhentai/src/pages/download/list/gallery/gallery_list_download_page_logic.dart';
 import 'package:jhentai/src/pages/download/mixin/gallery/gallery_download_selection.dart';
@@ -19,13 +22,15 @@ import 'package:jhentai/src/service/gallery_download/gallery_download_service.da
 import 'package:jhentai/src/service/local_config_service.dart';
 import 'package:jhentai/src/service/log.dart';
 import 'package:jhentai/src/service/path_service.dart';
+import 'package:jhentai/src/service/read_progress_service.dart';
 import 'package:jhentai/src/setting/download_setting.dart';
 import 'package:jhentai/src/utils/eh_executor.dart';
+import 'package:jhentai/src/utils/read_page_info_util.dart';
 import 'package:path/path.dart' as path;
 import 'package:sqlite3/sqlite3.dart';
 
 void main() {
-  TestWidgetsFlutterBinding.ensureInitialized();
+  final binding = TestWidgetsFlutterBinding.ensureInitialized();
 
   late GalleryDownloadService service;
   late Directory root;
@@ -194,6 +199,180 @@ void main() {
     logic.leaveDownloadScope();
     expect(logic.galleryScopeRevision, greaterThan(scopeRevision));
     expect(logic.state.selectedGids, isEmpty);
+  });
+
+  test('legacy SQLite rows distinguish physical page zero, absence, and malformed values', () async {
+    const stamp = '2023-02-05 03:04:05.123';
+    final values = {
+      12: '0',
+      30: '0',
+      31: '9',
+      32: '9bad',
+      33: 'bad',
+      34: '10',
+      35: '-1',
+      36: '9\n',
+      37: '0x9',
+      38: '',
+      39: '9999999999999999999999999',
+    };
+    for (final MapEntry(key: gid, value: value) in values.entries) {
+      await appDb.customStatement('INSERT INTO local_config VALUES (?, ?, ?, ?)', [ConfigEnum.readIndexRecord.key, '$gid', value, stamp]);
+    }
+    await appDb.customStatement("INSERT INTO local_config VALUES ('readIndexRecord', '40', x'39', ?)", [stamp]);
+    final progress = await readProgressService.getGalleryReadProgress({12: 1, 13: 1, for (var gid = 30; gid <= 40; gid++) gid: 10, 41: 0});
+    expect(progress[12], (status: GalleryReadStatus.lastPage, pageIndex: 0));
+    expect(progress[13], (status: GalleryReadStatus.noRecord, pageIndex: null));
+    expect(progress[30], (status: GalleryReadStatus.inProgress, pageIndex: 0));
+    expect(progress[31], (status: GalleryReadStatus.lastPage, pageIndex: 9));
+    expect([for (var gid = 32; gid <= 41; gid++) progress[gid]?.status], everyElement(GalleryReadStatus.unknown));
+    final unchanged = await localConfigService.readWithAllSubKeys(configKey: ConfigEnum.readIndexRecord);
+    expect(unchanged.length, values.length + 1);
+    expect(unchanged.map((row) => row.utime), everyElement(stamp));
+    expect(unchanged.singleWhere((row) => row.subConfigKey == '32').value, '9bad');
+  });
+
+  test('reading filter intersects download status and group, and responds to saved changes and reset', () async {
+    final list = Get.put(GalleryListDownloadPageLogic());
+    final grid = Get.put(GalleryGridDownloadPageLogic())..enterGroup(groupA);
+    await list.state.displayGroupsCompleter.future;
+    for (final gid in [11, 12, 21]) {
+      await readProgressService.updateReadProgress('$gid', 0);
+    }
+    await list.refreshGalleryReadProgress();
+    await grid.refreshGalleryReadProgress();
+    expect(list.filteredGalleries.map((g) => g.gid), unorderedEquals([11, 12, 21, 22]));
+    expect(list.galleryReadProgress(task(11)), isNull);
+
+    list.setReadStatusFilter(GalleryReadStatus.lastPage);
+    grid.setReadStatusFilter(GalleryReadStatus.lastPage);
+    expect(list.filteredGalleriesInGroup(groupB), isEmpty);
+    expect(grid.state.currentGalleryObjects.single.gid, 12);
+    expect(grid.state.galleryObjectsWithGroup(groupB), isEmpty);
+    list.setStatusFilter(DownloadStatus.paused);
+    expect(list.filteredGalleries, isEmpty);
+    list.setStatusFilter(DownloadStatus.downloaded);
+    expect(list.filteredGalleries.single.gid, 12);
+
+    list.setBatchGroup(groupA);
+    list.enterSelectMode();
+    await list.selectAllItem();
+    expect(list.state.selectedGids, {12});
+    final confirmation = list.captureBatchAction(GalleryBatchAction.changeGroup)!;
+    await readProgressService.deleteReadProgress('12');
+    expect(list.filteredGalleries, isEmpty);
+    expect(list.state.selectedGids, isEmpty);
+    expect(grid.state.currentGalleryObjects, isEmpty);
+    expect(await list.applyBatchAction(confirmation, newGroup: groupB), GalleryBatchResult.stale);
+    expect(task(12).group, groupA);
+
+    list.setReadStatusFilter(GalleryReadStatus.noRecord);
+    expect(list.filteredGalleries.single.gid, 12);
+    await localConfigService.batchWrite([
+      LocalConfigCompanion(configKey: Value(ConfigEnum.readIndexRecord.key), subConfigKey: const Value('12'), value: const Value('0bad')),
+    ]);
+    expect(list.filteredGalleries, isEmpty);
+    expect(list.galleryReadProgress(task(12))?.status, GalleryReadStatus.unknown);
+  });
+
+  test('a second connection changing progress invalidates the whole confirmation without touching files or timestamps', () async {
+    final grid = Get.put(GalleryGridDownloadPageLogic())..enterGroup(groupA);
+    await readProgressService.updateReadProgress('12', 0);
+    grid.setReadStatusFilter(GalleryReadStatus.lastPage);
+    grid.enterSelectMode();
+    grid.selectAllItem();
+    final file = writePage(12, [12]);
+    final confirmation = grid.captureBatchAction(GalleryBatchAction.delete)!;
+    expect(confirmation.count, 1);
+    final other = sqlite3.open(path.join(root.path, 'db.sqlite'));
+    addTearDown(other.dispose);
+    other.execute("UPDATE local_config SET value = '0bad', utime = 'other' WHERE config_key = 'readIndexRecord' AND sub_config_key = '12'");
+    expect(grid.state.selectedGids, {12});
+    expect(await grid.applyBatchAction(confirmation), GalleryBatchResult.stale);
+    expect(grid.galleryReadProgress(task(12))?.status, GalleryReadStatus.unknown);
+    expect(grid.state.selectedGids, isEmpty);
+    expect((await GalleryDao.selectGallery(12))?.groupName, groupA);
+    expect(file.readAsBytesSync(), [12]);
+    final saved = other.select("SELECT value, utime FROM local_config WHERE config_key = 'readIndexRecord' AND sub_config_key = '12'").single;
+    expect(saved['value'], '0bad');
+    expect(saved['utime'], 'other');
+  });
+
+  test('a completed book leaves the reading filter when one page is requeued', () async {
+    final grid = Get.put(GalleryGridDownloadPageLogic())..enterGroup(groupA);
+    await readProgressService.updateReadProgress('12', 0);
+    grid.setReadStatusFilter(GalleryReadStatus.lastPage);
+    grid.enterSelectMode();
+    grid.selectAllItem();
+    expect(grid.state.selectedGids, {12});
+
+    await GalleryImageDao.insertImage(ImageData(
+      gid: 12,
+      url: 'https://example.invalid/01.jpg',
+      serialNo: 0,
+      path: writePage(12, [12]).path,
+      imageHash: '',
+      downloadStatusIndex: DownloadStatus.downloaded.index,
+    ));
+    await service.reDownloadImage(12, 0);
+    expect(task(12).downloadProgress.downloadStatus, DownloadStatus.downloading);
+    expect(grid.galleryReadProgress(task(12)), isNull);
+    expect(grid.state.currentGalleryObjects, isEmpty);
+    expect(grid.state.selectedGids, isEmpty);
+    grid.setReadStatusFilter(null);
+    expect(grid.state.currentGalleryObjects.map((gallery) => gallery.gid), unorderedEquals([11, 12]));
+  });
+
+  test('resume, re-entry and close refresh the same persisted position', () async {
+    final grid = Get.put(GalleryGridDownloadPageLogic())..enterGroup(groupA);
+    await grid.refreshGalleryReadProgress();
+    final gallery = task(12);
+    expect(grid.galleryReadProgress(gallery)?.status, GalleryReadStatus.noRecord);
+    final other = sqlite3.open(path.join(root.path, 'db.sqlite'));
+    addTearDown(other.dispose);
+
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    other.execute("INSERT INTO local_config VALUES ('readIndexRecord', '12', '0', 'other')");
+    final resumed = Completer<void>();
+    final stopWatching = grid.addListenerId('${grid.itemCardId}::12', () {
+      if (!resumed.isCompleted) {
+        resumed.complete();
+      }
+    });
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await resumed.future.timeout(const Duration(seconds: 5));
+    stopWatching();
+    expect(grid.galleryReadProgress(gallery)?.status, GalleryReadStatus.lastPage);
+
+    grid.leaveDownloadScope();
+    expect(grid.galleryReadProgress(gallery), isNull);
+    other.execute("DELETE FROM local_config WHERE config_key = 'readIndexRecord' AND sub_config_key = '12'");
+    grid.enterDownloadScope();
+    await grid.refreshGalleryReadProgress();
+    expect(grid.galleryReadProgress(gallery)?.status, GalleryReadStatus.noRecord);
+
+    final reading = grid.refreshGalleryReadProgress();
+    await Future<void>.value();
+    await Get.delete<GalleryGridDownloadPageLogic>(force: true);
+    await reading;
+    expect(grid.galleryReadProgress(gallery), isNull);
+  });
+
+  test('ordinary download resumes the last saved original page and then an earlier page', () async {
+    final row = _gallery(40, groupA, DownloadStatus.downloaded).copyWith(pageCount: 10);
+    await GalleryDao.insertGalleryIfAbsent(row);
+    final restarted = GalleryDownloadService();
+    await restarted.doInitBean();
+    addTearDown(restarted.onClose);
+    final gallery = restarted.galleryDownloadInfos[40]!;
+
+    await readProgressService.updateReadProgress('40', 9);
+    expect((await buildDownloadedGalleryReadPageInfo(gallery)).initialIndex, 9);
+    await readProgressService.updateReadProgress('40', 2);
+    expect((await buildDownloadedGalleryReadPageInfo(gallery)).initialIndex, 2);
+    await readProgressService.deleteReadProgress('40');
+    expect((await buildDownloadedGalleryReadPageInfo(gallery)).initialIndex, 0);
+    await GalleryDao.deleteGallery(40);
   });
 
   test('unfiltered status notifications refresh batch actions even when selection stays the same', () async {
