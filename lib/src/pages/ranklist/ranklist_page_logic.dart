@@ -12,6 +12,7 @@ import 'package:jhentai/src/utils/eh_spider_parser.dart';
 import 'package:jhentai/src/widget/loading_state_indicator.dart';
 
 import '../../network/ranklist_request_gate.dart';
+import '../../service/local_block_rule_service.dart';
 import '../../service/log.dart';
 import '../../setting/ranklist_setting.dart';
 import '../../utils/uuid_util.dart';
@@ -41,6 +42,10 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
   bool _viewportDemandPending = false;
   int? _accountRevision;
   Worker? _accountWorker;
+  Completer<void>? _blockRulesReady;
+  StreamSubscription<GalleryBlockFilter>? _blockRuleUpdates;
+  GalleryBlockFilter? _galleryBlockFilter;
+  bool _automaticLoadPausedByRules = false;
 
   CancelToken? _scan;
   int? _matchesBeforeFill;
@@ -59,6 +64,8 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
 
   DateTime? get ranklistCooldownUntil => ehRequest.ranklistCooldownUntil;
   DateTime get ranklistNow => DateTime.now();
+
+  bool get automaticLoadPausedByRules => _automaticLoadPausedByRules;
 
   @override
   bool get useSearchConfig => false;
@@ -90,6 +97,8 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
     if (usesRanklistFill) {
       WidgetsBinding.instance.removeObserver(this);
       _accountWorker?.dispose();
+      unawaited(_blockRuleUpdates?.cancel());
+      _finishLoadingBlockRules();
       _suspendBrowsing();
     }
     super.onClose();
@@ -227,6 +236,7 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
     if ((owner != null && !identical(owner, _visibleOwner)) ||
         (revision != null && revision != state.filterRevision) ||
         state.filters.isNotEmpty ||
+        _automaticLoadPausedByRules ||
         state.loadingState != LoadingState.idle) {
       return;
     }
@@ -234,6 +244,13 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
       await _loadNext(explicit: false);
     } else {
       await super.loadMore();
+    }
+  }
+
+  Future<void> resumeUnfilteredRanklist(Object owner, int revision) async {
+    if (_automaticLoadPausedByRules && identical(owner, _visibleOwner) && state.filterRevision == revision && _canBrowse) {
+      _automaticLoadPausedByRules = false;
+      await handleAutomaticLoadMore(owner: owner, revision: revision);
     }
   }
 
@@ -376,6 +393,7 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
     _cache = RanklistPageCache();
     _browsingPages.clear();
     _showAllCachedPages = false;
+    _automaticLoadPausedByRules = false;
     _failedJump = null;
     state.loadingState = LoadingState.idle;
     state.refreshState = LoadingState.idle;
@@ -421,6 +439,7 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
         return;
       }
 
+      cache.reproject(_galleryBlockFilter);
       _cache = cache;
       if (replace) {
         _browsingPages.clear();
@@ -435,6 +454,9 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
       state.refreshState = LoadingState.idle;
       _settleLoadingState();
       _settleFilterStatus();
+      if (explicit && state.filterRevision == revision) {
+        _automaticLoadPausedByRules = false;
+      }
       if ((refresh || action == _RanklistNavigation.initial) && explicit && state.filterRevision == revision) {
         _viewportDemandPending = state.filters.isNotEmpty;
       }
@@ -567,15 +589,62 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
       return false;
     }
     final gids = cache.validate(index, page, scanning: scanning);
-    final galleries = scanning || state.filters.isNotEmpty
-        ? await translateAndBlockGalleries(page.galleries)
-        : await postHandleNewGalleries(page.galleries, cleanDuplicate: false);
+    final blockRules = _blockRulesReady ?? _startBlockRuleUpdates();
+    if (!blockRules.isCompleted) {
+      await blockRules.future;
+    }
+    await translateGalleryTagsIfNeeded(page.galleries);
     if (!_isActiveRequest(token)) {
       return false;
     }
-    cache.add(index, page, galleries, gids);
+    cache.reproject(_galleryBlockFilter);
+    cache.add(index, page, gids);
     state.registerRanks(page.ranks);
+    if (!scanning && state.filters.isEmpty) {
+      preloadGalleryCoversIfEnabled(page.galleries);
+    }
     return true;
+  }
+
+  @protected
+  Stream<GalleryBlockFilter> watchGalleryBlockRules() => localBlockRuleService.watchGalleryRules();
+
+  Completer<void> _startBlockRuleUpdates() {
+    final ready = _blockRulesReady = Completer<void>();
+    _blockRuleUpdates = watchGalleryBlockRules().listen(
+      _applyBlockRules,
+      onError: (Object error, StackTrace stack) {
+        log.error('Could not load gallery blocking rules', error, stack);
+        _finishLoadingBlockRules();
+      },
+      onDone: _finishLoadingBlockRules,
+    );
+    return ready;
+  }
+
+  void _finishLoadingBlockRules() {
+    final ready = _blockRulesReady;
+    if (ready != null && !ready.isCompleted) {
+      ready.complete();
+    }
+  }
+
+  void _applyBlockRules(GalleryBlockFilter filter) {
+    _galleryBlockFilter = filter;
+    _finishLoadingBlockRules();
+    if (!_cache.reproject(filter)) {
+      return;
+    }
+    // A smaller projection can bring the last row into view without a scroll.
+    _automaticLoadPausedByRules = true;
+    _viewportDemandPending = false;
+    state.filterRevision++;
+    _cancelScan();
+    if (_showingCompleteRanklist) {
+      _settleFilterStatus();
+    }
+    _publishPages();
+    updateSafely();
   }
 
   bool _isActiveRequest(CancelToken token) =>

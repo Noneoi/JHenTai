@@ -35,17 +35,20 @@ import '../service/local_config_service.dart';
 import '../setting/network_setting.dart';
 import 'eh_cache_manager.dart';
 import 'eh_cookie_manager.dart';
+import 'ranklist_cooldown_store.dart';
 import 'ranklist_http_adapter.dart';
 import 'ranklist_request_gate.dart';
 
 EHRequest ehRequest = EHRequest();
 
 class EHRequest with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
-  static final _ranklistGate = RanklistRequestGate(timing: ranklistSetting.timing);
+  final _ranklistGate = RanklistRequestGate(timing: ranklistSetting.timing, cooldownStore: const RanklistCooldownStore());
 
   final ranklistAccountRevision = 0.obs;
 
   DateTime? get ranklistCooldownUntil => RanklistSetting.isSupported ? _ranklistGate.cooldownUntil : null;
+
+  Future<void> finishRanklistCooldownWrites() => _ranklistGate.finishCooldownWrites();
 
   late final Dio _dio;
   late final EHCookieManager _cookieManager;
@@ -71,7 +74,8 @@ class EHRequest with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
     systemProxyAddress = await getSystemProxyAddress();
     await _initProxy();
     if (RanklistSetting.isSupported) {
-      _dio.httpClientAdapter = RanklistHttpAdapter();
+      await _ranklistGate.restoreCooldown();
+      _dio.httpClientAdapter = RanklistHttpAdapter(onResponseHeaders: _ranklistGate.observeResponseHeaders);
     }
 
     await _initCookieManager();

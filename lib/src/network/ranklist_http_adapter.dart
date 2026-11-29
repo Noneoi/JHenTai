@@ -5,14 +5,19 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 
-/// Keeps Dio's proxy, connection pool and response handling. Only marked
-/// ranking requests need the additional cancellation check during socket open.
+typedef _ResponseHeaders = Future<void>? Function(int status, List<String>? retryAfter);
+
+/// Keeps Dio's native client and pool. Marked requests check cancellation
+/// during socket open and record cooldown headers before consuming the body.
 class RanklistHttpAdapter extends IOHttpClientAdapter {
-  RanklistHttpAdapter({HttpClient Function()? createClient})
-      : super(createHttpClient: () => _RanklistHttpClient(createClient?.call() ?? (HttpClient()..idleTimeout = const Duration(seconds: 3))));
+  RanklistHttpAdapter({HttpClient Function()? createClient, _ResponseHeaders? onResponseHeaders})
+      : _onResponseHeaders = onResponseHeaders,
+        super(createHttpClient: () => _RanklistHttpClient(createClient?.call() ?? (HttpClient()..idleTimeout = const Duration(seconds: 3))));
 
   static const requestExtraKey = 'ranklistRequest';
-  static final _openingToken = Object();
+  static const headersObservedKey = 'ranklistHeadersObserved';
+  static final _transferKey = Object();
+  final _ResponseHeaders? _onResponseHeaders;
 
   @override
   Future<ResponseBody> fetch(RequestOptions options, Stream<Uint8List>? requestStream, Future<void>? cancelFuture) {
@@ -23,8 +28,34 @@ class RanklistHttpAdapter extends IOHttpClientAdapter {
     if (token.isCancelled) {
       return Future.error(token.cancelError!);
     }
-    return runZoned(() => super.fetch(options, requestStream, cancelFuture), zoneValues: {_openingToken: token});
+    return _fetchRanklist(options, requestStream, token);
   }
+
+  Future<ResponseBody> _fetchRanklist(RequestOptions options, Stream<Uint8List>? requestStream, CancelToken token) async {
+    final transfer = _RanklistTransfer(token, _onResponseHeaders);
+    // This layer owns native cancellation so we can reclaim a response that
+    // Dio's cancellation race would otherwise discard before exposing its body.
+    final response = await runZoned(() => super.fetch(options, requestStream, null), zoneValues: {_transferKey: transfer});
+    if (transfer.pendingWrite case final write?) {
+      await write;
+    }
+    if (token.isCancelled) {
+      await response.stream.listen(null).cancel();
+      throw token.cancelError!;
+    }
+    if (_onResponseHeaders != null) {
+      response.extra[headersObservedKey] = true;
+    }
+    return response;
+  }
+}
+
+class _RanklistTransfer {
+  _RanklistTransfer(this.token, this.observeHeaders);
+
+  final CancelToken token;
+  final _ResponseHeaders? observeHeaders;
+  Future<void>? pendingWrite;
 }
 
 /// The native Dio adapter uses these HttpClient members. It handles aborts
@@ -36,11 +67,12 @@ class _RanklistHttpClient implements HttpClient {
 
   @override
   Future<HttpClientRequest> openUrl(String method, Uri url) {
-    final token = Zone.current[RanklistHttpAdapter._openingToken] as CancelToken?;
+    final transfer = Zone.current[RanklistHttpAdapter._transferKey] as _RanklistTransfer?;
     final opening = _client.openUrl(method, url);
-    if (token == null) {
+    if (transfer == null) {
       return opening;
     }
+    final token = transfer.token;
     return opening.then((request) {
       if (token.isCancelled) {
         final error = token.cancelError!;
@@ -48,7 +80,8 @@ class _RanklistHttpClient implements HttpClient {
         request.abort(error);
         throw error;
       }
-      return request;
+      unawaited(token.whenCancel.then((_) => request.abort()));
+      return transfer.observeHeaders == null ? request : _RanklistHeadersRequest(request, transfer);
     });
   }
 
@@ -60,6 +93,42 @@ class _RanklistHttpClient implements HttpClient {
 
   @override
   void close({bool force = false}) => _client.close(force: force);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// Observe the native response before the adapter or Dio can drop it on cancellation.
+class _RanklistHeadersRequest implements HttpClientRequest {
+  _RanklistHeadersRequest(this._request, this._transfer);
+
+  final HttpClientRequest _request;
+  final _RanklistTransfer _transfer;
+
+  @override
+  Future<HttpClientResponse> close() async {
+    final response = await _request.close();
+    _transfer.pendingWrite = _transfer.observeHeaders!(response.statusCode, response.headers[HttpHeaders.retryAfterHeader]);
+    return response;
+  }
+
+  @override
+  HttpHeaders get headers => _request.headers;
+
+  @override
+  set followRedirects(bool value) => _request.followRedirects = value;
+
+  @override
+  set maxRedirects(int value) => _request.maxRedirects = value;
+
+  @override
+  set persistentConnection(bool value) => _request.persistentConnection = value;
+
+  @override
+  Future<void> addStream(Stream<List<int>> stream) => _request.addStream(stream);
+
+  @override
+  void abort([Object? exception, StackTrace? stackTrace]) => _request.abort(exception, stackTrace);
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

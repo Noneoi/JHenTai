@@ -3,6 +3,7 @@ import 'package:jhentai/src/model/gallery.dart';
 import 'package:jhentai/src/network/ranklist_request_gate.dart';
 import 'package:jhentai/src/pages/ranklist/ranklist_page_logic.dart';
 import 'package:jhentai/src/pages/ranklist/ranklist_page_state.dart';
+import 'package:jhentai/src/service/local_block_rule_service.dart';
 import 'package:jhentai/src/utils/eh_spider_parser.dart';
 
 typedef FixtureRankRow = (int rank, String title, String language);
@@ -54,7 +55,13 @@ class FixtureRanklistLogic extends RanklistPageLogic {
   Future<List<Gallery>> postHandleNewGalleries(List<Gallery> galleries, {bool cleanDuplicate = true}) async => galleries;
 
   @override
-  Future<List<Gallery>> translateAndBlockGalleries(List<Gallery> galleries) async => galleries;
+  Future<void> translateGalleryTagsIfNeeded(List<Gallery> galleries) async {}
+
+  @override
+  void preloadGalleryCoversIfEnabled(List<Gallery> galleries) {}
+
+  @override
+  Stream<GalleryBlockFilter> watchGalleryBlockRules() => Stream.value((galleries) => galleries);
 }
 
 List<FixtureRankRow> exampleRankRows(RanklistType type, int page) => switch (page) {

@@ -460,20 +460,19 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
       _cleanDuplicateGallery(galleries);
     }
 
-    final filteredGalleries = await translateAndBlockGalleries(galleries);
+    await translateGalleryTagsIfNeeded(galleries);
+    final filteredGalleries = await _filterByBlockingRules(galleries);
+    preloadGalleryCoversIfEnabled(galleries);
+    return filteredGalleries;
+  }
+
+  @protected
+  void preloadGalleryCoversIfEnabled(List<Gallery> galleries) {
     if (preferenceSetting.preloadGalleryCover.isTrue) {
       for (Gallery gallery in galleries) {
         getNetworkImageData(gallery.cover.url, useCache: true);
       }
     }
-
-    return filteredGalleries;
-  }
-
-  @protected
-  Future<List<Gallery>> translateAndBlockGalleries(List<Gallery> galleries) async {
-    await _translateGalleryTagsIfNeeded(galleries);
-    return _filterByBlockingRules(galleries);
   }
 
   /// deal with the first and last page
@@ -495,7 +494,8 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
     }
   }
 
-  Future<void> _translateGalleryTagsIfNeeded(List<Gallery> galleries) async {
+  @protected
+  Future<void> translateGalleryTagsIfNeeded(List<Gallery> galleries) async {
     await Future.wait(galleries.map((gallery) {
       return tagTranslationService.translateTagsIfNeeded(gallery.tags);
     }).toList());

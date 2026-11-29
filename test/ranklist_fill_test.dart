@@ -8,6 +8,7 @@ import 'package:jhentai/src/network/eh_request.dart';
 import 'package:jhentai/src/network/ranklist_request_gate.dart';
 import 'package:jhentai/src/pages/ranklist/ranklist_page_logic.dart';
 import 'package:jhentai/src/pages/ranklist/ranklist_page_state.dart';
+import 'package:jhentai/src/service/local_block_rule_service.dart';
 import 'package:jhentai/src/service/log.dart';
 import 'package:jhentai/src/setting/ranklist_setting.dart';
 import 'package:jhentai/src/utils/eh_spider_parser.dart';
@@ -400,7 +401,8 @@ class _FixtureLogic extends RanklistPageLogic {
   final owner = Object();
   final calls = <_Call>[];
   int manualPreparations = 0;
-  int scanPreparations = 0;
+  int preparations = 0;
+  int get scanPreparations => preparations - manualPreparations;
 
   List<int> get indexes => calls.map((call) => call.index).toList();
   List<int?> get visibleRanks => state.visibleGalleries.map(state.rankOf).toList();
@@ -439,19 +441,17 @@ class _FixtureLogic extends RanklistPageLogic {
   }
 
   @override
-  Future<List<Gallery>> postHandleNewGalleries(List<Gallery> galleries, {bool cleanDuplicate = true}) async {
+  void preloadGalleryCoversIfEnabled(List<Gallery> galleries) {
     manualPreparations++;
-    return galleries;
   }
 
   @override
-  Future<List<Gallery>> translateAndBlockGalleries(List<Gallery> galleries) async {
-    scanPreparations++;
-    for (final gallery in galleries.where((gallery) => gallery.title.startsWith('Blocked'))) {
-      gallery.blockedByLocalRules = true;
-    }
-    return galleries;
+  Future<void> translateGalleryTagsIfNeeded(List<Gallery> galleries) async {
+    preparations++;
   }
+
+  @override
+  Stream<GalleryBlockFilter> watchGalleryBlockRules() => Stream.value((galleries) => galleries.where((g) => !g.title.startsWith('Blocked')).toList());
 }
 
 class _QuietLog extends LogService {

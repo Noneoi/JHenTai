@@ -29,6 +29,10 @@ class _RanklistScrollIntentState extends State<RanklistScrollIntent> {
   void _beginGesture() {
     final state = widget.logic.state;
     _gesture++;
+    if (state.filters.isEmpty && widget.logic.automaticLoadPausedByRules) {
+      _revision = state.filterRevision;
+      return;
+    }
     // A gesture that began during other work cannot queue another round behind it.
     final ready = state.filters.isNotEmpty &&
         state.visibleGalleries.isNotEmpty &&
@@ -42,7 +46,8 @@ class _RanklistScrollIntentState extends State<RanklistScrollIntent> {
 
   void _atEnd(ScrollMetrics metrics) {
     final revision = _revision;
-    if (revision == null || metrics.extentBefore <= 0 || metrics.extentAfter > 1) {
+    final filtering = widget.logic.state.filters.isNotEmpty;
+    if (revision == null || (filtering && metrics.extentBefore <= 0) || metrics.extentAfter > 1) {
       return;
     }
     _revision = null;
@@ -50,14 +55,18 @@ class _RanklistScrollIntentState extends State<RanklistScrollIntent> {
     // Scroll notifications may arrive during layout. Keep the original owner and revision.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
-        widget.logic.requestMoreRanklistMatches(widget.owner, gestureId: gesture, revision: revision);
+        if (filtering) {
+          widget.logic.requestMoreRanklistMatches(widget.owner, gestureId: gesture, revision: revision);
+        } else {
+          widget.logic.resumeUnfilteredRanklist(widget.owner, revision);
+        }
       }
     });
     WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   void _onPointerSignal(PointerSignalEvent event) {
-    if (event is! PointerScrollEvent || event.scrollDelta.dy == 0 || widget.logic.state.filters.isEmpty) {
+    if (event is! PointerScrollEvent || event.scrollDelta.dy == 0 || (widget.logic.state.filters.isEmpty && !widget.logic.automaticLoadPausedByRules)) {
       return;
     }
     if (_wheelIdle == null) {

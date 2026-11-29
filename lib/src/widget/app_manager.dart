@@ -8,7 +8,9 @@ import 'package:jhentai/src/extension/get_logic_extension.dart';
 
 import '../config/theme_config.dart';
 import '../config/ui_config.dart';
+import '../network/eh_request.dart';
 import '../routes/routes.dart';
+import '../setting/ranklist_setting.dart';
 import '../setting/security_setting.dart';
 import '../setting/style_setting.dart';
 import '../service/log.dart';
@@ -75,6 +77,12 @@ class _AppManagerState extends State<AppManager> with WidgetsBindingObserver {
       onInactive: _onInactive,
       onResume: _onResume,
       onStateChange: (AppLifecycleState state) => _currentState = state,
+      onExitRequested: RanklistSetting.isSupported
+          ? () async {
+              await ehRequest.finishRanklistCooldownWrites();
+              return AppExitResponse.exit;
+            }
+          : null,
     );
 
     AppManager.registerAppLaunchCallback(_addSecureFlagForAndroid);

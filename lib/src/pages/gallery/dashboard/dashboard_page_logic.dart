@@ -11,6 +11,7 @@ import '../../../exception/eh_site_exception.dart';
 import '../../../mixin/scroll_to_top_state_mixin.dart';
 import '../../../model/gallery_page.dart';
 import '../../../network/eh_request.dart';
+import '../../../network/ranklist_request_gate.dart';
 import '../../../pages/home_page.dart';
 import '../../../routes/routes.dart';
 import '../../../service/log.dart';
@@ -145,6 +146,14 @@ class DashboardPageLogic extends BasePageLogic with WidgetsBindingObserver {
         log.error('getRanklistFailed'.tr, e.errorMsg);
         snack('getRanklistFailed'.tr, e.errorMsg ?? '', isShort: true);
         state.ranklistLoadingState = LoadingState.error;
+      }
+    } on RanklistCooldown catch (e) {
+      if (!request.isCancelled && _canLoadRanklist) {
+        state.ranklistLoadingState = LoadingState.error;
+        final remaining = e.until.difference(DateTime.now()).inMilliseconds;
+        if (remaining > 0 && Get.context != null) {
+          snack('getRanklistFailed'.tr, 'rankCooldown'.trParams({'seconds': '${(remaining + 999) ~/ 1000}'}));
+        }
       }
     } on EHSiteException catch (e) {
       if (!request.isCancelled && _canLoadRanklist) {

@@ -12,6 +12,8 @@ import 'log.dart';
 
 LocalBlockRuleService localBlockRuleService = LocalBlockRuleService();
 
+typedef GalleryBlockFilter = List<Gallery> Function(List<Gallery> galleries);
+
 abstract interface class ExtraBlockRuleProvider {
   LocalBlockTargetEnum get target;
 
@@ -190,58 +192,69 @@ class LocalBlockRuleService with JHLifeCircleBeanErrorCatch implements JHLifeCir
   }
 
   Future<List<T>> executeRules<T>(List<T> items) async {
-    List<T> results = List.of(items);
-
+    final results = List<T>.of(items);
     LocalBlockTargetEnum? targetEnum = LocalBlockTargetEnum.values.where((e) => e.model == T).firstOrNull;
     if (targetEnum == null) {
       return results;
     }
 
     try {
-      List<BlockRuleData> datas = await BlockRuleDao.selectBlockRulesByTarget(targetEnum.code);
+      final rows = await BlockRuleDao.selectBlockRulesByTarget(targetEnum.code);
+      _applyRules(results, targetEnum, _groupRules(rows));
+    } catch (e) {
+      log.error('executeRules failed, items:$items', e);
+    }
+    return results;
+  }
 
-      Map<String, List<LocalBlockRule>> groupedRules = datas
-          .map((data) => LocalBlockRule(
-                id: data.id,
-                groupId: data.groupId,
-                target: LocalBlockTargetEnum.fromCode(data.target),
-                attribute: LocalBlockAttributeEnum.fromCode(data.attribute),
-                pattern: LocalBlockPatternEnum.fromCode(data.pattern),
-                expression: data.expression,
-              ))
-          .groupListsBy((rule) => rule.groupId!);
+  /// Reuse one snapshot for cached pages until Drift reports a rule change.
+  Stream<GalleryBlockFilter> watchGalleryRules() {
+    const target = LocalBlockTargetEnum.gallery;
+    return BlockRuleDao.watchBlockRulesByTarget(target.code).distinct(const ListEquality<BlockRuleData>().equals).map((rows) {
+      final groupedRules = _groupRules(rows);
+      return (galleries) {
+        final results = List<Gallery>.of(galleries);
+        try {
+          _applyRules(results, target, groupedRules);
+        } catch (e) {
+          log.error('Could not apply gallery blocking rules', e);
+        }
+        return results;
+      };
+    });
+  }
 
-      groupedRules.forEach((groupId, rules) {
+  static Map<String, List<LocalBlockRule>> _groupRules(List<BlockRuleData> rows) => rows
+      .map((data) => LocalBlockRule(
+            id: data.id,
+            groupId: data.groupId,
+            target: LocalBlockTargetEnum.fromCode(data.target),
+            attribute: LocalBlockAttributeEnum.fromCode(data.attribute),
+            pattern: LocalBlockPatternEnum.fromCode(data.pattern),
+            expression: data.expression,
+          ))
+      .groupListsBy((rule) => rule.groupId!);
+
+  void _applyRules<T>(List<T> results, LocalBlockTargetEnum target, Map<String, List<LocalBlockRule>> groupedRules) {
+    void removeBlocked(Map<String, List<LocalBlockRule>> groups) {
+      for (final rules in groups.values) {
         results.removeWhere((item) {
-          bool hit = true;
-          for (LocalBlockRule rule in rules) {
-            LocalBlockRuleHandler handler = getHandlerByRule(rule);
+          var hit = true;
+          for (final rule in rules) {
+            final handler = getHandlerByRule(rule);
             hit = hit && handler.executeRule(item, rule);
           }
           return hit;
         });
-      });
-
-      for (ExtraBlockRuleProvider provider in extraBlockRuleProviders) {
-        if (provider.target == targetEnum) {
-          Map<String, List<LocalBlockRule>> extraGroupedRules = provider.extraGroupedRules;
-          extraGroupedRules.forEach((groupId, rules) {
-            results.removeWhere((item) {
-              bool hit = true;
-              for (LocalBlockRule rule in rules) {
-                LocalBlockRuleHandler handler = getHandlerByRule(rule);
-                hit = hit && handler.executeRule(item, rule);
-              }
-              return hit;
-            });
-          });
-        }
       }
-    } catch (e) {
-      log.error('executeRules failed, items:$items', e);
     }
 
-    return results;
+    removeBlocked(groupedRules);
+    for (final provider in extraBlockRuleProviders) {
+      if (provider.target == target) {
+        removeBlocked(provider.extraGroupedRules);
+      }
+    }
   }
 }
 

@@ -44,6 +44,7 @@ enum ConfigEnum {
   searchHistory('searchHistory'),
   myTagsSetting('MyTagsSetting'),
   builtInBlockedUser('builtInBlockedUser'),
+  ranklistCooldown('ranklistCooldown'),
 
   /// page config
   downloadPageBodyType('downloadPageGalleryType'),

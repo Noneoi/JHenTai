@@ -5,13 +5,48 @@ import 'package:get/get_utils/src/extensions/internacionalization.dart';
 
 import '../../exception/eh_site_exception.dart';
 import '../../model/gallery.dart';
+import '../../service/local_block_rule_service.dart';
 import '../../utils/eh_spider_parser.dart';
 
-typedef CachedRanklistPage = ({List<Gallery> galleries, List<int> gids, int? prev, int? next, bool verified});
+class CachedRanklistPage {
+  CachedRanklistPage(RanklistPageInfo page, this.gids, GalleryBlockFilter? filter)
+      : _original = page.galleries,
+        prev = page.prevPageIndex,
+        next = page.nextPageIndex,
+        verified = page.pageCount > 0 {
+    reproject(filter);
+  }
+
+  final List<Gallery> _original;
+  final List<int> gids;
+  final int? prev;
+  final int? next;
+  final bool verified;
+  List<Gallery> galleries = const [];
+
+  bool reproject(GalleryBlockFilter? filter) {
+    final eligible = filter?.call(_original) ?? _original;
+    final allBlocked = eligible.isEmpty && _original.isNotEmpty;
+    final wasPlaceholder = galleries.length == 1 && galleries.single.blockedByLocalRules;
+    final projection = allBlocked ? [_original.first] : eligible;
+    if (wasPlaceholder == allBlocked && listEquals(galleries, projection)) {
+      return false;
+    }
+    if (wasPlaceholder) {
+      galleries.single.blockedByLocalRules = false;
+    }
+    if (allBlocked) {
+      projection.single.blockedByLocalRules = true;
+    }
+    galleries = projection;
+    return true;
+  }
+}
 
 /// Successful pages from one ranking period, identity and refresh.
 class RanklistPageCache {
   final _pages = SplayTreeMap<int, CachedRanklistPage>();
+  GalleryBlockFilter? _filter;
   int? pageCount;
   int scannedPageCount = 0;
   int firstMissing = 0;
@@ -42,24 +77,30 @@ class RanklistPageCache {
     return gids;
   }
 
-  void add(int index, RanklistPageInfo page, List<Gallery> galleries, List<int> gids) {
-    final verified = page.pageCount > 0;
-    if (verified) {
+  void add(int index, RanklistPageInfo page, List<int> gids) {
+    final cached = CachedRanklistPage(page, gids, _filter);
+    if (cached.verified) {
       pageCount ??= page.pageCount;
       if (_pages[index]?.verified != true) {
         scannedPageCount++;
       }
     }
-    _pages[index] = (
-      galleries: galleries,
-      gids: gids,
-      prev: page.prevPageIndex,
-      next: page.nextPageIndex,
-      verified: verified,
-    );
+    _pages[index] = cached;
     while (_pages[firstMissing]?.verified == true) {
       firstMissing++;
     }
+  }
+
+  bool reproject(GalleryBlockFilter? filter) {
+    if (identical(_filter, filter)) {
+      return false;
+    }
+    _filter = filter;
+    var changed = false;
+    for (final page in _pages.values) {
+      changed = page.reproject(filter) || changed;
+    }
+    return changed;
   }
 
   List<Gallery> galleriesInSiteOrder([Iterable<int>? indexes]) {
