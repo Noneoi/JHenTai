@@ -73,6 +73,7 @@ void main() {
     ehRequest = network;
     service = GalleryDownloadService();
     addTearDown(() async {
+      await service.shutdown();
       await network.close();
       Get.reset();
       await appDb.close();
@@ -174,6 +175,7 @@ void main() {
 
     await service.deleteGallery(gallery, deleteImages: false);
     await Get.delete<GalleryDownloadService>(force: true);
+    await service.shutdown();
     await appDb.close();
     appDb = AppDb();
     service = GalleryDownloadService();
@@ -204,7 +206,7 @@ void main() {
       readProgressRecordStorageKey: 'synthetic-reader',
       useSuperResolution: false,
     ));
-    addTearDown(reader.focusNode.dispose);
+    addTearDown(reader.dispose);
     expect(reader.images[1], same(image));
     final readerFile = File(DownloadPathResolver.computeImageDownloadAbsolutePathFromRelativePath(reader.images[1]!.path!));
     expect(readerFile.path, page(directory, 1).path);
@@ -306,6 +308,7 @@ void main() {
 
     await service.deleteGallery(gallery, deleteImages: false);
     await Get.delete<GalleryDownloadService>(force: true);
+    await service.shutdown();
     await appDb.close();
     appDb = AppDb();
     service = GalleryDownloadService();

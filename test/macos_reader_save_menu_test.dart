@@ -37,8 +37,11 @@ void main() {
       final previousLayout = styleSetting.actualLayout;
       const channel = MethodChannel('jhentai/single_image_save_as');
       final messenger = tester.binding.defaultBinaryMessenger;
-      addTearDown(() {
+      addTearDown(() async {
         messenger.setMockMethodCallHandler(channel, null);
+        // The resident image stub owns no download tasks.
+        galleryDownloadService.galleryDownloadInfos.remove(77);
+        await galleryDownloadService.shutdown();
         Get.reset();
         styleSetting.actualLayout = previousLayout;
         galleryDownloadService = previousService;
@@ -166,7 +169,10 @@ class _FixtureReader extends ReadPageLogic {
   void onReady() {}
 
   @override
-  void onClose() => state.focusNode.dispose();
+  void onClose() {
+    closeOnlineReader();
+    state.dispose();
+  }
 }
 
 class _ResidentPages extends Fake implements GalleryDownloadInfo {

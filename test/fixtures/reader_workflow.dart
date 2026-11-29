@@ -63,10 +63,11 @@ class ReaderWorkflowFixture {
     Get.put<SuperResolutionService>(superResolutionService, permanent: true);
     galleryDownloadService = GalleryDownloadService();
     addTearDown(() async {
-      Get.reset();
       if (!_databaseClosed) {
+        await galleryDownloadService.shutdown();
         await appDb.close();
       }
+      Get.reset();
       appDb = previousDb;
       pathService = previousPath;
       log = previousLog;
@@ -115,6 +116,7 @@ class ReaderWorkflowFixture {
     await tester.pumpWidget(const SizedBox.shrink());
     Get.delete<ReadPageLogic>(force: true);
     await tester.pump();
+    await pumpOperation(tester, galleryDownloadService.shutdown());
     await pumpOperation(tester, appDb.close());
     _databaseClosed = true;
   }
