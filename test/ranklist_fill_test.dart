@@ -9,6 +9,7 @@ import 'package:jhentai/src/network/ranklist_request_gate.dart';
 import 'package:jhentai/src/pages/ranklist/ranklist_page_logic.dart';
 import 'package:jhentai/src/pages/ranklist/ranklist_page_state.dart';
 import 'package:jhentai/src/service/log.dart';
+import 'package:jhentai/src/setting/ranklist_setting.dart';
 import 'package:jhentai/src/utils/eh_spider_parser.dart';
 import 'package:jhentai/src/widget/loading_state_indicator.dart';
 
@@ -208,9 +209,11 @@ void main() {
     var load = 0;
     final logic = _FixtureLogic((type, page) => _page(type, page, 1, gid: ++load, title: 'Atlas'));
     addTearDown(logic.onClose);
-    logic.setRanklistVisibility(logic.owner, visible: true);
     await logic.onInit();
     logic.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await _settle();
+    expect(logic.indexes, isEmpty);
+    logic.setRanklistVisibility(logic.owner, visible: true);
     await _settle();
     expect(logic.state.galleries.single.gid, 1);
     logic.addFilter('Atlas');
@@ -323,7 +326,7 @@ void main() {
     logic.addFilter('Atlas');
     logic.viewport(2);
     expect(logic.state.waitingForRanklistRequest, isTrue);
-    await tester.pump(RanklistRequestGate.interval);
+    await tester.pump(RanklistSetting.defaults.requestInterval);
     expect(logic.state.filterStatus, RanklistFilterStatus.cooldown);
     expect(logic.visibleRanks, [7]);
 
@@ -345,6 +348,35 @@ void main() {
     expect(networkPages, [0, 1, 1]);
     expect(logic.visibleRanks, [7, 57]);
     expect(logic.state.filterStatus, RanklistFilterStatus.complete);
+  });
+
+  testWidgets('switching period and stopping while editing the interval release obsolete page requests', (tester) async {
+    final settings = RanklistSetting();
+    final now = tester.binding.clock.now;
+    final start = now();
+    final gate = RanklistRequestGate(timing: settings.timing, now: now, elapsed: () => now().difference(start));
+    final sent = <(RanklistType, int)>[];
+    final logic = _FixtureLogic((type, index) {
+      sent.add((type, index));
+      return _page(type, index, 3);
+    }, gate: gate);
+    addTearDown(logic.state.scrollController.dispose);
+    logic.setRanklistVisibility(logic.owner, visible: true);
+    await logic.loadMore();
+    logic.addFilter('Atlas');
+    logic.viewport(2);
+    expect(logic.state.waitingForRanklistRequest, isTrue);
+    await tester.pump(const Duration(seconds: 1));
+
+    settings.applyBeanConfig('{"requestIntervalMs":500}');
+    await logic.handleChangeRanklist(RanklistType.month);
+    expect(sent, [(RanklistType.day, 0), (RanklistType.month, 0)]);
+    expect(logic.state.waitingForRanklistRequest, isTrue);
+    settings.applyBeanConfig('{"requestIntervalMs":1}');
+    logic.stopRanklistScan(logic.owner);
+    await tester.pump(const Duration(seconds: 10));
+    expect(logic.state.waitingForRanklistRequest, isFalse);
+    expect(sent, [(RanklistType.day, 0), (RanklistType.month, 0)]);
   });
 }
 

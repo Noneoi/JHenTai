@@ -2,11 +2,13 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:get/get_utils/src/extensions/internacionalization.dart';
 import 'package:html/dom.dart' show Text;
 import 'package:html/parser.dart' show parse;
 
 import '../exception/eh_site_exception.dart';
+import '../setting/ranklist_setting.dart';
 
 class RanklistCooldown extends EHSiteException {
   final DateTime until;
@@ -16,20 +18,24 @@ class RanklistCooldown extends EHSiteException {
 
 /// One gate for toplist.php, shared by every period and caller.
 class RanklistRequestGate {
-  RanklistRequestGate({DateTime Function()? now, Duration Function()? elapsed})
-      : _now = now ?? DateTime.now,
+  RanklistRequestGate({ValueListenable<RanklistTiming>? timing, DateTime Function()? now, Duration Function()? elapsed})
+      : _timing = timing,
+        _now = now ?? DateTime.now,
         _elapsed = elapsed ?? _makeElapsedClock();
 
-  static const interval = Duration(seconds: 5);
-  static const _fallbackCooldown = Duration(minutes: 5);
+  // Keep native timer delays in range even for a very large user-entered interval.
+  static const _maxTimerDelay = Duration(days: 1);
 
+  final ValueListenable<RanklistTiming>? _timing;
   final DateTime Function() _now;
   final Duration Function() _elapsed;
   Completer<void>? _active;
   Duration? _lastEnd;
-  ({RanklistCooldown error, Duration end})? _cooldown;
+  ({RanklistCooldown error, Duration start, Duration duration})? _cooldown;
 
   DateTime? get cooldownUntil => _cooldown?.error.until;
+
+  RanklistTiming get _currentTiming => _timing?.value ?? RanklistSetting.defaults;
 
   static Duration Function() _makeElapsedClock() {
     final stopwatch = Stopwatch()..start();
@@ -45,14 +51,14 @@ class RanklistRequestGate {
   }) async {
     final cooldownAtStart = _cooldown;
     void checkAllowed() {
-      if (canStart?.call() == false) {
+      if (!cancelToken.isCancelled && canStart?.call() == false) {
         cancelToken.cancel();
       }
       if (cancelToken.isCancelled) {
         throw cancelToken.cancelError!;
       }
       final cooldown = _cooldown;
-      if (cooldown != null && (!allowAfterCooldown || cooldown != cooldownAtStart || _elapsed() < cooldown.end)) {
+      if (cooldown != null && (!allowAfterCooldown || cooldown != cooldownAtStart || _elapsed() - cooldown.start < cooldown.duration)) {
         throw cooldown.error;
       }
     }
@@ -66,41 +72,89 @@ class RanklistRequestGate {
     final active = _active = Completer<void>();
     try {
       final lastEnd = _lastEnd;
-      if (lastEnd != null) {
-        for (var delay = lastEnd + interval - _elapsed(); delay > Duration.zero; delay = lastEnd + interval - _elapsed()) {
-          onWaitChanged?.call(true, _now().add(delay));
-          final ready = Completer<void>();
-          final timer = Timer(delay, ready.complete);
-          try {
-            await Future.any([ready.future, cancelToken.whenCancel]);
-          } finally {
-            timer.cancel();
-          }
+      while (true) {
+        final interval = _currentTiming.requestInterval;
+        final delay = lastEnd == null ? Duration.zero : _remaining(lastEnd, interval);
+        if (delay > Duration.zero) {
+          await _waitForPacing(lastEnd!, interval, delay, cancelToken, checkAllowed, onWaitChanged);
+        } else {
+          onWaitChanged?.call(false, null);
           checkAllowed();
+          if (lastEnd == null || _remaining(lastEnd, _currentTiming.requestInterval) <= Duration.zero) {
+            break;
+          }
         }
       }
-      onWaitChanged?.call(false, null);
-      checkAllowed();
       _cooldown = null;
 
       Response<T> response;
       try {
-        response = await send();
+        try {
+          response = await send();
+        } finally {
+          // Pace from transport completion or cancellation, before inspecting the response.
+          _lastEnd = _elapsed();
+        }
       } on DioException catch (error) {
         final failedResponse = error.response;
         if (failedResponse != null) {
           _checkResponse(failedResponse);
         }
         rethrow;
-      } finally {
-        // Pace from completion or transport cancellation. Cancelled queue entries never use a slot.
-        _lastEnd = _elapsed();
       }
       _checkResponse(response);
       return response;
     } finally {
       _active = null;
       active.complete();
+    }
+  }
+
+  Duration _remaining(Duration lastEnd, Duration interval) => interval - (_elapsed() - lastEnd);
+
+  Future<void> _waitForPacing(
+    Duration lastEnd,
+    Duration interval,
+    Duration delay,
+    CancelToken token,
+    void Function() checkAllowed,
+    void Function(bool, DateTime?)? onWaitChanged,
+  ) async {
+    Completer<void>? pending;
+    void wake() {
+      final current = pending;
+      if (current != null && !current.isCompleted) {
+        current.complete();
+      }
+    }
+
+    void timingChanged() {
+      if (_currentTiming.requestInterval != interval) {
+        wake();
+      }
+    }
+
+    unawaited(token.whenCancel.then((_) => wake()));
+    _timing?.addListener(timingChanged);
+    try {
+      while (delay > Duration.zero) {
+        final ready = pending = Completer<void>();
+        final timeout =
+            delay > _maxTimerDelay ? _maxTimerDelay : Duration(milliseconds: 1 + (delay.inMicroseconds - 1) ~/ Duration.microsecondsPerMillisecond);
+        final timer = Timer(timeout, wake);
+        try {
+          onWaitChanged?.call(true, _deadlineAfter(_now(), delay));
+          await ready.future;
+        } finally {
+          pending = null;
+          timer.cancel();
+        }
+        checkAllowed();
+        interval = _currentTiming.requestInterval;
+        delay = _remaining(lastEnd, interval);
+      }
+    } finally {
+      _timing?.removeListener(timingChanged);
     }
   }
 
@@ -116,16 +170,22 @@ class RanklistRequestGate {
     final deadlines = [
       for (final value in retryAfter ?? const <String>[]) _parseRetryAfter(value.trim(), now),
       if (warning != null) _parseBanExpiry(warning, now),
-    ].nonNulls;
+    ].nonNulls.where((date) => !date.isBefore(now));
     final until = deadlines.fold<DateTime?>(null, (latest, date) => latest == null || date.isAfter(latest) ? date : latest);
     if (until == null && warning == null && status != 429 && status != 503) {
       return;
     }
-    final error = RanklistCooldown(until ?? now.add(_fallbackCooldown));
-    _cooldown = (error: error, end: _elapsed() + error.until.difference(now));
+    final duration = until?.difference(now) ?? _currentTiming.fallbackCooldown;
+    final error = RanklistCooldown(until ?? _deadlineAfter(now, duration));
+    _cooldown = (error: error, start: _elapsed(), duration: duration);
     throw error;
   }
 }
+
+final _latestDate = DateTime.fromMillisecondsSinceEpoch(RanklistSetting.maxMilliseconds, isUtc: true);
+
+DateTime _deadlineAfter(DateTime now, Duration delay) =>
+    now.microsecondsSinceEpoch > _latestDate.microsecondsSinceEpoch - delay.inMicroseconds ? _latestDate : now.add(delay);
 
 final _warningPattern = RegExp(
   r'you are opening pages too fast\b|(?:your|this) ip address (?:has been|is) temporarily banned\b|'
@@ -155,9 +215,8 @@ final _warningKeywords = RegExp(r'\b(?:banned|opening\s+pages)\b', caseSensitive
 DateTime? _parseRetryAfter(String value, DateTime now) {
   if (RegExp(r'^\d+$').hasMatch(value)) {
     final seconds = BigInt.parse(value);
-    final lastDate = DateTime.utc(275760, 9, 13);
-    final supported = BigInt.from(lastDate.difference(now).inSeconds);
-    return seconds > supported ? lastDate : now.add(Duration(seconds: seconds.toInt()));
+    final supported = BigInt.from(_latestDate.difference(now).inSeconds);
+    return seconds > supported ? _latestDate : now.add(Duration(seconds: seconds.toInt()));
   }
   return _parseHttpDate(value);
 }
@@ -204,7 +263,8 @@ DateTime? _parseBanExpiry(String warning, DateTime now) {
       return date;
     }
     final iso = value.replaceFirst(RegExp(r'\s+(?:UTC|GMT)$', caseSensitive: false), 'Z');
-    final match = RegExp(r'^(\d{4})-(\d{2})-(\d{2})[T ]([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):?[0-5]\d)$').firstMatch(iso);
+    final match =
+        RegExp(r'^(\d{4})-(\d{2})-(\d{2})[T ]([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):?[0-5]\d)$').firstMatch(iso);
     if (match != null) {
       final month = int.parse(match.group(2)!);
       final day = int.parse(match.group(3)!);

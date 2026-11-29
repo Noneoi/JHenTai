@@ -3,7 +3,6 @@ import 'dart:collection';
 import 'dart:math';
 
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/extension/get_logic_extension.dart';
@@ -14,6 +13,7 @@ import 'package:jhentai/src/widget/loading_state_indicator.dart';
 
 import '../../network/ranklist_request_gate.dart';
 import '../../service/log.dart';
+import '../../setting/ranklist_setting.dart';
 import '../../utils/uuid_util.dart';
 import '../base/old_base_page_logic.dart';
 import 'ranklist_filter.dart';
@@ -34,7 +34,6 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
   int? _failedJump;
 
   Object? _visibleOwner;
-  bool _hasVisibilityOwner = false;
   bool _foreground = true;
   bool _needsInitialPage = false;
   int _viewportMatches = 0;
@@ -46,13 +45,12 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
   CancelToken? _scan;
   int? _matchesBeforeFill;
   _NavigationRequest? _navigation;
-  bool _legacyAllowAfterCooldown = false;
 
   @protected
-  bool get usesRanklistFill => !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
+  bool get usesRanklistFill => RanklistSetting.isSupported;
 
-  bool get _canBrowse => !isClosed && _foreground && (!_hasVisibilityOwner || _visibleOwner != null);
-  bool get _canScan => _canBrowse && _visibleOwner != null && state.filters.isNotEmpty && _navigation == null;
+  bool get _canBrowse => !isClosed && _foreground && _visibleOwner != null;
+  bool get _canScan => _canBrowse && state.filters.isNotEmpty && _navigation == null;
 
   bool get _showingCompleteRanklist {
     final count = _cache.pageCount;
@@ -66,7 +64,7 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
   bool get useSearchConfig => false;
 
   @override
-  bool get autoLoadForFirstTime => false;
+  bool get autoLoadForFirstTime => !usesRanklistFill;
 
   @override
   bool get canRequestIndexedPage => super.canRequestIndexedPage && state.refreshState != LoadingState.loading;
@@ -84,8 +82,6 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
     if (usesRanklistFill) {
       _needsInitialPage = true;
       _loadInitialPageIfNeeded();
-    } else {
-      unawaited(_loadLegacy(() => super.loadMore(), explicit: false));
     }
   }
 
@@ -119,8 +115,7 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
       return;
     }
     if (!visible) {
-      if (!_hasVisibilityOwner || identical(owner, _visibleOwner)) {
-        _hasVisibilityOwner = true;
+      if (identical(owner, _visibleOwner)) {
         _visibleOwner = null;
         _suspendBrowsing();
       }
@@ -131,7 +126,6 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
         _suspendBrowsing();
       }
       _visibleOwner = owner;
-      _hasVisibilityOwner = true;
       _viewportMatches = 0;
       _lastGesture = -1;
       updateSafely();
@@ -239,7 +233,7 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
     if (usesRanklistFill) {
       await _loadNext(explicit: false);
     } else {
-      await _loadLegacy(() => super.loadMore(), explicit: false);
+      await super.loadMore();
     }
   }
 
@@ -276,14 +270,14 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
     if (usesRanklistFill) {
       await _navigate(0, _RanklistNavigation.refresh);
     } else if (state.loadingState != LoadingState.loading) {
-      await _loadLegacy(() => super.handleRefresh(updateId: updateId), explicit: true);
+      await super.handleRefresh(updateId: updateId);
     }
   }
 
   @override
   Future<void> jumpPageByIndex(int pageIndex) async {
     if (!usesRanklistFill) {
-      await _loadLegacy(() => super.jumpPageByIndex(pageIndex), explicit: true);
+      await super.jumpPageByIndex(pageIndex);
     } else if (state.pageCount > 0) {
       await _navigate(pageIndex.clamp(0, state.pageCount - 1), _RanklistNavigation.jump);
     }
@@ -292,7 +286,7 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
   @override
   Future<void> loadBefore() async {
     if (!usesRanklistFill) {
-      await _loadLegacy(super.loadBefore, explicit: true);
+      await super.loadBefore();
       return;
     }
     final index = state.prevPageIndexToLoad;
@@ -304,8 +298,7 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
   @override
   Future<void> loadMore({bool checkLoadingState = true}) {
     if (!usesRanklistFill) {
-      final retry = state.loadingState == LoadingState.error || state.loadingState == LoadingState.noData;
-      return _loadLegacy(() => super.loadMore(checkLoadingState: checkLoadingState), explicit: !checkLoadingState || retry);
+      return super.loadMore(checkLoadingState: checkLoadingState);
     }
     return _loadNext(explicit: true);
   }
@@ -323,25 +316,11 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _loadLegacy(Future<void> Function() load, {required bool explicit}) async {
-    // The legacy controller guards concurrent calls with its existing loading state.
-    if (!canRequestIndexedPage) {
-      return;
-    }
-    final previous = _legacyAllowAfterCooldown;
-    _legacyAllowAfterCooldown = explicit;
-    final Future<void> pending;
-    try {
-      pending = load();
-    } finally {
-      _legacyAllowAfterCooldown = previous;
-    }
-    await pending;
-  }
-
   @override
   Future<List<dynamic>> getGalleriesAndPageInfoByPage(int pageIndex) async {
-    final page = await requestRanklistPage(state.ranklistType, pageIndex, allowAfterCooldown: _legacyAllowAfterCooldown);
+    final type = state.ranklistType;
+    log.info('Get ranklist data, type:${type.name}, pageIndex:$pageIndex');
+    final page = await requestRanklistPage(type, pageIndex);
     if (acceptsGalleryPage) {
       state.registerRanks(page.ranks);
     }
@@ -359,7 +338,7 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
       ehRequest.requestRanklistPage(
         ranklistType: type,
         pageNo: pageIndex,
-        parser: EHSpiderParser.ranklistParserFor(type.siteParameter, pageIndex),
+        parser: usesRanklistFill ? EHSpiderParser.ranklistParserFor(type.siteParameter, pageIndex) : EHSpiderParser.ranklistPageWithRanks,
         cancelToken: cancelToken,
         allowAfterCooldown: allowAfterCooldown,
         onWaitChanged: onWaitChanged,

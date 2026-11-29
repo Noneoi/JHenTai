@@ -21,6 +21,7 @@ import 'package:jhentai/src/service/isolate_service.dart';
 import 'package:jhentai/src/service/path_service.dart';
 import 'package:jhentai/src/setting/eh_setting.dart';
 import 'package:jhentai/src/setting/preference_setting.dart';
+import 'package:jhentai/src/setting/ranklist_setting.dart';
 import 'package:jhentai/src/setting/user_setting.dart';
 import 'package:jhentai/src/service/log.dart';
 import 'package:jhentai/src/utils/eh_spider_parser.dart';
@@ -34,16 +35,17 @@ import '../service/local_config_service.dart';
 import '../setting/network_setting.dart';
 import 'eh_cache_manager.dart';
 import 'eh_cookie_manager.dart';
+import 'ranklist_http_adapter.dart';
 import 'ranklist_request_gate.dart';
 
 EHRequest ehRequest = EHRequest();
 
 class EHRequest with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
-  static final _ranklistGate = RanklistRequestGate();
+  static final _ranklistGate = RanklistRequestGate(timing: ranklistSetting.timing);
 
   final ranklistAccountRevision = 0.obs;
 
-  DateTime? get ranklistCooldownUntil => _ranklistGate.cooldownUntil;
+  DateTime? get ranklistCooldownUntil => RanklistSetting.isSupported ? _ranklistGate.cooldownUntil : null;
 
   late final Dio _dio;
   late final EHCookieManager _cookieManager;
@@ -56,7 +58,8 @@ class EHRequest with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
   static const String domainFrontingExtraKey = 'JHDF';
 
   @override
-  List<JHLifeCircleBean> get initDependencies => super.initDependencies..addAll([networkSetting, ehSetting]);
+  List<JHLifeCircleBean> get initDependencies =>
+      super.initDependencies..addAll([networkSetting, ehSetting, if (RanklistSetting.isSupported) ranklistSetting]);
 
   @override
   Future<void> doInitBean() async {
@@ -67,6 +70,9 @@ class EHRequest with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
 
     systemProxyAddress = await getSystemProxyAddress();
     await _initProxy();
+    if (RanklistSetting.isSupported) {
+      _dio.httpClientAdapter = RanklistHttpAdapter();
+    }
 
     await _initCookieManager();
 
@@ -420,6 +426,12 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
     void Function(bool waiting, DateTime? until)? onWaitChanged,
     bool Function()? canStart,
   }) async {
+    final parameters = {'tl': ranklistType.siteParameter, 'p': pageNo};
+    if (!RanklistSetting.isSupported) {
+      final response = await _getWithErrorHandler(EHConsts.ERanklist, queryParameters: parameters, cancelToken: cancelToken);
+      return _parseResponse(response, parser);
+    }
+
     final token = cancelToken ?? CancelToken();
     final account = ranklistAccountRevision.value;
     final Response<String> response;
@@ -431,9 +443,9 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
         canStart: () => account == ranklistAccountRevision.value && (canStart?.call() ?? true),
         send: () => _dio.get<String>(
           EHConsts.ERanklist,
-          queryParameters: {'tl': ranklistType.siteParameter, 'p': pageNo},
+          queryParameters: parameters,
           cancelToken: token,
-          options: Options(responseType: ResponseType.plain, followRedirects: false),
+          options: Options(responseType: ResponseType.plain, followRedirects: false, extra: {RanklistHttpAdapter.requestExtraKey: true}),
         ),
       );
     } on DioException catch (error) {

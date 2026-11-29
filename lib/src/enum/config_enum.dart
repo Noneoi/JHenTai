@@ -16,6 +16,7 @@ enum ConfigEnum {
   networkSetting('networkSetting'),
   performanceSetting('performanceSetting'),
   preferenceSetting('preferenceSetting'),
+  ranklistSetting('ranklistSetting'),
   readSetting('readSetting'),
   securitySetting('securitySetting'),
   siteSetting('siteSetting'),

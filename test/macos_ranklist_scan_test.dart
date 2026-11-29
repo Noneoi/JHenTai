@@ -16,6 +16,7 @@ import 'package:jhentai/src/pages/layout/mobile_v2/mobile_layout_page_v2_logic.d
 import 'package:jhentai/src/pages/ranklist/ranklist_page_logic.dart';
 import 'package:jhentai/src/pages/ranklist/ranklist_page_state.dart';
 import 'package:jhentai/src/routes/routes.dart';
+import 'package:jhentai/src/setting/ranklist_setting.dart';
 import 'package:jhentai/src/setting/style_setting.dart';
 import 'package:jhentai/src/utils/route_util.dart';
 
@@ -408,6 +409,45 @@ void main() {
     await tester.pump(const Duration(seconds: 10));
     expect(logic.requests.map((r) => r.$2), [0, 1]);
     expect(find.textContaining('rankStopped'.tr), findsOneWidget);
+    await tester.pumpAndSettle();
+  }, variant: macOS);
+
+  testWidgets('retiming a pending page updates its deadline, and backgrounding discards it before a shorter edit', (tester) async {
+    final settings = RanklistSetting();
+    final now = tester.binding.clock.now;
+    final start = now();
+    final gate = RanklistRequestGate(timing: settings.timing, now: now, elapsed: () => now().difference(start));
+    final logic = await pumpRanklistFixture(tester,
+        fixture: FixtureRanklistLogic(
+          pageCount: 2,
+          rowsOnPage: (type, page) => _rows(page, matches: 1),
+          gate: gate,
+          now: now,
+        ));
+    await submitRankFilter(tester, 'Atlas');
+    expect(logic.requests.map((request) => request.$2), [0]);
+    final initialDeadline = logic.state.ranklistRequestReadyAt!;
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    settings.applyBeanConfig('{"requestIntervalMs":20000}');
+    await tester.pump();
+    expect(logic.state.ranklistRequestReadyAt, initialDeadline.add(const Duration(seconds: 15)));
+    await tester.pump(const Duration(seconds: 1));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    settings.applyBeanConfig('{"requestIntervalMs":500}');
+    await tester.pump(const Duration(seconds: 30));
+    expect(logic.state.waitingForRanklistRequest, isFalse);
+    expect(logic.requests.map((request) => request.$2), [0]);
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await pumpRankFrames(tester);
+    expect(logic.requests.map((request) => request.$2), [0]);
+    await tapRankControl(tester, find.widgetWithText(TextButton, 'rankCheckAll'.tr));
+    expect(logic.requests.map((request) => request.$2), [0, 1]);
+    expect(logic.state.filterStatus, RanklistFilterStatus.complete);
     await tester.pumpAndSettle();
   }, variant: macOS);
 }
