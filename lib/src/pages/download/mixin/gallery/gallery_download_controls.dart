@@ -102,11 +102,12 @@ class GalleryDownloadFilterBar extends StatelessWidget {
     return DropdownButtonFormField<T>(
       key: key,
       initialValue: value,
+      isDense: false,
       isExpanded: true,
       itemHeight: null,
       decoration: InputDecoration(labelText: label, border: const OutlineInputBorder(), isDense: true),
       onChanged: enabled ? onChanged : null,
-      selectedItemBuilder: (_) => [for (final option in options.values) Text(option, maxLines: 1, overflow: TextOverflow.ellipsis)],
+      selectedItemBuilder: (_) => [for (final option in options.entries) option.key == value ? Text(option.value) : const SizedBox.shrink()],
       items: [for (final option in options.entries) DropdownMenuItem(value: option.key, child: Text(option.value))],
     );
   }

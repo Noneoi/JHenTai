@@ -8,6 +8,7 @@ import 'package:executor/executor.dart';
 import 'package:extended_image/extended_image.dart' show ExtendedRawImage;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart' hide Response, Value;
@@ -495,6 +496,29 @@ void main() {
       }
     }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
   }
+
+  testWidgets('the selected reading filter wraps its full label at narrow widths and larger text sizes', (tester) async {
+    final ui = _Library(tester);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    try {
+      await ui.open(DownloadPageBodyType.grid);
+      await pumpOperation(tester, Get.updateLocale(const Locale('ru', 'RU')));
+      tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+      await ui.readFilter('downloadLastOnFinalPage');
+      for (final width in [320.0, 530.0]) {
+        tester.view.physicalSize = Size(width, 890);
+        await tester.pump();
+        final button = ui.button('download-read-status-filter');
+        final value = find.descendant(of: button, matching: find.text('downloadLastOnFinalPage'.tr)).hitTestable();
+        final paragraph = tester.renderObject<RenderParagraph>(value);
+        expect(paragraph.didExceedMaxLines, isFalse);
+        expect(tester.getRect(button).contains(tester.getBottomRight(value) - const Offset(1, 1)), isTrue);
+      }
+      expect(tester.takeException(), isNull);
+    } finally {
+      await closeFixture(tester);
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
 
   testWidgets('filtered grid folders show their own covers and support keyboard selection and empty navigation', (tester) async {
     final ui = _Library(tester);
