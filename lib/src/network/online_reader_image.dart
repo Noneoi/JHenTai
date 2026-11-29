@@ -16,16 +16,24 @@ import 'package:uuid/uuid.dart';
 
 part 'online_reader_image_request.dart';
 
+/// One explicit refresh of an original page. Mounts of that page can share it,
+/// and a mount interrupted before decoding can resume it with a new load.
+class OnlineReaderImageRefresh {
+  bool _satisfied = false;
+}
+
 /// The lifetime of a resolved online reader image at one original page index.
 class OnlineReaderImageLoad {
-  OnlineReaderImageLoad({bool visible = false, this.idleTimeout = const Duration(seconds: 25)})
+  OnlineReaderImageLoad({bool visible = false, this.idleTimeout = const Duration(seconds: 25), this.refresh})
       : assert(idleTimeout > Duration.zero),
         _visible = visible;
 
   final Duration idleTimeout;
+  final OnlineReaderImageRefresh? refresh;
   bool _visible;
   bool _cancelled = false;
-  _PendingOnlineReaderImage? _pending;
+  _OnlineReaderImageEntry? _pending;
+  _ReaderImageStreamCompleter? _resolved;
 
   bool get isCancelled => _cancelled;
 
@@ -38,20 +46,32 @@ class OnlineReaderImageLoad {
     if (visible) {
       _pending?.updateObservation();
     } else if (_pending != null) {
-      _cancel(wasVisible: true);
+      cancel();
     }
   }
 
-  void cancel() => _cancel(wasVisible: _visible);
+  /// Invalidate deferred resolves and release pending work, including prefetch
+  /// that has never been visible. Keep already resolved pixels on screen.
+  void cancelUnfinished() {
+    if (_pending != null || _resolved?._disposed != false) {
+      cancel();
+    }
+  }
 
-  void _cancel({required bool wasVisible}) {
+  /// Invalidate a replaced or unmounted owner. Only its own completed cache
+  /// entry can be evicted, and other listeners can keep displaying it.
+  void cancel({bool evictCompleted = false}) {
     if (_cancelled) {
       return;
     }
     _cancelled = true;
+    if (evictCompleted) {
+      _resolved?.entry.evictCompleted();
+    }
+    _resolved = null;
     final pending = _pending;
     _pending = null;
-    pending?.detach(this, wasVisible: wasVisible);
+    pending?.detach(this);
   }
 }
 
@@ -68,7 +88,9 @@ class OnlineReaderImageProvider extends network_image_io.ExtendedNetworkImagePro
 
   final OnlineReaderImageLoad? load;
 
-  static final _pendingImages = <Object, _PendingOnlineReaderImage>{};
+  // Index only the reader's live/cache-retained streams so an explicit refresh
+  // can also invalidate other decode sizes for the same on-disk image.
+  static final _images = <String, Map<Object, _OnlineReaderImageEntry>>{};
 
   /// Keeps the existing resize/codec behavior and observes the actual key
   /// inserted into the shared Flutter image cache.
@@ -103,33 +125,67 @@ class OnlineReaderImageProvider extends network_image_io.ExtendedNetworkImagePro
     ImageStreamCompleter Function(ImageDecoderCallback) create,
   ) {
     final owner = load!;
-    if (owner.isCancelled) {
+    if (owner.isCancelled || stream.completer != null) {
       // ScrollAwareImageProvider may resolve a previously obtained key later.
       // An invalidated owner must never insert an error under that shared key.
       return;
     }
 
-    _pendingImages[key]?.attach(owner);
+    final resolved = owner._resolved;
+    if (resolved != null && !resolved._disposed && resolved.entry.cacheKey == key) {
+      // A neighbor already listening to a displaced generation keeps it, even
+      // if ExtendedImage resolves again after an inherited widget changes.
+      stream.setCompleter(resolved);
+      return;
+    }
+
+    final refresh = owner.refresh?._satisfied == false ? owner.refresh : null;
+    var entry = _images[url]?[key];
+    if (refresh != null && !identical(entry?.refresh, refresh)) {
+      _supersede(url);
+      if (entry == null) {
+        imageCache.evict(key);
+      }
+      entry = null;
+    }
+
+    final pending = entry?._settled == false ? entry : null;
+    pending?.attach(owner);
     final completer = imageCache.putIfAbsent(
       key,
       () {
-        final existing = stream.completer;
-        if (existing != null) {
-          return existing;
+        if (pending != null) {
+          return pending.completer!;
         }
-        final pending = _pendingImages.putIfAbsent(key, () => _PendingOnlineReaderImage(this, key));
-        pending.attach(owner);
+        final entries = _images.putIfAbsent(url, () => {});
+        final canPublish = refresh != null || !entries.values.any((entry) => entry.refresh != null && !entry._settled);
+        final next = entries[key] = _OnlineReaderImageEntry(this, key, refresh, canPublish: canPublish);
+        next.attach(owner);
         try {
-          return pending.completer ??= create(PaintingBinding.instance.instantiateImageCodecWithSize);
+          return next.completer = create(PaintingBinding.instance.instantiateImageCodecWithSize);
         } catch (_) {
-          pending.finish(evict: false);
+          next.finish(succeeded: false);
           rethrow;
         }
       },
       onError: onError,
     );
-    if (completer != null && stream.completer == null) {
+    owner._resolved = completer is _ReaderImageStreamCompleter ? completer : null;
+    if (completer != null) {
       stream.setCompleter(completer);
+    }
+  }
+
+  static void _supersede(String url, {_OnlineReaderImageEntry? keep}) {
+    final entries = _images[url];
+    if (entries == null) {
+      return;
+    }
+    for (final entry in entries.values.toList()) {
+      if (!identical(entry, keep)) {
+        entry._canPublishCache = false;
+        entry._forget(evict: true);
+      }
     }
   }
 }
@@ -159,32 +215,32 @@ class _ResizedOnlineReaderImage extends ImageProvider<Object> {
   int get hashCode => resized.hashCode;
 }
 
-class _PendingOnlineReaderImage {
-  _PendingOnlineReaderImage(this.provider, this.cacheKey);
+class _OnlineReaderImageEntry {
+  _OnlineReaderImageEntry(this.provider, this.cacheKey, this.refresh, {required bool canPublish}) : _canPublishCache = canPublish;
 
   final OnlineReaderImageProvider provider;
   final Object cacheKey;
+  final OnlineReaderImageRefresh? refresh;
   final _owners = <OnlineReaderImageLoad>{};
   final _cancelError = OperationCanceledError('Reader image load cancelled');
 
   ImageStreamCompleter? completer;
   _OnlineReaderImageRequest? _request;
+  bool _canPublishCache;
+  bool _settled = false;
   bool _cancelled = false;
 
   void attach(OnlineReaderImageLoad owner) {
     if (_owners.add(owner)) {
-      final previous = owner._pending;
-      if (previous != null && !identical(previous, this)) {
-        previous.detach(owner, wasVisible: owner._visible);
-      }
+      owner._pending?.detach(owner);
       owner._pending = this;
       updateObservation();
     }
   }
 
-  void detach(OnlineReaderImageLoad owner, {required bool wasVisible}) {
+  void detach(OnlineReaderImageLoad owner) {
     _owners.remove(owner);
-    if (_owners.isEmpty || (wasVisible && _visibleIdleTimeout == null)) {
+    if (_owners.isEmpty) {
       _cancel();
     } else {
       updateObservation();
@@ -210,21 +266,49 @@ class _PendingOnlineReaderImage {
     _request?.cancel(_cancelError);
     for (final owner in _owners) {
       owner._cancelled = true;
+      owner._resolved = null;
     }
-    finish(evict: true);
+    finish(succeeded: false);
   }
 
-  void finish({required bool evict}) {
+  void finish({required bool succeeded}) {
+    _settled = true;
     for (final owner in _owners) {
       owner._pending = null;
     }
     _owners.clear();
-    final pending = OnlineReaderImageProvider._pendingImages;
-    if (identical(pending[cacheKey], this)) {
-      pending.remove(cacheKey);
-      if (evict) {
-        provider.imageCache.evict(cacheKey);
-      }
+    if (!succeeded) {
+      _forget(evict: true);
+    }
+  }
+
+  bool get _ownsCacheKey => identical(OnlineReaderImageProvider._images[provider.url]?[cacheKey], this);
+
+  void evictCompleted() {
+    final cache = provider.imageCache;
+    if (_settled && _ownsCacheKey && cache.statusForKey(cacheKey).keepAlive) {
+      cache.evict(cacheKey, includeLive: false);
+    }
+  }
+
+  void _forget({required bool evict}) {
+    final images = OnlineReaderImageProvider._images[provider.url];
+    if (!identical(images?[cacheKey], this)) {
+      return;
+    }
+    images!.remove(cacheKey);
+    if (images.isEmpty) {
+      OnlineReaderImageProvider._images.remove(provider.url);
+    }
+    if (evict) {
+      provider.imageCache.evict(cacheKey);
+    }
+  }
+
+  void streamDisposed() {
+    _forget(evict: false);
+    if (!_settled) {
+      _cancel();
     }
   }
 
@@ -237,6 +321,7 @@ class _PendingOnlineReaderImage {
   ImageStreamCompleter start(ImageDecoderCallback decode) {
     final chunks = StreamController<ImageChunkEvent>(sync: true);
     return _ReaderImageStreamCompleter(
+      entry: this,
       codec: _loadCodec(decode, chunks),
       scale: provider.scale,
       chunkEvents: chunks.stream,
@@ -254,7 +339,7 @@ class _PendingOnlineReaderImage {
           final directory = Directory(path.join((await getTemporaryDirectory()).path, cacheImageFolderName));
           _checkActive();
           cacheFile = File(path.join(directory.path, keyToMd5(provider.url)));
-          if (cacheFile.existsSync()) {
+          if (refresh == null && cacheFile.existsSync()) {
             final data = await cacheFile.readAsBytes();
             _checkActive();
             codec = await provider.instantiateImageCodec(data, decode);
@@ -281,7 +366,7 @@ class _PendingOnlineReaderImage {
         _request = null;
         _checkActive();
 
-        final staging = cacheFile == null ? null : _stageCacheFile(cacheFile, bytes);
+        final staging = cacheFile == null || !_canPublishCache ? null : _stageCacheFile(cacheFile, bytes);
         try {
           codec = await provider.instantiateImageCodec(bytes, decode);
         } finally {
@@ -294,6 +379,15 @@ class _PendingOnlineReaderImage {
         }
       }
       _checkActive();
+      final completedRefresh = refresh;
+      if (completedRefresh != null) {
+        completedRefresh._satisfied = true;
+        if (_canPublishCache) {
+          // Other resize variants may have read the previous disk entry while
+          // the refresh was fetching. Existing listeners keep those pixels.
+          OnlineReaderImageProvider._supersede(provider.url, keep: this);
+        }
+      }
       succeeded = true;
       return codec;
     } on OperationCanceledError {
@@ -307,7 +401,7 @@ class _PendingOnlineReaderImage {
         codec?.dispose();
       }
       _request = null;
-      finish(evict: !succeeded);
+      finish(succeeded: succeeded);
       unawaited(chunks.close());
     }
   }
@@ -320,7 +414,7 @@ class _PendingOnlineReaderImage {
     try {
       if (!directory.existsSync()) {
         await directory.create(recursive: true);
-        if (_cancelled) {
+        if (_cancelled || !_canPublishCache) {
           return null;
         }
       }
@@ -334,7 +428,7 @@ class _PendingOnlineReaderImage {
   }
 
   Future<void> _finishCacheFile(File staging, File destination, {required bool decoded}) async {
-    if (!_cancelled && decoded) {
+    if (!_cancelled && _canPublishCache && decoded) {
       try {
         // A cancellation cannot interleave with this same-volume atomic rename.
         staging.renameSync(destination.path);
@@ -364,7 +458,17 @@ class _PendingOnlineReaderImage {
 }
 
 class _ReaderImageStreamCompleter extends MultiFrameImageStreamCompleter {
-  _ReaderImageStreamCompleter({required super.codec, required super.scale, super.chunkEvents, super.debugLabel});
+  _ReaderImageStreamCompleter({required this.entry, required super.codec, required super.scale, super.chunkEvents, super.debugLabel});
+
+  final _OnlineReaderImageEntry entry;
+  bool _disposed = false;
+
+  @override
+  void onDisposed() {
+    _disposed = true;
+    entry.streamDisposed();
+    super.onDisposed();
+  }
 
   @override
   void reportError({

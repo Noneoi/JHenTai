@@ -82,11 +82,11 @@ void main() {
     expect(server.targets, ['/headers.png']);
   });
 
-  test('leaving during redirected headers invalidates the pending load and discards the late body', () async {
+  test('suspending a prefetch during redirected headers discards the late body', () async {
     final redirectTarget = await _ImageServer.start();
     addTearDown(redirectTarget.close);
     final url = server.url('/leave-redirect.png');
-    final owner = location();
+    final owner = location(visible: false);
     final image = _ResolvedImage(provider(url, owner));
     final expectedCancellation = expectLater(image.finished, throwsA(isA<OperationCanceledError>()));
     final first = await server.next();
@@ -94,7 +94,7 @@ void main() {
     await first.flush();
 
     final redirected = await redirectTarget.next();
-    owner.cancel();
+    owner.cancelUnfinished();
     await expectedCancellation;
     redirected.headers(_png.length);
     await redirected.write(_png.sublist(0, 10));
@@ -278,6 +278,144 @@ void main() {
     expect(server.targets, ['/shared.png']);
   });
 
+  for (final maxBytes in <int?>[null, 1024]) {
+    test('refresh splits a shared ${maxBytes == null ? 'native' : 'resized'} transfer and protects the new caches', () async {
+      const target = '/shared-refresh.png';
+      final url = server.url(target);
+      final selected = OnlineReaderImageLoad(visible: true);
+      final neighbor = OnlineReaderImageLoad(visible: true);
+      ImageProvider<Object> body(OnlineReaderImageLoad load) => _ControlledDecodeProvider(url, load).imageProvider(maxBytes: maxBytes);
+      final original = _ResolvedImage(body(selected));
+      final adjacent = _ResolvedImage(body(neighbor), capturePixels: true);
+      final first = await server.next();
+      first.headers(_png.length);
+      await first.write(_png.sublist(0, 10));
+      await adjacent.untilBytes(10);
+      expect(original.stream.completer, same(adjacent.stream.completer));
+
+      selected.cancel();
+      final refresh = OnlineReaderImageRefresh();
+      final updated = _ResolvedImage(body(OnlineReaderImageLoad(visible: true, refresh: refresh)), capturePixels: true);
+      final second = await server.next();
+      expect(second.socket, isNot(same(first.socket)));
+      expect(updated.stream.completer, isNot(same(adjacent.stream.completer)));
+      final duplicate = _ResolvedImage(body(OnlineReaderImageLoad(visible: true, refresh: refresh)));
+      expect(duplicate.stream.completer, same(updated.stream.completer));
+      await second.complete(_otherPng);
+      await duplicate.finished;
+      expect(await updated.pixels, [42, 77, 209, 255]);
+      expect(await cacheFile(url).readAsBytes(), _otherPng);
+
+      await first.write(_png.sublist(10));
+      expect(await adjacent.pixels, [147, 147, 147, 255]);
+      expect(neighbor.isCancelled, isFalse);
+      final rebuiltNeighbor = _ResolvedImage(body(neighbor), capturePixels: true);
+      expect(await rebuiltNeighbor.pixels, [147, 147, 147, 255]);
+      neighbor.cancel(evictCompleted: true);
+      final memoryHit = _ResolvedImage(body(location()), capturePixels: true);
+      expect(memoryHit.stream.completer, same(updated.stream.completer));
+      expect(await memoryHit.pixels, [42, 77, 209, 255]);
+      expect(await cacheFile(url).readAsBytes(), _otherPng);
+
+      clearMemoryImageCache();
+      final diskHit = _ResolvedImage(ExtendedNetworkImageProvider(url, cache: true, printError: false), capturePixels: true);
+      expect(await diskHit.pixels, [42, 77, 209, 255]);
+      expect(server.targets, [target, target]);
+      expect(await cache.list().map((entry) => path.basename(entry.path)).toList(), [cacheImageFolderName]);
+    });
+  }
+
+  test('refresh bypasses a warm memory and disk entry', () async {
+    const target = '/warm-refresh.png';
+    final url = server.url(target);
+    final neighbor = location();
+    final original = _ResolvedImage(provider(url, neighbor, maxBytes: 1024), capturePixels: true);
+    await (await server.next()).complete(_png);
+    expect(await original.pixels, [147, 147, 147, 255]);
+    final nativeSize = _ResolvedImage(provider(url, location()), capturePixels: true);
+    expect(await nativeSize.pixels, [147, 147, 147, 255]);
+
+    final load = OnlineReaderImageLoad(visible: true, refresh: OnlineReaderImageRefresh());
+    final refreshed = _ResolvedImage(provider(url, load, maxBytes: 1024), capturePixels: true);
+    final second = await server.next();
+    expect(await cacheFile(url).readAsBytes(), _png);
+    final duringRefresh = _ResolvedImage(provider(url, location()), capturePixels: true);
+    expect(duringRefresh.stream.completer, isNot(same(nativeSize.stream.completer)));
+    expect(await duringRefresh.pixels, [147, 147, 147, 255]);
+    await second.complete(_otherPng);
+    expect(await refreshed.pixels, [42, 77, 209, 255]);
+    final rebuiltNeighbor = _ResolvedImage(provider(url, neighbor, maxBytes: 1024), capturePixels: true);
+    expect(await rebuiltNeighbor.pixels, [147, 147, 147, 255]);
+    final latestNative = _ResolvedImage(provider(url, location()), capturePixels: true);
+    expect(await latestNative.pixels, [42, 77, 209, 255]);
+    expect(await cacheFile(url).readAsBytes(), _otherPng);
+    expect(server.targets, [target, target]);
+  });
+
+  test('suspending the reader releases an unseen prefetch and invalidates a deferred resolve', () async {
+    const target = '/never-visible.png';
+    final unseen = location(visible: false);
+    final prefetch = _ResolvedImage(provider(server.url(target), unseen, maxBytes: 1024));
+    final visible = location();
+    final reading = _ResolvedImage(provider(server.url(target), visible, maxBytes: 1024));
+    final request = await server.next();
+    request.headers(_png.length);
+    await request.write(_png.sublist(0, 10));
+    await prefetch.untilBytes(10);
+    final settled = location();
+    final completed = _ResolvedImage(provider(server.url('/completed.png'), settled));
+    await (await server.next()).complete(_otherPng);
+    await completed.finished;
+    final deferred = location(visible: false);
+    final deferredProvider = provider(server.url('/deferred.png'), deferred, maxBytes: 1024);
+
+    visible.cancelUnfinished();
+    expect(unseen.isCancelled, isFalse);
+    unseen.cancelUnfinished();
+    deferred.cancelUnfinished();
+    settled.cancelUnfinished();
+    expect(unseen.isCancelled, isTrue);
+    expect(deferred.isCancelled, isTrue);
+    expect(settled.isCancelled, isFalse);
+    await request.peerClosed.timeout(_wait);
+    await expectLater(reading.finished, throwsA(isA<OperationCanceledError>()));
+    await expectLater(prefetch.finished, throwsA(isA<OperationCanceledError>()));
+    expect(deferredProvider.resolve(ImageConfiguration.empty).completer, isNull);
+    await Future<void>.delayed(_idle * 2);
+    expect(server.targets, [target, '/completed.png']);
+    expect(cacheFile(server.url(target)).existsSync(), isFalse);
+  });
+
+  test('a displaced neighbor can finish decoding without publishing its staged bytes', () async {
+    const target = '/staged-neighbor.png';
+    final url = server.url(target);
+    final selected = location();
+    final decoding = Completer<void>();
+    final releaseDecode = Completer<void>();
+    final original = _ResolvedImage(_ControlledDecodeProvider(url, selected, beforeDecode: () {
+      decoding.complete();
+      return releaseDecode.future;
+    }).imageProvider());
+    final neighbor = _ResolvedImage(_ControlledDecodeProvider(url, location()).imageProvider(), capturePixels: true);
+    try {
+      expect(neighbor.stream.completer, same(original.stream.completer));
+      await (await server.next()).complete(_png);
+      await decoding.future.timeout(_wait);
+      selected.cancel();
+
+      final load = OnlineReaderImageLoad(visible: true, refresh: OnlineReaderImageRefresh());
+      final updated = _ResolvedImage(_ControlledDecodeProvider(url, load).imageProvider(), capturePixels: true);
+      await (await server.next()).complete(_otherPng);
+      expect(await updated.pixels, [42, 77, 209, 255]);
+    } finally {
+      releaseDecode.complete();
+    }
+    expect(await neighbor.pixels, [147, 147, 147, 255]);
+    expect(await cacheFile(url).readAsBytes(), _otherPng);
+    expect(server.targets, [target, target]);
+    expect(await cache.list().map((entry) => path.basename(entry.path)).toList(), [cacheImageFolderName]);
+  });
+
   test('a cancelled decode cannot overwrite the fresh generation or its disk cache', () async {
     final url = server.url('/refresh.png');
     final load = location();
@@ -355,10 +493,15 @@ void main() {
 }
 
 class _ResolvedImage {
-  _ResolvedImage(ImageProvider<Object> provider) : stream = provider.resolve(ImageConfiguration.empty) {
+  _ResolvedImage(ImageProvider<Object> provider, {bool capturePixels = false}) : stream = provider.resolve(ImageConfiguration.empty) {
+    _finished.future.ignore();
     _listener = ImageStreamListener(
       (info, synchronousCall) {
-        info.dispose();
+        if (capturePixels && _pixels == null) {
+          _pixels = info.image.toByteData(format: ui.ImageByteFormat.rawRgba).then((data) => data!.buffer.asUint8List()).whenComplete(info.dispose);
+        } else {
+          info.dispose();
+        }
         if (!_finished.isCompleted) {
           _finished.complete();
         }
@@ -384,10 +527,16 @@ class _ResolvedImage {
   final ImageStream stream;
   final progress = <ImageChunkEvent>[];
   final _finished = Completer<void>();
+  Future<Uint8List>? _pixels;
   late final ImageStreamListener _listener;
   ({int count, Completer<void> ready})? _awaitingBytes;
 
   Future<void> get finished => _finished.future.timeout(_wait);
+
+  Future<Uint8List> get pixels async {
+    await finished;
+    return _pixels!.timeout(_wait);
+  }
 
   Future<void> untilBytes(int count) {
     if (progress.any((event) => event.cumulativeBytesLoaded >= count)) {
@@ -459,7 +608,7 @@ class _ImageServer {
   }
 
   Future<_ImageRequest> next() async {
-    if (!await _incoming.moveNext().timeout(_wait)) {
+    if (!await _incoming.moveNext().timeout(_wait, onTimeout: () => throw TimeoutException('Waiting for a GET after $targets', _wait))) {
       throw StateError('Loopback server stopped before the next GET');
     }
     return _incoming.current;
