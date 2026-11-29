@@ -446,9 +446,12 @@ void main() {
   test('ordinary download resumes the last saved original page and then an earlier page', () async {
     final row = _gallery(40, groupA, DownloadStatus.downloaded).copyWith(pageCount: 10);
     await GalleryDao.insertGalleryIfAbsent(row);
+    // The selection fixture activates gid 21. Keep the reopened queue from
+    // resuming that unrelated download with its real executor.
+    await service.pauseDownloadGallery(task(21));
     final restarted = GalleryDownloadService();
+    addTearDown(restarted.shutdown);
     await restarted.doInitBean();
-    addTearDown(restarted.onClose);
     final gallery = restarted.galleryDownloadInfos[40]!;
 
     await readProgressService.updateReadProgress('40', 9);
