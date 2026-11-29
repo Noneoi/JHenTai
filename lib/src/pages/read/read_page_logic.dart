@@ -134,7 +134,7 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   final int normalPriority = 10000;
 
   final _hrefParses = <int, CancelToken>{};
-  final _thumbnailResponses = <int, Future<DetailPageInfo?>>{};
+  final _thumbnailResponses = <(int, int, bool), Future<DetailPageInfo?>>{};
   final _urlParses = <int, CancelToken>{};
   // A parse may resume after leaving the viewport. The body refresh survives
   // successful parsing and remounts of the same original page.
@@ -535,17 +535,21 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
     log.trace('Begin to load Thumbnail $index with page size: ${state.thumbnailsCountPerPage}');
 
     try {
-      final group = await state.thumbnailGroups.resolve(
+      final thumbnail = await state.thumbnailGroups.resolve(
         index,
         state.thumbnailsCountPerPage,
-        (groupIndex) => _requestThumbnailGroup(groupIndex, token, refresh: retryMissing),
+        (groupIndex, {required refresh}) => _requestThumbnailGroup(groupIndex, token, refresh: refresh),
         refreshMissing: retryMissing,
-        onLoaded: (group) => state.addThumbnails(group.images),
+        onLoaded: (group, _) {
+          if (!token.isCancelled) {
+            state.addThumbnails(group.images);
+          }
+        },
       );
       if (token.isCancelled) {
         return;
       }
-      state.thumbnails[index] ??= group?.imageAt(index);
+      state.thumbnails[index] ??= thumbnail;
       if (state.thumbnails[index] != null) {
         state.parseImageHrefsStates[index] = LoadingState.idle;
         updateSafely(['$onlineImageId::$index']);
@@ -566,7 +570,8 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   Future<DetailPageInfo?> _requestThumbnailGroup(int groupIndex, CancelToken token, {required bool refresh}) async {
     // Adjacent original pages often discover the same thumbnail group in one frame.
     while (!token.isCancelled) {
-      final pending = _thumbnailResponses.putIfAbsent(groupIndex, () {
+      final key = (groupIndex, state.thumbnailGroups.layoutRevision, refresh);
+      final pending = _thumbnailResponses.putIfAbsent(key, () {
         final response = retry(
           () {
             if (token.isCancelled) {
@@ -590,7 +595,7 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
           }
           Error.throwWithStackTrace(error, stack);
         }).whenComplete(() {
-          _thumbnailResponses.remove(groupIndex);
+          _thumbnailResponses.remove(key);
         });
       });
       final info = await pending;

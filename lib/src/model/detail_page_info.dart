@@ -17,10 +17,10 @@ class DetailPageInfo {
     required this.thumbnails,
   });
 
-  /// 20 40 50 100 200 400
+  /// Estimate the group size from the advertised range, which may contain gaps in the hrefs.
   int get thumbnailsCountPerPage => currentPageNo != pageCount
-      ? thumbnails.length
-      : pageCount != 1
-          ? (imageNoFrom - 1) ~/ currentPageNo
-          : [20, 40, 50, 100, 200, 400].firstWhere((number) => number >= imageCount);
+      ? imageNoTo - imageNoFrom + 1
+      : currentPageNo > 1
+          ? imageNoFrom ~/ (currentPageNo - 1)
+          : imageCount;
 }

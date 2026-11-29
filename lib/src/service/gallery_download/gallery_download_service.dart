@@ -53,10 +53,10 @@ import '../../database/dao/gallery_image_dao.dart';
 import '../../exception/cancel_exception.dart';
 import '../../exception/eh_site_exception.dart';
 import '../../model/comic_info.dart';
-import '../../model/detail_page_info.dart';
 import '../../model/gallery.dart';
 import '../../model/gallery_detail.dart';
 import '../../model/gallery_image.dart';
+import '../../model/thumbnail_group.dart';
 import '../../network/eh_request.dart';
 import '../../pages/download/grid/mixin/grid_download_page_service_mixin.dart';
 import '../../utils/eh_executor.dart';
@@ -2005,6 +2005,11 @@ class GalleryDownloadInfo implements Comparable<GalleryDownloadInfo> {
   CancelToken cancelToken;
   List<GalleryThumbnail?> imageHrefs;
   Map<int, _GalleryPageAttempt>? _pageAttempts;
+
+  GalleryThumbnail? _thumbnailAt(int serialNo) {
+    final thumbnail = imageHrefs[serialNo];
+    return thumbnail != null && ThumbnailGroup.sourcePage(thumbnail.href) == (gid: gid, index: serialNo) ? thumbnail : null;
+  }
 
   /// Cover image (serialNo == 0), always resident. Loaded at startup from
   /// DB; used by list/grid/search pages. Other serialNos go through

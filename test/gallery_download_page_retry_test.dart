@@ -13,6 +13,7 @@ import 'package:get/get.dart';
 import 'package:jhentai/src/database/dao/gallery_dao.dart';
 import 'package:jhentai/src/database/dao/gallery_image_dao.dart';
 import 'package:jhentai/src/database/database.dart';
+import 'package:jhentai/src/model/gallery_thumbnail.dart';
 import 'package:jhentai/src/network/eh_request.dart';
 import 'package:jhentai/src/service/gallery_download/download_path_resolver.dart';
 import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
@@ -26,7 +27,10 @@ import 'package:path/path.dart' as path;
 // ignore: depend_on_referenced_packages
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
+import 'fixtures/linked_gallery_pages.dart';
+
 final _pagePng = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGOY/B8AAigBk9fAOzkAAAAASUVORK5CYII=');
+final _bluePng = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPQ8r34HwAENQJI6uOmaAAAAABJRU5ErkJggg==');
 const _wait = Duration(seconds: 8);
 
 void main() {
@@ -402,16 +406,17 @@ void main() {
   test('retries missing href, invalidates a 403 URL and ignores the old parser response', () async {
     final row = await fixture.insertGallery(10, 2);
     await fixture.addImage(row, 0, '/neighbor.jpg', complete: true);
+    final page = imagePagePath(2, gid: row.gid);
     final stale = fixture.network.hold(
       '/gallery/10?p=0',
-      utf8.encode(fixture.network.detailHtml(['/unexpected/0', '/unexpected/1'])),
+      utf8.encode(fixture.network.detailHtml([imageLink(1, gid: row.gid).url, imageLink(2, gid: row.gid).url])),
       type: ContentType.html,
       ignoreCancellation: true,
     );
-    fixture.network.replyHtml('/gallery/10?p=0', fixture.network.detailHtml(['/unexpected/0', '/image/1']));
-    fixture.network.replyHtml('/image/1', fixture.network.imageHtml('/expired.jpg'));
+    fixture.network.replyHtml('/gallery/10?p=0', fixture.network.detailHtml(['/unexpected/0', imageLink(2, gid: row.gid).url]));
+    fixture.network.replyHtml(page, fixture.network.imageHtml('/expired.jpg'));
     fixture.network.reply('/expired.jpg', [], status: HttpStatus.forbidden);
-    fixture.network.replyHtml('/image/1?nl=reload', fixture.network.imageHtml('/valid.jpg'));
+    fixture.network.replyHtml('$page?nl=reload', fixture.network.imageHtml('/valid.jpg'));
     final transfer = fixture.network.hold('/valid.jpg', [42]);
 
     await fixture.start();
@@ -426,12 +431,158 @@ void main() {
     await _until(() => gallery.downloadProgress.downloadStatus == DownloadStatus.downloaded);
     await fixture.service.executor.join(withWaiting: true);
 
-    expect(fixture.network.requests, ['/gallery/10?p=0', '/gallery/10?p=0', '/image/1', '/expired.jpg', '/image/1?nl=reload', '/valid.jpg']);
+    expect(fixture.network.requests, ['/gallery/10?p=0', '/gallery/10?p=0', page, '/expired.jpg', '$page?nl=reload', '/valid.jpg']);
     expect(gallery.imageHrefs[0], isNull);
-    expect(gallery.imageHrefs[1]?.href, endsWith('/image/1'));
+    expect(gallery.imageHrefs[1]?.href, imageLink(2, gid: row.gid).url);
     expect(gallery.downloadProgress.curCount, 2);
     expect(await fixture.page(row, 1).readAsBytes(), [42]);
     expect((await GalleryImageDao.selectImagesByGalleryId(10))[1].url, endsWith('/valid.jpg'));
+  });
+
+  test('ordinary sparse downloads leave a missing original untouched and fetch the known original once', () async {
+    downloadSetting.downloadTaskConcurrency.value = 1;
+    final row = await fixture.insertGallery(10, 12);
+    final completed = [
+      for (var page = 1; page <= row.pageCount; page++)
+        if (page != 3 && page != 9) await fixture.addImage(row, page - 1, '/body-$page.jpg', complete: true, hash: imageHash(page)),
+    ];
+    await fixture.page(row, 2).writeAsBytes([6, 1]);
+    final modified = await fixture.page(row, 2).lastModified();
+    const group = '/gallery/10?p=0';
+    final page9 = imagePagePath(9, gid: row.gid);
+    fixture.network.replyHtml(
+      group,
+      fixture.network.detailHtml([
+        imageLink(1, gid: row.gid).url,
+        imageLink(2, gid: row.gid).url,
+        imageLink(3, gid: 99).url,
+        page9,
+        imageLink(12, gid: row.gid).url,
+      ], count: row.pageCount),
+    );
+    fixture.network.replyHtml(page9, fixture.network.imageHtml('/body-9.jpg', hash: imageHash(9)));
+    fixture.network.reply('/body-9.jpg', _bluePng);
+
+    await fixture.start();
+    await _until(() => fixture.service.galleryDownloadInfos[row.gid]?.downloadProgress.curCount == 11);
+    await fixture.service.executor.join(withWaiting: true).timeout(_wait);
+    final gallery = fixture.service.galleryDownloadInfos[row.gid]!;
+    expect(fixture.network.requests, [group, page9, '/body-9.jpg']);
+    expect(fixture.network.detailCacheReads, [true]);
+    expect(await fixture.page(row, 2).readAsBytes(), [6, 1]);
+    expect(await fixture.page(row, 2).lastModified(), modified);
+    expect(await fixture.page(row, 8).readAsBytes(), _bluePng);
+    expect(gallery.imageHrefs[2], isNull);
+    expect(gallery.imageHrefs[8]?.href, page9);
+    expect(gallery.downloadProgress.hasDownloaded[2], isFalse);
+    expect(gallery.downloadProgress.curCount, 11);
+    expect(gallery.downloadProgress.downloadStatus, DownloadStatus.downloading);
+    final rows = await GalleryImageDao.selectImagesByGalleryId(row.gid);
+    expect(rows.where((image) => image.serialNo != 8), completed);
+    expect(rows.singleWhere((image) => image.serialNo == 8).imageHash, imageHash(9));
+    expect((await GalleryDao.selectGallery(row.gid))?.downloadStatusIndex, DownloadStatus.downloading.index);
+    await _until(() => fixture.metadata(row)?['downloadStatusIndex'] == DownloadStatus.downloading.index);
+    expect(fixture.stagingFiles, isEmpty);
+  });
+
+  test('a prioritized missing original stays retryable after a superseded group response', () async {
+    final row = await fixture.insertGallery(10, 12);
+    final completed = [
+      for (var page = 1; page <= row.pageCount; page++)
+        if (page != 3) await fixture.addImage(row, page - 1, '/body-$page.jpg', complete: true, hash: imageHash(page)),
+    ];
+    final target = fixture.page(row, 2);
+    final neighbor = fixture.page(row, 8);
+    await target.writeAsBytes([6, 1]);
+    await neighbor.writeAsBytes(_bluePng);
+    final targetTime = await target.lastModified();
+    final neighborTime = await neighbor.lastModified();
+    const group = '/gallery/10?p=0';
+    String html(List<int> pages) =>
+        fixture.network.detailHtml(pages.map((page) => imageLink(page, gid: row.gid).url), count: row.pageCount);
+    final stale = fixture.network.hold(group, utf8.encode(html([1, 2, 3, 9, 12])), type: ContentType.html, ignoreCancellation: true);
+    fixture.network.replyHtml(group, html([1, 2, 9, 12]));
+
+    await fixture.start();
+    await stale.arrived.future.timeout(_wait);
+    final gallery = fixture.service.galleryDownloadInfos[row.gid]!;
+    expect(await fixture.service.updateGroup(gallery, 'Before sparse retry'), isTrue);
+    await _until(() => fixture.metadata(row)?['groupName'] == 'Before sparse retry');
+    final before = await fixture.metadataFile(row).readAsBytes();
+    expect(fixture.service.retryIncompletePage(gallery, 2), DownloadPageRetryResult.queued);
+    expect(fixture.service.retryIncompletePage(gallery, 2), DownloadPageRetryResult.alreadyQueued);
+    await _until(() => fixture.network.requests.length == 2 && !fixture.service.isPageRetryInProgress(gallery, 2));
+    expect(stale.token?.isCancelled, isTrue);
+    stale.finish();
+    await stale.received.future.timeout(_wait);
+    await fixture.service.executor.join(withWaiting: true).timeout(_wait);
+
+    expect(fixture.network.requests, [group, group]);
+    expect(gallery.imageHrefs[2], isNull);
+    expect(gallery.imageHrefs[8], isNull);
+    expect(await target.readAsBytes(), [6, 1]);
+    expect(await target.lastModified(), targetTime);
+    expect(await neighbor.readAsBytes(), _bluePng);
+    expect(await neighbor.lastModified(), neighborTime);
+    expect(await GalleryImageDao.selectImagesByGalleryId(row.gid), completed);
+    expect(await fixture.metadataFile(row).readAsBytes(), before);
+    expect(gallery.downloadProgress.curCount, 11);
+    expect(gallery.downloadProgress.hasDownloaded[2], isFalse);
+    expect(gallery.downloadProgress.downloadStatus, DownloadStatus.downloading);
+    expect(fixture.stagingFiles, isEmpty);
+
+    final page3 = imagePagePath(3, gid: row.gid);
+    fixture.network.replyHtml(group, html([1, 2, 3, 9, 12]));
+    fixture.network.replyHtml(page3, fixture.network.imageHtml('/body-3.jpg', hash: imageHash(3)));
+    fixture.network.reply('/body-3.jpg', _pagePng);
+    expect(fixture.service.retryIncompletePage(gallery, 2), DownloadPageRetryResult.queued);
+    await _until(() => gallery.downloadProgress.downloadStatus == DownloadStatus.downloaded);
+    await fixture.service.executor.join(withWaiting: true).timeout(_wait);
+    expect(fixture.network.requests, [group, group, group, page3, '/body-3.jpg']);
+    expect(fixture.network.detailCacheReads, [true, false, false]);
+    expect(await target.readAsBytes(), _pagePng);
+    expect(await neighbor.readAsBytes(), _bluePng);
+    expect(await neighbor.lastModified(), neighborTime);
+    expect(gallery.downloadProgress.curCount, 12);
+    expect((await GalleryDao.selectGallery(row.gid))?.downloadStatusIndex, DownloadStatus.downloaded.index);
+    final repaired = (await GalleryImageDao.selectImagesByGalleryId(row.gid)).singleWhere((image) => image.serialNo == 2);
+    expect(repaired.imageHash, imageHash(3));
+    expect(repaired.downloadStatusIndex, DownloadStatus.downloaded.index);
+    await _until(() => fixture.metadata(row)?['downloadStatusIndex'] == DownloadStatus.downloaded.index);
+    expect(fixture.service.retryIncompletePage(gallery, 2), DownloadPageRetryResult.completed);
+    expect(fixture.stagingFiles, isEmpty);
+  });
+
+  test('prioritized retry can use a known original while thumbnail discovery is superseded', () async {
+    final row = await fixture.insertGallery(10, 12);
+    for (var page = 1; page <= row.pageCount; page++) {
+      if (page != 3) {
+        await fixture.addImage(row, page - 1, '/body-$page.jpg', complete: true);
+      }
+    }
+    const group = '/gallery/10?p=0';
+    final old = fixture.network.hold(
+      group,
+      utf8.encode(fixture.network.detailHtml([imageLink(9, gid: row.gid).url], count: row.pageCount)),
+      type: ContentType.html,
+      ignoreCancellation: true,
+    );
+    final page3 = imagePagePath(3, gid: row.gid);
+    fixture.network.replyHtml(page3, fixture.network.imageHtml('/body-3.jpg', hash: imageHash(3)));
+    fixture.network.reply('/body-3.jpg', _pagePng);
+    await fixture.start();
+    await old.arrived.future.timeout(_wait);
+    final gallery = fixture.service.galleryDownloadInfos[row.gid]!;
+    gallery.imageHrefs[2] = GalleryThumbnail(href: imageLink(3, gid: row.gid).url, isLarge: true, thumbUrl: '');
+    expect(fixture.service.retryIncompletePage(gallery, 2), DownloadPageRetryResult.queued);
+    await _until(() => gallery.downloadProgress.curCount == 12);
+    old.finish();
+    await fixture.service.executor.join(withWaiting: true).timeout(_wait);
+    expect(fixture.network.requests, [group, page3, '/body-3.jpg']);
+    expect(await fixture.page(row, 2).readAsBytes(), _pagePng);
+    expect(await fixture.page(row, 8).readAsBytes(), [30]);
+    expect(gallery.imageHrefs[8], isNull);
+    expect(fixture.stagingFiles, isEmpty);
   });
 
   test('moves one waiting page ahead without exceeding the queue concurrency', () async {
@@ -463,8 +614,8 @@ void main() {
     await fixture.addImage(row, 0, '/old.jpg');
     final old = fixture.network.hold('/old.jpg', [1, 2], sendFirstByte: true, ignoreCancellation: true);
     final replacement = fixture.network.hold('/old.jpg', [3, 4], sendFirstByte: true, ignoreCancellation: true);
-    fixture.network.replyHtml('/gallery/10?p=0', fixture.network.detailHtml(['/image/0']));
-    fixture.network.replyHtml('/image/0', fixture.network.imageHtml('/recreated.jpg'));
+    fixture.network.replyHtml('/gallery/10?p=0', fixture.network.detailHtml([imageLink(1, gid: row.gid).url]));
+    fixture.network.replyHtml(imagePagePath(1, gid: row.gid), fixture.network.imageHtml('/recreated.jpg'));
     fixture.network.reply('/recreated.jpg', [90]);
 
     await fixture.start();
@@ -540,8 +691,9 @@ void main() {
     final row = await fixture.insertGallery(10, 2, status: DownloadStatus.downloaded);
     final neighbor = await fixture.addImage(row, 0, '/neighbor.jpg', complete: true);
     await fixture.addImage(row, 1, '/old.jpg', complete: true);
-    fixture.network.replyHtml('/gallery/10?p=0', fixture.network.detailHtml(['/image/0', '/image/1']));
-    fixture.network.replyHtml('/image/1', fixture.network.imageHtml('/new.jpg'));
+    final page = imagePagePath(2, gid: row.gid);
+    fixture.network.replyHtml('/gallery/10?p=0', fixture.network.detailHtml([imageLink(1, gid: row.gid).url, imageLink(2, gid: row.gid).url]));
+    fixture.network.replyHtml(page, fixture.network.imageHtml('/new.jpg'));
     fixture.network.reply('/new.jpg', [31]);
 
     await fixture.start();
@@ -549,7 +701,7 @@ void main() {
     await fixture.service.reDownloadImage(10, 1);
     await _until(() => gallery.downloadProgress.downloadStatus == DownloadStatus.downloaded);
     expect(gallery.downloadProgress.curCount, 2);
-    expect(fixture.network.requests, ['/gallery/10?p=0', '/image/1', '/new.jpg']);
+    expect(fixture.network.requests, ['/gallery/10?p=0', page, '/new.jpg']);
     expect(await fixture.page(row, 0).readAsBytes(), [30]);
     expect(await fixture.page(row, 1).readAsBytes(), [31]);
     expect((await GalleryImageDao.selectImagesByGalleryId(10)).first, neighbor);
@@ -715,6 +867,7 @@ class _LoopbackGallery extends EHRequest {
   final HttpServer _server;
   final Dio _client = Dio(BaseOptions(connectTimeout: const Duration(seconds: 3), receiveTimeout: const Duration(seconds: 5)));
   final List<String> requests = [];
+  final detailCacheReads = <bool>[];
   final Map<String, Queue<Future<void> Function(HttpResponse)>> _handlers = {};
   final Map<String, Queue<_HeldResponse?>> _clientHolds = {};
   final List<_HeldResponse> _holds = [];
@@ -728,17 +881,17 @@ class _LoopbackGallery extends EHRequest {
 
   String get origin => 'http://127.0.0.1:${_server.port}';
 
-  String detailHtml(List<String> pages) => '''
-<div class="gtb"><div class="gpc">Showing 1 - ${pages.length} of ${pages.length} images</div></div>
+  String detailHtml(Iterable<String> pages, {int? count}) => '''
+<div class="gtb"><div class="gpc">Showing 1 - ${count ?? pages.length} of ${count ?? pages.length} images</div></div>
 <table class="ptt"><tbody><tr><td>prev</td><td class="ptds"><a>1</a></td><td>next</td></tr></tbody></table>
 <div id="gdt">
-  ${pages.map((page) => '<div class="gdtm"><div><a href="$origin$page"></a></div></div>').join()}
+  ${pages.map((href) => '<div class="gdtm"><div><a href="$href"></a></div></div>').join()}
 </div>
 ''';
 
-  String imageHtml(String image) => '''
+  String imageHtml(String image, {String hash = 'synthetic'}) => '''
 <img id="img" src="$origin$image" style="height:10px;width:10px">
-<div id="i6"><div><a href="?f_shash=synthetic" id="first"></a></div></div>
+<div id="i6"><div><a href="?f_shash=$hash" id="first"></a></div></div>
 <a id="loadfail" onclick="return nl('reload')"></a>
 ''';
 
@@ -829,6 +982,7 @@ class _LoopbackGallery extends EHRequest {
     if (parser == EHSpiderParser.detailPage2GalleryAndDetailAndApikey) {
       throw UnsupportedError('ComicInfo uses separate network work');
     }
+    detailCacheReads.add(useCacheIfAvailable);
     final uri = Uri.parse(galleryUrl).replace(queryParameters: {'p': '$thumbnailsPageIndex'});
     final held = _takeClientHold(uri);
     held?.token = cancelToken;
@@ -845,7 +999,8 @@ class _LoopbackGallery extends EHRequest {
     bool useCacheIfAvailable = true,
     required HtmlParser<T> parser,
   }) async {
-    final response = await _client.get<String>(href, queryParameters: {if (reloadKey != null) 'nl': reloadKey}, cancelToken: cancelToken);
+    final response = await _client.get<String>('$origin${Uri.parse(href).path}',
+        queryParameters: {if (reloadKey != null) 'nl': reloadKey}, cancelToken: cancelToken);
     return parser(response.headers, response.data);
   }
 

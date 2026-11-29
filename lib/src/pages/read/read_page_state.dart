@@ -122,9 +122,7 @@ class ReadPageState with ScrollStatusListerState {
     thumbnails = List.generate(readPageInfo.pageCount, (_) => null, growable: true);
 
     if (readPageInfo.mode == ReadMode.online) {
-      for (final group in thumbnailGroups.loaded) {
-        addThumbnails(group.images);
-      }
+      addThumbnails(thumbnailGroups.loadedImages);
       addThumbnails(readPageInfo.resolvedThumbnails ?? const []);
     }
 

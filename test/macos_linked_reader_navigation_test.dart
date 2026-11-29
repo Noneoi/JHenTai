@@ -47,6 +47,7 @@ import 'package:jhentai/src/setting/advanced_setting.dart';
 import 'package:jhentai/src/setting/eh_setting.dart';
 import 'package:jhentai/src/setting/preference_setting.dart';
 import 'package:jhentai/src/setting/read_setting.dart';
+import 'package:jhentai/src/setting/site_setting.dart';
 import 'package:jhentai/src/setting/style_setting.dart';
 import 'package:jhentai/src/setting/user_setting.dart';
 import 'package:jhentai/src/utils/eh_spider_parser.dart';
@@ -533,6 +534,101 @@ void main() {
     await _back(tester, Routes.details);
   }, variant: mac, skip: !Platform.isMacOS);
 
+  for (final (before, after, page, groups) in [
+    ([20, 40, 60, 80, 100, 120], [40, 80, 120], 30, [0, 1, 0]),
+    ([40, 80, 120], [20, 40, 60, 80, 100, 120], 50, [0, 1, 2]),
+    ([20, 40, 60, 80, 100, 120], [21, 42, 63, 84, 105, 120], 21, [0, 1, 0]),
+  ]) {
+    testWidgets(
+      'details resume P$page when the site changes groups from ${before.first} to ${after.first}',
+      (tester) => withDatabaseClock(tester, () async {
+        const gallery = GalleryUrl(isEH: true, gid: 42, token: galleryToken);
+        final previousSize = SiteSetting.thumbnailsCountPerPage.value;
+        addTearDown(() => SiteSetting.thumbnailsCountPerPage.value = previousSize);
+        SiteSetting.thumbnailsCountPerPage.value = before.first;
+        var ends = before;
+        site.detailOverride = (gallery, group) => detailPageHtml(gallery, pages: 120, group: group, groupEnds: ends);
+        await _mount(tester, desktop: true);
+        await localConfigService.write(configKey: ConfigEnum.readIndexRecord, subConfigKey: '42', value: '${page - 1}');
+        toRoute(Routes.details, arguments: const DetailsPageArgument(galleryUrl: gallery));
+        final resume = find.text('P$page');
+        await pumpUntil(tester, () => resume.evaluate().isNotEmpty);
+        await _frames(tester);
+        await tester.ensureVisible(resume);
+        final detail = DetailsPageLogic.current!.state.galleryDetails!;
+        final first = detail.thumbnailGroup(0)!.imageAt(0)!;
+        ends = after;
+        SiteSetting.thumbnailsCountPerPage.value = after.first;
+        await tester.tap(resume);
+        await pumpUntil(tester, () => find.byType(ReadPage).evaluate().isNotEmpty);
+        final reader = Get.find<ReadPageLogic>()..executor.rate = null;
+        await pumpUntil(tester, () => reader.state.images[page - 1] != null);
+        _expectReader(tester, page, ReadMode.online);
+        for (final original in [page - 1, page, page + 1]) {
+          reader.jump2ImageIndex(original - 1);
+          await pumpUntil(tester, () => reader.state.images[original - 1] != null);
+          expect(reader.state.images[original - 1]!.url, endsWith('/image-$original.png'));
+          expect(reader.state.thumbnails[original - 1]!.href, imageLink(original).url);
+          expect(site.imageRequests.where((href) => href == imageLink(original).url), hasLength(1));
+        }
+        expect(site.detailGroups, groups);
+        expect(site.detailCacheReads, [true, true, false]);
+        // Changing group bounds preserves confirmed links, including ones outside the newly fetched groups.
+        expect(detail.thumbnailGroups.loadedImages.firstWhere((image) => image.imageIndex == 0).thumbnail, first);
+        await _back(tester, Routes.read);
+        await _back(tester, Routes.details);
+      }),
+      variant: mac,
+      skip: !Platform.isMacOS,
+    );
+  }
+
+  testWidgets(
+    'the visible parse retry follows a new layout and can retry a page still absent from that layout',
+    (tester) => withDatabaseClock(tester, () async {
+      const gallery = GalleryUrl(isEH: true, gid: 42, token: galleryToken);
+      var ends = [40, 80, 120];
+      var present = {for (var page = 1; page <= 40; page++) if (page != 30) page};
+      site.detailOverride = (gallery, group) => detailPageHtml(gallery, pages: 120, group: group, groupEnds: ends, visiblePages: present);
+      await _mount(tester, desktop: true);
+      await localConfigService.write(configKey: ConfigEnum.readIndexRecord, subConfigKey: '42', value: '29');
+      toRoute(Routes.details, arguments: const DetailsPageArgument(galleryUrl: gallery));
+      final resume = find.text('P30');
+      await pumpUntil(tester, () => resume.evaluate().isNotEmpty);
+      await _frames(tester);
+      await tester.ensureVisible(resume);
+      ends = [20, 40, 60, 80, 100, 120];
+      await tester.tap(resume);
+      await pumpUntil(tester, () => find.byType(ReadPage).evaluate().isNotEmpty);
+      final reader = Get.find<ReadPageLogic>()..executor.rate = null;
+      final error = find.text('parsePageFailed'.tr).hitTestable();
+      await pumpUntil(tester, () => error.evaluate().isNotEmpty);
+      expect(site.detailGroups, [0]);
+      final known = reader.state.thumbnails[8];
+      expect(known?.href, imageLink(9).url);
+
+      await tester.tap(error);
+      await pumpUntil(tester, () => site.detailGroups.length == 3 && error.evaluate().isNotEmpty);
+      expect(site.detailGroups, [0, 0, 1]);
+      expect(site.imageRequests, isNot(contains(imageLink(30).url)));
+      expect(reader.state.thumbnails[8]?.href, known?.href);
+      expect(reader.state.images[29], isNull);
+      _expectReader(tester, 30, ReadMode.online);
+
+      present = {...present, 30};
+      await tester.tap(error);
+      await pumpUntil(tester, () => reader.state.images[29] != null);
+      expect(site.detailGroups, [0, 0, 1, 1]);
+      expect(site.detailCacheReads, [true, false, false, false]);
+      expect(reader.state.images[29]!.url, endsWith('/image-30.png'));
+      expect(site.imageRequests.where((href) => href == imageLink(30).url), hasLength(1));
+      await _back(tester, Routes.read);
+      await _back(tester, Routes.details);
+    }),
+    variant: mac,
+    skip: !Platform.isMacOS,
+  );
+
   testWidgets(
       'cover and read label use the actual copy length and strictly stored original index',
       (tester) => withDatabaseClock(tester, () async {
@@ -962,6 +1058,7 @@ class _OfflineSite extends EHRequest {
   final imageRequests = <String>[];
   final detailSites = <bool>[];
   final detailGroups = <int>[];
+  final detailCacheReads = <bool>[];
   final detailGids = <int>[];
   final holdImage = <String, Completer<void>>{};
   Completer<void>? holdDetail;
@@ -989,6 +1086,7 @@ class _OfflineSite extends EHRequest {
     final gallery = GalleryUrl.parse(galleryUrl);
     detailSites.add(gallery.isEH);
     detailGroups.add(thumbnailsPageIndex);
+    detailCacheReads.add(useCacheIfAvailable);
     detailGids.add(gallery.gid);
     if (rejectEh && gallery.isEH) {
       throw EHSiteException(type: EHSiteExceptionType.galleryDeleted, message: 'Unavailable on EH');

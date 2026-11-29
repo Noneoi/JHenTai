@@ -11,6 +11,8 @@ String imageHash(int page) => imageKey(page).padRight(40, 'a');
 GalleryImagePageUrl imageLink(int page, {int gid = 42, bool isEH = true}) =>
     GalleryImagePageUrl(isEH: isEH, gid: gid, imageToken: imageKey(page), pageNo: page);
 
+String imagePagePath(int page, {int gid = 42}) => Uri.parse(imageLink(page, gid: gid).url).path;
+
 String imagePageHtml(GalleryImagePageUrl link, {int? galleryGid, int? shownPage, int? hashPage}) {
   final gallery = GalleryUrl(isEH: link.isEH, gid: galleryGid ?? link.gid, token: galleryToken);
   return '''

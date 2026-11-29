@@ -39,6 +39,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 // ignore: depend_on_referenced_packages
 import 'package:wakelock_plus_platform_interface/wakelock_plus_platform_interface.dart';
 
+import 'fixtures/linked_gallery_pages.dart';
 import 'fixtures/pump_io.dart';
 
 const _gid = 42;
@@ -208,6 +209,7 @@ void main() {
   }
 
   Finder button() => find.widgetWithText(OutlinedButton, 'retryDownloadPage'.tr);
+  final page4 = imagePagePath(4, gid: _gid);
   bool enabled(WidgetTester tester) => tester.widget<OutlinedButton>(button()).onPressed != null;
   Future<void> press(WidgetTester tester, LogicalKeyboardKey key) async {
     final label = find.descendant(of: button(), matching: find.byType(Text));
@@ -251,17 +253,17 @@ void main() {
 
             await site.reply(tester, '/gallery', utf8.encode(site.galleryHtml), ContentType.html);
             for (var failure = 1; failure <= 2; failure++) {
-              await site.wait(tester, '/image/3', failure);
-              await site.reply(tester, '/image/3', utf8.encode(site.imageHtml), ContentType.html);
+              await site.wait(tester, page4, failure);
+              await site.reply(tester, page4, utf8.encode(site.imageHtml), ContentType.html);
               await site.wait(tester, '/file/3.png', failure);
               await site.reply(tester, '/file/3.png', [], ContentType.text, status: HttpStatus.forbidden);
             }
-            await site.wait(tester, '/image/3', 3);
+            await site.wait(tester, page4, 3);
             expect(find.text('Parsing URL'), findsOneWidget);
             expect(enabled(tester), isTrue);
             await tester.tap(button(), kind: PointerDeviceKind.mouse);
-            await site.wait(tester, '/image/3', 4);
-            await site.reply(tester, '/image/3', utf8.encode(site.imageHtml), ContentType.html);
+            await site.wait(tester, page4, 4);
+            await site.reply(tester, page4, utf8.encode(site.imageHtml), ContentType.html);
             await site.wait(tester, '/file/3.png', 3);
             await site.reply(tester, '/file/3.png', utf8.encode('You have reached the image limit, and do not have sufficient GP to buy a download quota.'),
                 ContentType.html);
@@ -289,7 +291,7 @@ void main() {
             expect(gallery.imageAtSync(2), same(neighbor));
             expect(neighborFile.readAsBytesSync(), _png);
             expect(neighborFile.lastModifiedSync(), modified);
-            expect(site.requests.map((r) => r.uri.path).toSet(), {'/gallery', '/image/3', '/file/3.png'});
+            expect(site.requests.map((r) => r.uri.path).toSet(), {'/gallery', page4, '/file/3.png'});
             await closeReader(tester);
             expect(tester.takeException(), isNull);
           }),
@@ -360,8 +362,8 @@ void main() {
       await closeReader(tester);
       expect(service.isPageRetryInProgress(gallery, 3), isTrue);
       await site.reply(tester, '/gallery', utf8.encode(site.galleryHtml), ContentType.html);
-      await site.wait(tester, '/image/3', 1);
-      await site.reply(tester, '/image/3', utf8.encode(site.imageHtml), ContentType.html);
+      await site.wait(tester, page4, 1);
+      await site.reply(tester, page4, utf8.encode(site.imageHtml), ContentType.html);
       await site.wait(tester, '/file/3.png', 1);
       await site.reply(tester, '/file/3.png', _png, ContentType('image', 'png'));
       await pumpUntil(tester, () => gallery.downloadProgress.downloadStatus == DownloadStatus.downloaded && gallery.images == null);
@@ -386,7 +388,7 @@ class _ReaderSite extends EHRequest {
   String get galleryHtml => '''
 <div class="gtb"><div class="gpc">Showing 1 - 4 of 4 images</div></div>
 <table class="ptt"><tr><td>prev</td><td class="ptds"><a>1</a></td><td>next</td></tr></table>
-<div id="gdt">${List.generate(4, (i) => '<div class="gdtm"><div><a href="$origin/image/$i"></a></div></div>').join()}</div>
+<div id="gdt">${List.generate(4, (i) => '<div class="gdtm"><div><a href="${imageLink(i + 1, gid: _gid).url}"></a></div></div>').join()}</div>
 ''';
   String get imageHtml => '''
 <img id="img" src="$origin/file/3.png" style="height:10px;width:10px">
@@ -421,7 +423,7 @@ class _ReaderSite extends EHRequest {
   @override
   Future<T> requestImagePage<T>(String href,
       {String? reloadKey, CancelToken? cancelToken, bool useCacheIfAvailable = true, required HtmlParser<T> parser}) async {
-    final response = await client.get<String>(href, cancelToken: cancelToken);
+    final response = await client.get<String>('$origin${Uri.parse(href).path}', cancelToken: cancelToken);
     return parser(response.headers, response.data);
   }
 

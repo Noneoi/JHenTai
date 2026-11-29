@@ -28,7 +28,7 @@ class DetailsPageState with Scroll2TopStateMixin {
   int nextPageIndexToLoadThumbnails = 1;
   final List<NumberedThumbnail> additionalThumbnails = [];
 
-  List<NumberedThumbnail> get _firstThumbnails => galleryDetails?.thumbnailGroup(0)?.images ?? const [];
+  List<NumberedThumbnail> get _firstThumbnails => galleryDetails?.thumbnailGroups.previewImages ?? const [];
 
   int get previewThumbnailCount => _firstThumbnails.length + additionalThumbnails.length;
 

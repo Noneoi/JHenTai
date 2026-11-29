@@ -77,18 +77,18 @@ Future<LinkedDetailsPageArgument?> resolveGalleryImageLink(GalleryImagePageUrl l
     return null;
   }
 
-  final group = download != null
-      ? detail.thumbnailGroup(0)
-      : await detail.thumbnailGroups.resolve(index, SiteSetting.thumbnailsCountPerPage.value, (groupIndex) async {
+  final thumbnail = download != null
+      ? detail.thumbnailGroup(0)?.imageAt(index)
+      : await detail.thumbnailGroups.resolve(index, SiteSetting.thumbnailsCountPerPage.value, (groupIndex, {required refresh}) async {
           final response = await ehRequest.requestDetailPage<DetailPageInfo>(
             galleryUrl: detail.galleryUrl.url,
             thumbnailsPageIndex: groupIndex,
+            useCacheIfAvailable: !refresh,
             parser: EHSpiderParser.detailPage2RangeAndThumbnails,
             cancelToken: cancelToken,
           );
           return cancelToken.isCancelled ? null : response;
         });
-  final thumbnail = group?.imageAt(index);
   if (cancelToken.isCancelled || (thumbnail == null ? download == null : !link.matchesThumbnail(thumbnail))) {
     return null;
   }

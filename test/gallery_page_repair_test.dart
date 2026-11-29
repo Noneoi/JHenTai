@@ -28,6 +28,8 @@ import 'package:path/path.dart' as path;
 // ignore: depend_on_referenced_packages
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
+import 'fixtures/linked_gallery_pages.dart';
+
 const _gid = 5521;
 const _healthy = [1, 10, 100];
 final _newImage = base64Decode(
@@ -169,7 +171,7 @@ void main() {
     expect(repair.status, GalleryRepairResultStatus.completed);
     expect(repair.restoredPageNumbers, [2]);
     expect(repair.verification?.issues, isEmpty);
-    expect(network.requests, ['/gallery?p=0', '/image/1', '/fullimg.php?page=1']);
+    expect(network.requests, ['/gallery?p=0', imagePagePath(2, gid: _gid), '/fullimg.php?page=1']);
     final repairedHash = sha256.convert(network.imageBytes);
     expect(await _fileHash(page(directory, 1)), repairedHash);
 
@@ -511,7 +513,7 @@ void main() {
     expect(result.failedPageNumbers, isEmpty);
     expect(result.verification?.issues, isEmpty);
     expect(progress, [(0, null, 3), (1, 2, 3), (2, 4, 3), (3, 5, 3)]);
-    expect(network.requests, ['/fullimg.php?page=1', '/gallery?p=0', '/image/3', '/fullimg.php?page=3']);
+    expect(network.requests, ['/fullimg.php?page=1', '/gallery?p=0', imagePagePath(4, gid: _gid), '/fullimg.php?page=3']);
 
     for (final serial in [1, 3]) {
       expect(await page(directory, serial).readAsBytes(), _newImage);
@@ -531,6 +533,29 @@ void main() {
     expect(gallery.tasks, isEmpty);
     expect((await service.repairGalleryPages(check)).status, GalleryRepairResultStatus.alreadyUsed);
     expect(directory.listSync().where((entry) => path.basename(entry.path).startsWith('.jhentai-repair-')), isEmpty);
+  }, skip: !Platform.isMacOS);
+
+  test('repair selects only requested originals from a sparse thumbnail group', () async {
+    final row = await insertGallery(pages: 12);
+    final directory = await createDirectory(row);
+    network.visiblePages = {1, 2, 9, 12};
+    for (var serial = 0; serial < row.pageCount; serial++) {
+      if (serial != 2 && serial != 8) {
+        await addRow(directory, serial);
+        await page(directory, serial).writeAsBytes(_healthy);
+      }
+    }
+    await service.doInitBean();
+    final gallery = service.galleries.single;
+    final result = await service.repairGalleryPages(await service.checkGalleryRepair(gallery));
+    expect(result.restoredPageNumbers, [9]);
+    expect(result.failedPageNumbers, [3]);
+    expect(network.requests, ['/gallery?p=0', '/gallery?p=0', imagePagePath(9, gid: _gid), '/fullimg.php?page=8']);
+    expect(await page(directory, 2).exists(), isFalse);
+    expect(await page(directory, 8).readAsBytes(), _newImage);
+    final rows = await GalleryImageDao.selectImagesByGalleryId(_gid);
+    expect(rows.any((entry) => entry.serialNo == 2), isFalse);
+    expect(rows.singleWhere((entry) => entry.serialNo == 8).imageHash, imageHash(9));
   }, skip: !Platform.isMacOS);
 
   test('uses genuine cached image bytes and refetches empty and error entries', () async {
@@ -587,7 +612,7 @@ void main() {
       (4, GalleryRepairIssueKind.missing),
     ]);
     expect(network.requests.where((request) => request == '/fullimg.php?page=1'), hasLength(2));
-    expect(network.requests, contains('/image/1'));
+    expect(network.requests, contains(imagePagePath(2, gid: _gid)));
     expect(network.requests.where((request) => request == '/fullimg.php?page=2'), hasLength(1));
     expect(await GalleryImageDao.selectImagesByGalleryId(_gid), rows);
     expect(await metadata.readAsString(), snapshot);
@@ -954,6 +979,7 @@ class _LoopbackImages extends EHRequest {
   final Map<String, String?> invalid = {};
   final Map<String, _HeldImage> _held = {};
   int pages = 0;
+  Set<int>? visiblePages;
   List<int> imageBytes = _newImage;
 
   static Future<_LoopbackImages> start() async => _LoopbackImages(await HttpServer.bind(InternetAddress.loopbackIPv4, 0));
@@ -999,15 +1025,19 @@ class _LoopbackImages extends EHRequest {
 <div class="gtb"><div class="gpc">Showing 1 - $pages of $pages images</div></div>
 <table class="ptt"><tbody><tr><td>prev</td><td class="ptds"><a>1</a></td><td>next</td></tr></tbody></table>
 <div id="gdt">
-  ${List.generate(pages, (page) => '<div class="gdtm"><div><a href="$origin/image/$page"></a></div></div>').join()}
+  ${[
+        for (var page = 1; page <= pages; page++)
+          if (visiblePages?.contains(page) ?? true) '<div class="gdtm"><div><a href="${imageLink(page, gid: _gid).url}"></a></div></div>',
+      ].join()}
 </div>
 ''');
-    } else if (request.uri.path.startsWith('/image/')) {
-      final serial = request.uri.pathSegments.last;
+    } else if (request.uri.path.startsWith('/s/')) {
+      final original = int.parse(request.uri.pathSegments.last.split('-').last);
+      final serial = original - 1;
       response.headers.contentType = ContentType.html;
       response.write('''
 <img id="img" src="$origin/regular/$serial.jpg" style="height:10px;width:10px">
-<div id="i6"><div><a href="?f_shash=synthetic" id="first"></a></div>
+<div id="i6"><div><a href="?f_shash=${imageHash(original)}" id="first"></a></div>
 <div><a href="$origin/fullimg.php?page=$serial">10 x 10</a></div></div>
 <a id="loadfail" onclick="return nl('synthetic-key')"></a>
 ''');
@@ -1046,7 +1076,8 @@ class _LoopbackImages extends EHRequest {
     bool useCacheIfAvailable = true,
     required HtmlParser<T> parser,
   }) async {
-    final response = await _dio.get<String>(href, queryParameters: {if (reloadKey != null) 'nl': reloadKey}, cancelToken: cancelToken);
+    final response = await _dio.get<String>('$origin${Uri.parse(href).path}',
+        queryParameters: {if (reloadKey != null) 'nl': reloadKey}, cancelToken: cancelToken);
     return parser(response.headers, response.data);
   }
 

@@ -212,52 +212,85 @@ class _GalleryDownloadTaskRunner {
 
   Future<_GalleryPageStage?> _parseHref(_GalleryPageAttempt attempt) async {
     final serialNo = attempt.serialNo;
-    final requestPageIndex = serialNo ~/ gallery.thumbnailsCountPerPage;
-    final DetailPageInfo detail;
+    if (gallery._thumbnailAt(serialNo) != null) {
+      return _GalleryPageStage.url;
+    }
+    int? requestedGroup;
+    GalleryThumbnail? thumbnail;
     try {
-      detail = await retry(
-        () => ehRequest.requestDetailPage(
-          galleryUrl: gallery.galleryUrl,
-          thumbnailsPageIndex: requestPageIndex,
-          cancelToken: attempt.cancelToken,
-          parser: EHSpiderParser.detailPage2RangeAndThumbnails,
-        ),
-        retryIf: (e) => _isCurrent(attempt) && _canRetryRequest(e),
-        onRetry: (e) => log.download('Parse image hrefs failed, retry. Reason: ${(e as DioException).errorMsg}'),
-        maxAttempts: _maxRetryTimes,
+      thumbnail = await GalleryThumbnailGroups(gallery.gid, gallery.pageCount).resolve(
+        serialNo,
+        gallery.thumbnailsCountPerPage,
+        (index, {required refresh}) async {
+          if (!_isCurrent(attempt)) {
+            return null;
+          }
+          requestedGroup = index;
+          final info = await retry(
+            () => ehRequest.requestDetailPage(
+              galleryUrl: gallery.galleryUrl,
+              thumbnailsPageIndex: index,
+              useCacheIfAvailable: !refresh,
+              cancelToken: attempt.cancelToken,
+              parser: EHSpiderParser.detailPage2RangeAndThumbnails,
+            ),
+            retryIf: (e) => _isCurrent(attempt) && _canRetryRequest(e),
+            onRetry: (e) => log.download('Parse image hrefs failed, retry. Reason: ${(e as DioException).errorMsg}'),
+            maxAttempts: _maxRetryTimes,
+          );
+          return _isCurrent(attempt) ? info : null;
+        },
+        refreshMissing: attempt.prioritized || attempt.refreshUrl,
+        onLoaded: (group, info) {
+          if (!_isCurrent(attempt)) {
+            return;
+          }
+          final size = info.thumbnailsCountPerPage;
+          if (size > 0) {
+            gallery.thumbnailsCountPerPage = size;
+          }
+          for (final image in group.images) {
+            if (image.imageIndex == serialNo) {
+              gallery.imageHrefs[serialNo] = image.thumbnail;
+            } else if (!attempt.prioritized) {
+              gallery.imageHrefs[image.imageIndex] ??= image.thumbnail;
+            }
+          }
+        },
       );
     } on DioException catch (e) {
       return _canRetryRequest(e) ? _continueInBackground(attempt, _GalleryPageStage.href) : null;
     } on EHSiteException catch (e) {
       return _pause(attempt, pauseAll: e.shouldPauseAllDownloadTasks, message: e.message);
+    } on FormatException catch (error) {
+      if (_isCurrent(attempt)) {
+        log.download('Parse image href failed for gallery ${gallery.gid}, page ${serialNo + 1}: $error');
+      }
     }
 
     if (!_isCurrent(attempt)) {
       return null;
     }
-
-    // A gallery can use a different thumbnail page size than the default.
-    final previousPageSize = gallery.thumbnailsCountPerPage;
-    final pageSize = detail.thumbnailsCountPerPage;
-    if (pageSize > 0) {
-      gallery.thumbnailsCountPerPage = pageSize;
+    if (thumbnail != null || gallery._thumbnailAt(serialNo) != null) {
+      return _GalleryPageStage.url;
     }
-    for (int offset = 0; offset < detail.thumbnails.length; offset++) {
-      final index = detail.imageNoFrom + offset;
-      if (index >= 0 && index < gallery.pageCount && index <= detail.imageNoTo && (!attempt.prioritized || index == serialNo)) {
-        gallery.imageHrefs[index] = detail.thumbnails[offset];
-      }
+    if (requestedGroup case final index?) {
+      await ehRequest.removeCacheByGalleryUrlAndPage(gallery.galleryUrl, index);
     }
-    if (gallery.imageHrefs[serialNo] == null) {
-      await ehRequest.removeCacheByGalleryUrlAndPage(gallery.galleryUrl, requestPageIndex);
-      return previousPageSize != gallery.thumbnailsCountPerPage ? _GalleryPageStage.href : _continueInBackground(attempt, _GalleryPageStage.href);
+    // A valid response can omit this original page. A later retry can fetch it again.
+    if (_isCurrent(attempt) && attempt.prioritized) {
+      toast('downloadPageUnavailable'.tr);
     }
-    return _GalleryPageStage.url;
+    return null;
   }
 
   Future<_GalleryPageStage?> _parseUrl(_GalleryPageAttempt attempt) async {
     final serialNo = attempt.serialNo;
-    final thumbnail = gallery.imageHrefs[serialNo]!;
+    final thumbnail = gallery._thumbnailAt(serialNo);
+    if (thumbnail == null) {
+      gallery.imageHrefs[serialNo] = null;
+      return _GalleryPageStage.href;
+    }
     if (gallery.oldVersionGalleryUrl != null && await _service._upgradeMigrator.tryCopyImage(this, attempt, thumbnail.originImageHash)) {
       return null;
     }
@@ -271,6 +304,7 @@ class _GalleryDownloadTaskRunner {
         () => _requestImageForDownload(
           thumbnail,
           serialNo,
+          galleryUrl: gallery.galleryUrl,
           reloadKey: attempt.reloadKey,
           cancelToken: attempt.cancelToken,
           useCacheIfAvailable: !(attempt.refreshUrl || attempt.prioritized),
@@ -284,7 +318,7 @@ class _GalleryDownloadTaskRunner {
       return _canRetryRequest(e) ? _continueInBackground(attempt, _GalleryPageStage.url) : null;
     } on EHParseException catch (e) {
       if (_isCurrent(attempt)) {
-        unawaited(ehRequest.removeCacheByUrl(thumbnail.replacedMPVHref(serialNo + 1)));
+        unawaited(ehRequest.removeCacheByUrl(thumbnail.replacedMPVHref(serialNo + 1, galleryUrl: gallery.galleryUrl)));
       }
       return _pause(attempt, pauseAll: e.shouldPauseAllDownloadTasks, message: e.message.tr);
     } on EHSiteException catch (e) {
@@ -318,12 +352,13 @@ class _GalleryDownloadTaskRunner {
   static Future<GalleryImage> _requestImageForDownload(
     GalleryThumbnail thumbnail,
     int serialNo, {
+    required String galleryUrl,
     required CancelToken cancelToken,
     required bool useCacheIfAvailable,
     String? reloadKey,
   }) =>
       ehRequest.requestImagePage(
-        thumbnail.replacedMPVHref(serialNo + 1),
+        thumbnail.replacedMPVHref(serialNo + 1, galleryUrl: galleryUrl),
         reloadKey: reloadKey,
         cancelToken: cancelToken,
         useCacheIfAvailable: useCacheIfAvailable,
