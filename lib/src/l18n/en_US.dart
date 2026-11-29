@@ -120,6 +120,8 @@ class en_US {
       'refreshGalleryFailed': 'Refresh Gallery Failed',
       'tabBarSetting': 'TabBar Setting',
       'jumpPageTo': 'Jump Page To',
+      'previousThumbnailGroup': 'Previous group',
+      'nextThumbnailGroup': 'Next group',
       'range': 'Range',
       'current': 'Current',
       'galleryUrlDetected': 'Found Gallery Url in Clipboard',

@@ -92,9 +92,13 @@ class ReadPageState with ScrollStatusListerState {
         thumbnails.setRange(0, first.length, first);
         thumbnailsCountPerPage = first.length;
       }
-      final linked = readPageInfo.linkedThumbnailGroup;
-      if (linked != null) {
-        thumbnails.setRange(linked.imageNoFrom, linked.imageNoTo + 1, linked.thumbnails);
+      final resolved = readPageInfo.resolvedThumbnails;
+      if (resolved != null) {
+        for (final image in resolved) {
+          if (image.imageIndex >= 0 && image.imageIndex < thumbnails.length) {
+            thumbnails[image.imageIndex] = image.thumbnail;
+          }
+        }
       }
     }
 

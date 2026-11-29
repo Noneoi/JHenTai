@@ -120,6 +120,8 @@ class ko_KR {
       'refreshGalleryFailed': '갤러리 새로고침 실패',
       'tabBarSetting': '탭 바 설정',
       'jumpPageTo': '페이지 이동: ',
+      'previousThumbnailGroup': '이전 그룹',
+      'nextThumbnailGroup': '다음 그룹',
       'range': '범위',
       'current': '현재',
       'galleryUrlDetected': '클립보드에서 갤러리 URL을 찾았습니다.',

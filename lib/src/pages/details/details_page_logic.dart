@@ -54,7 +54,6 @@ import '../../exception/eh_site_exception.dart';
 import '../../mixin/scroll_to_top_logic_mixin.dart';
 import '../../mixin/scroll_to_top_state_mixin.dart';
 import '../../mixin/update_global_gallery_status_logic_mixin.dart';
-import '../../model/detail_page_info.dart';
 import '../../model/gallery_detail.dart';
 import '../../model/gallery_image.dart';
 import '../../model/gallery_image_page_url.dart';
@@ -63,6 +62,7 @@ import '../../model/gallery_metadata.dart';
 import '../../model/gallery_note.dart';
 import '../../model/search_config.dart';
 import '../../model/tag_set.dart';
+import '../../model/thumbnail_group.dart';
 import '../../service/history_service.dart';
 import '../../service/gallery_download/download_path_resolver.dart';
 import '../../service/gallery_download/gallery_download_service.dart';
@@ -105,7 +105,7 @@ typedef LinkedGalleryPage = ({
   GalleryImagePageUrl page,
   GalleryDownloadInfo? download,
   List<GalleryThumbnail>? firstGroup,
-  DetailPageInfo? targetGroup,
+  ThumbnailGroup? targetGroup,
 });
 
 /// Relayout can rebuild the detail route with the same arguments. Consume its page only once.
@@ -113,7 +113,7 @@ class LinkedDetailsPageArgument extends DetailsPageArgument {
   LinkedGalleryPage? pendingRead;
   bool _claimed = false;
 
-  LinkedDetailsPageArgument(GalleryImagePageUrl link, GalleryDetailsResponse info, {DetailPageInfo? linkedGroup, GalleryDownloadInfo? download})
+  LinkedDetailsPageArgument(GalleryImagePageUrl link, GalleryDetailsResponse info, {ThumbnailGroup? linkedGroup, GalleryDownloadInfo? download})
       : pendingRead = (
           page: link,
           download: download,
@@ -223,6 +223,11 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
     download.retainImages(owner: runtimeType.toString());
   }
 
+  Future<void> loadThumbnailImages(GalleryDownloadInfo download) {
+    _retainDownload(download);
+    return download.ensureImagesLoaded();
+  }
+
   @override
   void onClose() {
     _retainedDownload?.releaseImages(owner: runtimeType.toString());
@@ -292,6 +297,7 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
     state.galleryDetails = detailPageInfo.galleryDetails;
     state.apikey = detailPageInfo.apikey;
     state.nextPageIndexToLoadThumbnails = 1;
+    state.additionalThumbnails.clear();
     state.loadingThumbnailsState = LoadingState.idle;
 
     await tagTranslationService.translateTagsIfNeeded(state.galleryDetails!.tags);
@@ -360,12 +366,13 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
   }
 
   Future<void> loadMoreThumbnails() async {
-    if (state.loadingThumbnailsState == LoadingState.loading) {
+    final gallery = state.galleryDetails;
+    if (gallery == null || state.loadingThumbnailsState == LoadingState.loading || state.loadingThumbnailsState == LoadingState.noMore) {
       return;
     }
 
     /// no more thumbnails
-    if (state.nextPageIndexToLoadThumbnails >= state.galleryDetails!.thumbnailsPageCount) {
+    if (state.nextPageIndexToLoadThumbnails >= gallery.thumbnailsPageCount) {
       state.loadingThumbnailsState = LoadingState.noMore;
       updateSafely([loadingThumbnailsStateId]);
       return;
@@ -374,38 +381,49 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
     state.loadingThumbnailsState = LoadingState.loading;
     updateSafely([loadingThumbnailsStateId]);
 
-    List<GalleryThumbnail> newThumbNails;
+    final index = state.nextPageIndexToLoadThumbnails;
+    ThumbnailGroup group;
     try {
-      newThumbNails = await ehRequest.requestDetailPage(
-        galleryUrl: state.galleryUrl.url,
-        thumbnailsPageIndex: state.nextPageIndexToLoadThumbnails,
-        parser: EHSpiderParser.detailPage2Thumbnails,
-      );
-    } on DioException catch (e) {
-      log.error('failToGetThumbnails'.tr, e.errorMsg);
-      snack('failToGetThumbnails'.tr, e.errorMsg ?? '', isShort: true);
-      state.loadingThumbnailsState = LoadingState.error;
-      updateSafely([loadingThumbnailsStateId]);
-      return;
-    } on EHSiteException catch (e) {
-      log.error('failToGetThumbnails'.tr, e.message);
-      snack('failToGetThumbnails'.tr, e.message, isShort: true);
-      state.loadingThumbnailsState = LoadingState.error;
-      updateSafely([loadingThumbnailsStateId]);
-      return;
-    } catch (e, s) {
-      log.error('failToGetThumbnails'.tr, e, s);
-      snack('failToGetThumbnails'.tr, e.toString(), isShort: true);
+      final cached = gallery.thumbnailGroup(index);
+      if (cached != null) {
+        group = cached;
+      } else {
+        final response = await ehRequest.requestDetailPage(
+          galleryUrl: gallery.galleryUrl.url,
+          thumbnailsPageIndex: index,
+          parser: EHSpiderParser.detailPage2RangeAndThumbnails,
+        );
+        if (isClosed || !identical(gallery, state.galleryDetails)) {
+          return;
+        }
+        group = gallery.rememberThumbnailGroup(index, response);
+      }
+    } catch (error, stack) {
+      if (isClosed || !identical(gallery, state.galleryDetails)) {
+        return;
+      }
+      final message = switch (error) {
+        DioException e => e.errorMsg ?? '',
+        EHSiteException e => e.message,
+        _ => error.toString(),
+      };
+      log.error('failToGetThumbnails'.tr, error, stack);
+      snack('failToGetThumbnails'.tr, message, isShort: true);
       state.loadingThumbnailsState = LoadingState.error;
       updateSafely([loadingThumbnailsStateId]);
       return;
     }
 
-    state.galleryDetails!.thumbnails.addAll(newThumbNails);
+    if (group.images.isEmpty) {
+      state.loadingThumbnailsState = LoadingState.noMore;
+      updateSafely([loadingThumbnailsStateId]);
+      return;
+    }
+    state.additionalThumbnails.addAll(group.images);
     state.nextPageIndexToLoadThumbnails++;
 
-    state.loadingThumbnailsState = LoadingState.idle;
-    updateSafely([thumbnailsId]);
+    state.loadingThumbnailsState = state.nextPageIndexToLoadThumbnails >= gallery.thumbnailsPageCount ? LoadingState.noMore : LoadingState.idle;
+    updateSafely([thumbnailsId, loadingThumbnailsStateId]);
   }
 
   Future<void> handleRefresh() async {
@@ -856,18 +874,19 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
   }
 
   Future<void> handleTapJumpButton() async {
-    if (state.galleryDetails == null) {
+    final gallery = state.galleryDetails;
+    if (gallery == null || gallery.pageCount < 1 || gallery.thumbnailsPageCount < 1) {
       return;
     }
 
     int? pageIndex = await Get.dialog(
       JumpPageDialog(
-        totalPageNo: state.galleryDetails!.thumbnailsPageCount,
+        totalPageNo: gallery.thumbnailsPageCount,
         currentNo: 1,
       ),
     );
 
-    if (pageIndex != null) {
+    if (!isClosed && identical(gallery, state.galleryDetails) && pageIndex != null && pageIndex >= 0 && pageIndex < gallery.thumbnailsPageCount) {
       toRoute(Routes.thumbnails, arguments: pageIndex);
     }
   }
@@ -1123,9 +1142,9 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
 
   bool get canRead => (_detailPageCount ?? 0) > 0;
 
-  Future<void> goToReadPage([int? forceIndex]) => _openReader(forceIndex: forceIndex);
+  Future<void> goToReadPage([int? forceIndex, List<NumberedThumbnail>? thumbnails]) => _openReader(forceIndex: forceIndex, thumbnails: thumbnails);
 
-  Future<void> _openReader({int? forceIndex, LinkedGalleryPage? linked}) async {
+  Future<void> _openReader({int? forceIndex, LinkedGalleryPage? linked, List<NumberedThumbnail>? thumbnails}) async {
     final link = linked?.page;
     // The thumbnail browser belongs to this detail but has its own navigation lifetime.
     final top = currentRightRoute;
@@ -1192,7 +1211,7 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
           initialIndex: index,
           pageCount: count,
           initialThumbnails: linked?.firstGroup,
-          linkedThumbnailGroup: linked?.targetGroup,
+          resolvedThumbnails: linked?.targetGroup?.images ?? thumbnails,
           readProgressRecordStorageKey: state.galleryUrl.gid.toString(),
           useSuperResolution: gallery != null && superResolutionService.get(gallery.gid, SuperResolutionType.gallery) != null,
           readDirection: _detectWebtoonReadDirection(),

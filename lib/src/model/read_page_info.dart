@@ -1,6 +1,6 @@
-import 'detail_page_info.dart';
 import 'gallery_image.dart';
 import 'gallery_thumbnail.dart';
+import 'thumbnail_group.dart';
 
 import '../service/gallery_download/gallery_download_service.dart' show GalleryDownloadInfo;
 import '../setting/read_setting.dart';
@@ -49,7 +49,8 @@ class ReadPageInfo {
 
   /// First group from the detail page that resolved an online image link.
   final List<GalleryThumbnail>? initialThumbnails;
-  final DetailPageInfo? linkedThumbnailGroup;
+  /// Known original page indices from a single-page link or a thumbnail selection.
+  final List<NumberedThumbnail>? resolvedThumbnails;
 
   /// used for archive&local
   List<GalleryImage>? images;
@@ -75,7 +76,7 @@ class ReadPageInfo {
     required this.readProgressRecordStorageKey,
     this.images,
     this.initialThumbnails,
-    this.linkedThumbnailGroup,
+    this.resolvedThumbnails,
     required this.useSuperResolution,
     this.readDirection,
     this.adjacentGalleryFinder,

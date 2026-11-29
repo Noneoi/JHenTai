@@ -122,6 +122,8 @@ class ru_RU {
       'refreshGalleryFailed': 'Не удалось обновить галерею',
       'tabBarSetting': 'Настройка панели вкладок',
       'jumpPageTo': 'Перейти к странице',
+      'previousThumbnailGroup': 'Пред. группа',
+      'nextThumbnailGroup': 'След. группа',
       'range': 'Диапазон',
       'current': 'Текущая',
       'galleryUrlDetected': 'URL галереи найден в буфере обмена',

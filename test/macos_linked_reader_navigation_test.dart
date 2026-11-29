@@ -202,6 +202,47 @@ void main() {
     }, variant: mac, skip: !Platform.isMacOS);
   }
 
+  testWidgets('the thumbnail browser reuses a resolved link group and opens its original page after prepending', (tester) async {
+    await _mount(tester, desktop: true);
+    site.pages = 45;
+    openGalleryImageLink(imageLink(24));
+    await _frames(tester);
+    _expectReader(tester, 24, ReadMode.online);
+    final resolved = Get.find<ReadPageLogic>().state.thumbnails[23];
+    expect(resolved?.href, imageLink(24).url);
+    await _back(tester, Routes.read);
+    final shortCopy = _download(3);
+    galleryDownloadService.galleryDownloadInfos[42] = shortCopy;
+
+    await tester.tap(find.descendant(of: find.byType(DetailsPage), matching: find.byType(PopupMenuButton<int>)));
+    await _frames(tester);
+    await tester.tap(find.text('jump'.tr));
+    await _frames(tester);
+    await tester.enterText(find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField)), '2');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await _frames(tester);
+    expect(site.detailGroups, [0, 1]);
+    final tile = find.byKey(const ValueKey(23));
+    final before = tester.getTopLeft(tile);
+    await tester.tap(find.text('previousThumbnailGroup'.tr));
+    await _frames(tester);
+    expect(tester.getTopLeft(tile), before);
+    expect(shortCopy.imagesRetained, isTrue);
+    galleryDownloadService.galleryDownloadInfos[42] = _download(3);
+    await tester.tap(tile);
+    await _frames(tester);
+    _expectReader(tester, 24, ReadMode.online);
+    expect(Get.find<ReadPageLogic>().state.thumbnails[23], same(resolved));
+    expect(site.detailGroups, [0, 1]);
+    await _back(tester, Routes.read);
+    expect(tester.getTopLeft(tile), before);
+    await _back(tester, Routes.thumbnails);
+    expect(find.byType(DetailsPage), findsOneWidget);
+    await _back(tester, Routes.details);
+    expect(shortCopy.imagesRetained, isFalse);
+    expect(tester.takeException(), isNull);
+  }, variant: mac, skip: !Platform.isMacOS);
+
   testWidgets('cover preference restores and keyboard preview stays available alongside resume', (tester) async {
     await _mount(tester);
     const gallery = GalleryUrl(isEH: true, gid: 42, token: galleryToken);

@@ -117,19 +117,19 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
               return PopupMenuButton(
                 itemBuilder: (context) {
                   return [
-                    if (state.galleryDetails != null)
+                    if ((state.galleryDetails?.thumbnailsPageCount ?? 0) > 0 && (state.galleryDetails?.pageCount ?? 0) > 0)
                       PopupMenuItem(
                         value: 0,
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [Text('jump'.tr), Icon(Icons.send, size: 20)],
+                          children: [Flexible(child: Text('jump'.tr)), const Icon(Icons.send, size: 20)],
                         ),
                       ),
                     PopupMenuItem(
                       value: 1,
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [Text('share'.tr), const Icon(Icons.share)],
+                        children: [Flexible(child: Text('share'.tr)), const Icon(Icons.share)],
                       ),
                     ),
                     if (state.galleryDetails != null)
@@ -137,7 +137,7 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
                         value: 2,
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [Text('addTag'.tr), const Icon(Icons.bookmark_border)],
+                          children: [Flexible(child: Text('addTag'.tr)), const Icon(Icons.bookmark_border)],
                         ),
                       ),
                     if (containGallery || containArchive)
@@ -145,7 +145,7 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
                         value: 3,
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [Text('delete'.tr), const Icon(Icons.delete)],
+                          children: [Flexible(child: Text('delete'.tr)), const Icon(Icons.delete)],
                         ),
                       ),
                     if (state.galleryDetails?.parentGalleryUrl != null || (state.galleryDetails?.childrenGalleries?.isNotEmpty ?? false))
@@ -153,7 +153,7 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
                         value: 4,
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [Text('history'.tr), const Icon(Icons.history)],
+                          children: [Flexible(child: Text('history'.tr)), const Icon(Icons.history)],
                         ),
                       ),
                     if (state.galleryDetails != null)
@@ -161,14 +161,14 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
                         value: 5,
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [Text('blockThisGallery'.tr), const Icon(Icons.block)],
+                          children: [Flexible(child: Text('blockThisGallery'.tr)), const Icon(Icons.block)],
                         ),
                       ),
                     PopupMenuItem(
                       value: 6,
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [Text('resetReadProgress'.tr), const Icon(Icons.restore)],
+                        children: [Flexible(child: Text('resetReadProgress'.tr)), const Icon(Icons.restore)],
                       ),
                     ),
                   ];
@@ -1439,20 +1439,22 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
               : SliverGrid(
                   delegate: SliverChildBuilderDelegate(
                     (context, index) {
-                      if (index == state.galleryDetails!.thumbnails.length - 1 && state.loadingThumbnailsState == LoadingState.idle) {
+                      if (index == state.previewThumbnailCount - 1 && state.loadingThumbnailsState == LoadingState.idle) {
                         SchedulerBinding.instance.addPostFrameCallback((_) {
                           logic.loadMoreThumbnails();
                         });
                       }
 
-                      GalleryImage? downloadedImage = galleryDownloadService.galleryDownloadInfos[state.galleryUrl.gid]?.images?.elementAtOrNull(index);
+                      final image = state.previewThumbnail(index);
+                      final imageIndex = image.imageIndex;
+                      GalleryImage? downloadedImage = galleryDownloadService.galleryDownloadInfos[state.galleryUrl.gid]?.images?.elementAtOrNull(imageIndex);
 
                       return Column(
                         children: [
                           Expanded(
                             child: Center(
                               child: GestureDetector(
-                                onTap: () => logic.goToReadPage(index),
+                                onTap: () => logic.goToReadPage(imageIndex, [image]),
                                 child: LayoutBuilder(
                                   builder: (_, constraints) => downloadedImage?.downloadStatus == DownloadStatus.downloaded
                                       ? EHImage(
@@ -1464,7 +1466,7 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
                                           disableAnimation: true,
                                         )
                                       : EHThumbnail(
-                                          thumbnail: state.galleryDetails!.thumbnails[index],
+                                          thumbnail: image.thumbnail,
                                           containerHeight: constraints.maxHeight,
                                           containerWidth: constraints.maxWidth,
                                           borderRadius: BorderRadius.circular(8),
@@ -1474,11 +1476,11 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
                             ),
                           ),
                           const SizedBox(height: 3),
-                          Text((index + 1).toString(), style: TextStyle(color: UIConfig.detailsPageThumbnailIndexColor(context))),
+                          Text((imageIndex + 1).toString(), style: TextStyle(color: UIConfig.detailsPageThumbnailIndexColor(context))),
                         ],
                       );
                     },
-                    childCount: state.galleryDetails?.thumbnails.length ?? 0,
+                    childCount: state.previewThumbnailCount,
                   ),
                   gridDelegate: styleSetting.crossAxisCountInDetailPage.value == null
                       ? const SliverGridDelegateWithMaxCrossAxisExtent(

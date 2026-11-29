@@ -121,6 +121,8 @@ class pt_BR {
       'refreshGalleryFailed': 'Falha ao Atualizar galerias',
       'tabBarSetting': 'Opções da barra de abas',
       'jumpPageTo': 'Pular para à página',
+      'previousThumbnailGroup': 'Grupo anterior',
+      'nextThumbnailGroup': 'Próximo grupo',
       'range': 'Alcance',
       'current': 'Atual',
       'galleryUrlDetected': 'URL de galeria encontrada na área de transferência',

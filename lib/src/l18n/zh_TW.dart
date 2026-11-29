@@ -120,6 +120,8 @@ class zh_TW {
       'tabBarSetting': '標籤欄設定',
       'refreshGalleryFailed': '重新整理畫廊失敗',
       'jumpPageTo': '跳轉頁面至',
+      'previousThumbnailGroup': '上一組',
+      'nextThumbnailGroup': '下一組',
       'range': '範圍',
       'current': '目前',
       'galleryUrlDetected': '剪貼簿裡發現畫廊連結',

@@ -1,22 +1,35 @@
-import 'package:get/get.dart';
-import 'package:jhentai/src/mixin/scroll_to_top_state_mixin.dart';
-
-import '../../../model/gallery_thumbnail.dart';
+import '../../../mixin/scroll_to_top_state_mixin.dart';
+import '../../../model/thumbnail_group.dart';
 import '../../../widget/loading_state_indicator.dart';
 
 class ThumbnailsPageState with Scroll2TopStateMixin {
-  late int initialPageIndex;
-  late int nextPageIndexToLoadThumbnails;
+  int initialPageIndex;
+  int pageCount;
+  final List<ThumbnailGroup> groups = [];
+  final Set<int> _loadedIndices = {};
+  LoadingState previousState = LoadingState.idle;
+  LoadingState nextState = LoadingState.idle;
 
-  List<GalleryThumbnail> thumbnails = [];
+  ThumbnailsPageState(this.initialPageIndex, this.pageCount);
 
-  /// if initialPageIndex is not 0, we need to compute the absolute index of the thumbnail
-  List<int> absoluteIndexOfThumbnails = [];
+  bool get hasPrevious => groups.isNotEmpty && groups.first.index > 0 && previousState != LoadingState.noMore;
+  int get nextIndex => groups.isEmpty ? initialPageIndex : groups.last.index + 1;
 
-  LoadingState loadingState = LoadingState.idle;
+  void replaceWindow(int index) {
+    initialPageIndex = index;
+    groups.clear();
+    _loadedIndices.clear();
+    previousState = LoadingState.idle;
+    nextState = LoadingState.idle;
+  }
 
-  ThumbnailsPageState() {
-    initialPageIndex = Get.arguments;
-    nextPageIndexToLoadThumbnails = Get.arguments;
+  void insertGroup(ThumbnailGroup group, {required bool previous}) {
+    final images = group.images.where((entry) => _loadedIndices.add(entry.imageIndex)).toList();
+    final visibleGroup = images.length == group.images.length ? group : ThumbnailGroup(group.index, images);
+    if (previous) {
+      groups.insert(0, visibleGroup);
+    } else {
+      groups.add(visibleGroup);
+    }
   }
 }

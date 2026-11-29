@@ -4,6 +4,7 @@ import 'package:get/get.dart';
 
 import '../../model/detail_page_info.dart';
 import '../../model/gallery_image_page_url.dart';
+import '../../model/thumbnail_group.dart';
 import '../../network/eh_request.dart';
 import '../../routes/routes.dart';
 import '../../service/gallery_download/gallery_download_service.dart';
@@ -77,7 +78,7 @@ Future<LinkedDetailsPageArgument?> resolveGalleryImageLink(GalleryImagePageUrl l
     return null;
   }
 
-  DetailPageInfo? linkedGroup;
+  ThumbnailGroup? linkedGroup;
   final first = detail.thumbnails;
   if (index < first.length) {
     if (!link.matchesThumbnail(first[index])) {
@@ -88,19 +89,21 @@ Future<LinkedDetailsPageArgument?> resolveGalleryImageLink(GalleryImagePageUrl l
     if (first.isEmpty) {
       return null;
     }
-    linkedGroup = await ehRequest.requestDetailPage<DetailPageInfo>(
+    final groupIndex = index ~/ first.length;
+    final response = await ehRequest.requestDetailPage<DetailPageInfo>(
       galleryUrl: detail.galleryUrl.url,
-      thumbnailsPageIndex: index ~/ first.length,
+      thumbnailsPageIndex: groupIndex,
       parser: EHSpiderParser.detailPage2RangeAndThumbnails,
       cancelToken: cancelToken,
     );
-    final start = linkedGroup.imageNoFrom;
-    final end = linkedGroup.imageNoTo;
-    if (cancelToken.isCancelled || start < 0 || start > index || end < index || end >= detail.pageCount ||
-        linkedGroup.imageCount != detail.pageCount || linkedGroup.thumbnails.length != end - start + 1 ||
-        !link.matchesThumbnail(linkedGroup.thumbnails[index - start])) {
+    final start = response.imageNoFrom;
+    final end = response.imageNoTo;
+    if (cancelToken.isCancelled || response.currentPageNo != groupIndex + 1 || groupIndex >= response.pageCount ||
+        start < 0 || start > index || end < index || end >= detail.pageCount || response.imageCount != detail.pageCount ||
+        response.thumbnails.length != end - start + 1 || !link.matchesThumbnail(response.thumbnails[index - start])) {
       return null;
     }
+    linkedGroup = detail.rememberThumbnailGroup(groupIndex, response);
   }
   await tagTranslationService.translateTagsIfNeeded(detail.tags);
   if (cancelToken.isCancelled) {

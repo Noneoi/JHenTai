@@ -3,10 +3,12 @@ import 'dart:collection';
 import 'package:jhentai/src/model/gallery.dart';
 import 'package:jhentai/src/model/gallery_url.dart';
 
+import 'detail_page_info.dart';
 import 'gallery_comment.dart';
 import 'gallery_image.dart';
 import 'gallery_tag.dart';
 import 'gallery_thumbnail.dart';
+import 'thumbnail_group.dart';
 
 class GalleryDetail {
   GalleryUrl galleryUrl;
@@ -44,6 +46,28 @@ class GalleryDetail {
   List<GalleryComment> comments;
   List<GalleryThumbnail> thumbnails;
   int thumbnailsPageCount;
+
+  // Keep groups with the detail response that identified this edition. Refreshing creates a new response.
+  final Map<int, ThumbnailGroup> _thumbnailGroups = {};
+
+  ThumbnailGroup? thumbnailGroup(int index) {
+    final cached = _thumbnailGroups[index];
+    if (cached != null || index != 0) {
+      return cached;
+    }
+    final first = ThumbnailGroup.fromPreview(0, galleryUrl.gid, pageCount, thumbnails);
+    if (first != null) {
+      _thumbnailGroups[0] = first;
+    }
+    return first;
+  }
+
+  ThumbnailGroup rememberThumbnailGroup(int index, DetailPageInfo response) {
+    if (response.currentPageNo != index + 1) {
+      throw FormatException('Requested thumbnail group ${index + 1}, received ${response.currentPageNo}');
+    }
+    return _thumbnailGroups[index] = ThumbnailGroup.fromResponse(index, galleryUrl.gid, pageCount, response);
+  }
 
   bool get isFavorite => favoriteTagIndex != null || favoriteTagName != null;
 
