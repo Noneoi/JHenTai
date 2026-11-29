@@ -95,29 +95,6 @@ bool _matchesBatchDirectory(String filePath, _BatchDirectoryIdentity expected, {
 extension GalleryDownloadBatches on GalleryDownloadService {
   int get downloadPathRevision => _repair._pathRevision;
 
-  Future<void> _discardFailedGalleryImage(GalleryDownloadInfo gallery, String imagePath) async {
-    if (_taskHasBeenRemoved(gallery)) {
-      return;
-    }
-    final db = appDb;
-    try {
-      await db.transaction(() async {
-        await _reserveGalleryQueueWriter(db);
-        final entries = await GalleryDao.selectQueueEntries(db, gids: [gallery.gid]);
-        final current = entries.singleOrNull;
-        if (current?.taskId == gallery._databaseTaskId &&
-            path.dirname(imagePath) == DownloadPathResolver.computeGalleryDownloadAbsolutePath(current!.gallery)) {
-          final file = io.File(imagePath);
-          if (file.existsSync()) {
-            file.deleteSync();
-          }
-        }
-      });
-    } catch (e, st) {
-      log.error('Discard failed gallery image', e, st);
-    }
-  }
-
   Future<bool> applyGalleryBatch(
     GalleryBatchAction action,
     List<GalleryBatchTarget> targets, {
@@ -131,7 +108,7 @@ extension GalleryDownloadBatches on GalleryDownloadService {
     final gids = [for (final target in targets) target.gallery.gid];
     if (targets.isEmpty ||
         targets.any((target) =>
-            _queueMutations.containsKey(target.gallery.gid) ||
+            _queueControlMutations.containsKey(target.gallery.gid) ||
             !identical(_findGalleryByGid(target.gallery.gid), target.gallery) ||
             !target.isUnchanged ||
             !action.accepts(target.gallery))) {
