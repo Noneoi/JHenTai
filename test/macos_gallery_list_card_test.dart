@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_slidable/flutter_slidable.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
+import 'package:jhentai/src/database/database.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
 import 'package:jhentai/src/l18n/locale_text.dart';
 import 'package:jhentai/src/model/gallery_image.dart';
@@ -332,6 +333,7 @@ void main() {
     expect(oldCover.mounted, isFalse);
     await pumpUntil(tester, () => width(tester, 2) == 2);
     expect(find.text('Book 2').hitTestable(), findsOneWidget);
+    expect(find.descendant(of: row(2), matching: find.text('1/2')).hitTestable(), findsOneWidget);
 
     service.galleryDownloadInfos[2]!.group = 'Second';
     service.update([service.galleryCountChangedId]);
@@ -353,6 +355,10 @@ void main() {
 class _ClosedGroups extends LocalConfigService {
   @override
   Future<String?> read({required ConfigEnum configKey, String subConfigKey = ''}) async => configKey == ConfigEnum.displayGalleryGroups ? '[]' : null;
+
+  @override
+  Future<Map<String, String>> readValues(AppDb db, ConfigEnum configKey, Iterable<String> subConfigKeys) async =>
+      {if (configKey == ConfigEnum.readIndexRecord && subConfigKeys.contains('2')) '2': '0'};
 
   @override
   Future<int> write({required ConfigEnum configKey, String subConfigKey = '', required String value}) async => 1;

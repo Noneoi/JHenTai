@@ -10,6 +10,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
+import 'package:flutter_slidable/flutter_slidable.dart' show Slidable;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart' hide Response, Value;
 import 'package:jhentai/src/database/dao/gallery_dao.dart';
@@ -79,6 +80,7 @@ void main() {
     addTearDown(() async {
       Get.reset();
       if (!databaseClosed) {
+        await service.shutdown();
         await appDb.close();
       }
       appDb = previousDb;
@@ -98,7 +100,7 @@ void main() {
     for (final (gid, group, status) in [
       (11, _first, DownloadStatus.paused),
       (12, _first, DownloadStatus.downloaded),
-      (21, _second, DownloadStatus.downloading),
+      (21, _second, DownloadStatus.paused),
       (22, _second, DownloadStatus.paused),
     ]) {
       final title = 'Book $gid';
@@ -141,10 +143,8 @@ void main() {
 
   Future<void> closeFixture(WidgetTester tester) async {
     await tester.pumpWidget(const SizedBox.shrink());
+    await pumpOperation(tester, service.shutdown());
     await tester.pump(const Duration(seconds: 6));
-    for (final gallery in service.galleries) {
-      gallery.speedComputer.dispose();
-    }
     await pumpOperation(tester, appDb.close());
     databaseClosed = true;
   }
@@ -225,6 +225,11 @@ void main() {
   for (final layout in DownloadPageBodyType.values) {
     testWidgets('the $layout reading filter shows original pages and protects files when a second window starts reading', (tester) async {
       final ui = _Library(tester);
+      Finder tile(int gid) {
+        final card = ui.card(layout, gid);
+        return layout == DownloadPageBodyType.list ? find.ancestor(of: card, matching: find.byType(Slidable)) : card;
+      }
+
       try {
         await pumpOperation(tester, () async {
           final template = (await GalleryDao.selectGallery(12))!;
@@ -240,7 +245,8 @@ void main() {
             ));
             await localConfigService.write(configKey: ConfigEnum.readIndexRecord, subConfigKey: '$gid', value: saved);
           }
-          await readProgressService.updateReadProgress('21', 3); // Currently downloading.
+          await readProgressService.updateReadProgress('11', 3); // Paused.
+          await readProgressService.updateReadProgress('21', 3); // Resumed when the library opens.
         }());
         await ui.open(layout);
         await ui.readFilter('downloadLastOnFinalPage');
@@ -249,9 +255,23 @@ void main() {
           await ui.openFolder(_first, 1);
         }
         await ui.until(() => find.text('1/1').evaluate().isNotEmpty);
-        expect(find.byWidgetPredicate((w) => w is Icon && w.icon == Icons.done && w.semanticLabel == 'downloaded'.tr), findsWidgets);
+        final done = find.byWidgetPredicate((w) => w is Icon && w.icon == Icons.done && w.semanticLabel == 'downloaded'.tr);
+        expect(done, findsWidgets);
         expect(ui.card(layout, 21), findsNothing);
         expect(ui.card(layout, 15), findsNothing);
+        final sort = find.widgetWithIcon(IconButton, Icons.sort);
+        if (layout == DownloadPageBodyType.grid) {
+          expect(tester.widget<IconButton>(sort).onPressed, isNull);
+        }
+        await ui.readFilter('allDownloadStatuses');
+        if (layout == DownloadPageBodyType.grid) {
+          expect(tester.widget<IconButton>(sort).onPressed, isNotNull);
+        }
+        for (final gid in [11, 12, 15]) {
+          expect(tile(gid), findsOneWidget);
+          expect(find.descendant(of: tile(gid), matching: done), gid == 11 ? findsNothing : findsOneWidget);
+          expect(find.descendant(of: tile(gid), matching: find.byIcon(Icons.menu_book_outlined)), findsNothing);
+        }
         await ui.readFilter('downloadReadingInProgress');
         expect(find.text('4/10'), findsOneWidget);
         expect(find.text('1/1'), findsNothing);
@@ -272,15 +292,21 @@ void main() {
         ui.expectSelected(1);
         await ui.readFilter('downloadNoReadingRecord');
         ui.expectSelected(0);
+        expect(tester.widget<IconButton>(ui.button('download-batch-delete')).onPressed, isNull);
         expect(ui.card(layout, 12), findsOneWidget);
         expect(ui.card(layout, 15), findsNothing);
         expect(find.byIcon(Icons.menu_book_outlined), findsNothing);
+        await pumpOperation(tester, readProgressService.deleteReadProgress('14'));
+        expect(ui.card(layout, 14), findsOneWidget);
+        final page12 = File(p.join(root.path, 'download', '12 - Book 12', '0.png'));
+        final page14 = File(p.join(root.path, 'download', '14 - Book 14', '0.png'))
+          ..createSync(recursive: true)
+          ..writeAsBytesSync(_png);
+        final modified = {for (final page in [page12, page14]) page: page.lastModifiedSync()};
         await ui.press('download-select-all');
-        ui.expectSelected(1);
+        ui.expectSelected(2);
         await ui.press('download-batch-delete');
 
-        final file = File(p.join(root.path, 'download', '12 - Book 12', '0.png'));
-        final modified = file.lastModifiedSync();
         final second = sqlite3.open(p.join(root.path, 'db.sqlite'));
         try {
           second.execute("INSERT INTO local_config (config_key, sub_config_key, value, utime) VALUES ('readIndexRecord', '12', '1', 'second window')");
@@ -289,11 +315,25 @@ void main() {
         }
         await ui.tap(find.widgetWithText(TextButton, 'delete'.tr));
         await ui.until(() => find.text('downloadSelectionChanged'.tr).evaluate().isNotEmpty);
-        ui.expectSelected(0);
+        ui.expectSelected(1);
         expect(ui.card(layout, 12), findsNothing);
-        expect((await ui.rows())[12], DownloadStatus.downloaded);
-        expect(file.readAsBytesSync(), _png);
-        expect(file.lastModifiedSync(), modified);
+        final selectedIcon = layout == DownloadPageBodyType.list ? Icons.check_circle : Icons.check;
+        expect(find.descendant(of: tile(14), matching: find.byIcon(selectedIcon)), findsOneWidget);
+
+        await ui.press('download-batch-delete');
+        final content = tester.widget<AlertDialog>(find.byType(AlertDialog)).content! as Text;
+        expect(content.data, 'deleteSelectedDownloads'.trParams({'count': '1', 'group': _first}));
+        await pumpOperation(tester, readProgressService.updateReadProgress('14', 0));
+        await ui.tap(find.widgetWithText(TextButton, 'delete'.tr));
+        ui.expectSelected(0);
+        expect(tester.widget<IconButton>(ui.button('download-batch-delete')).onPressed, isNull);
+        expect(ui.card(layout, 14), findsNothing);
+        final rows = await ui.rows();
+        expect([rows[12], rows[14]], everyElement(DownloadStatus.downloaded));
+        for (final entry in modified.entries) {
+          expect(entry.key.readAsBytesSync(), _png);
+          expect(entry.key.lastModifiedSync(), entry.value);
+        }
         expect(tester.takeException(), isNull);
       } finally {
         await closeFixture(tester);
@@ -588,8 +628,9 @@ class _Library {
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
     await pumpOperation(tester, galleryDownloadService.doInitBean());
-    // Exercise ordinary queue transitions while holding background downloads off the network.
+    // Start the running fixture only after its offline executor is in place.
     galleryDownloadService.executor = _HeldExecutor();
+    await pumpOperation(tester, galleryDownloadService.resumeDownloadGalleryByGid(21));
     await pumpOperation(tester, localConfigService.write(configKey: ConfigEnum.downloadPageBodyType, value: layout.index.toString()));
     await tester.pumpWidget(GetMaterialApp(locale: const Locale('en', 'US'), translations: LocaleText(), home: const DownloadPage()));
     await until(() => button('download-status-filter').evaluate().isNotEmpty);
