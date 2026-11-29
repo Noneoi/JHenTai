@@ -104,7 +104,6 @@ class DownloadSearchPage extends StatelessWidget {
       child: GetBuilder<GalleryDownloadService>(
         id: '${galleryDownloadService.galleryDownloadProgressId}::${gallery.gid}',
         builder: (_) {
-          GalleryImage? cover = galleryDownloadService.galleryDownloadInfos[gallery.gid]?.coverImage;
           GalleryDownloadProgress? downloadProgress = galleryDownloadService.galleryDownloadInfos[gallery.gid]?.downloadProgress;
           String? groupName = galleryDownloadService.galleryDownloadInfos[gallery.gid]?.group;
 
@@ -115,7 +114,7 @@ class DownloadSearchPage extends StatelessWidget {
               Expanded(
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
-                  onTap: () => logic.goToGalleryReadPage(gallery),
+                  onTap: () => logic.goToGalleryReadPage(gallery.download, ModalRoute.of(context)),
                   onLongPressStart: (details) => logic.onLongPressGallery(context, gallery, position: details.globalPosition),
                   onSecondaryTapDown: (details) => logic.onLongPressGallery(context, gallery, position: details.globalPosition),
                   child: Column(

@@ -428,11 +428,7 @@ class _EHCommentTextBody extends StatelessWidget {
 
     GalleryImagePageUrl? galleryImagePageUrl = GalleryImagePageUrl.tryParse(url);
     if (galleryImagePageUrl != null) {
-      toRoute(
-        Routes.imagePage,
-        arguments: GalleryImagePageArgument(galleryImagePageUrl: galleryImagePageUrl),
-        offAllBefore: false,
-      );
+      openGalleryImageLink(galleryImagePageUrl);
       return true;
     }
 

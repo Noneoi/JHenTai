@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:jhentai/src/database/database.dart';
+import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
 
 class DownloadSearchState {
   DownloadSearchConfigTypeEnum searchType = DownloadSearchConfigTypeEnum.simple;
@@ -26,6 +27,7 @@ enum DownloadSearchConfigTypeEnum {
 }
 
 class GallerySearchVO {
+  final GalleryDownloadInfo download;
   int gid;
   String token;
   String title;
@@ -44,6 +46,7 @@ class GallerySearchVO {
   String? tagRefreshTime;
 
   GallerySearchVO({
+    required this.download,
     required this.gid,
     required this.token,
     required this.title,

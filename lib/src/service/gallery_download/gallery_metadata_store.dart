@@ -39,10 +39,13 @@ class _GalleryMetadataStore {
   /// [_throttleInterval]; rapid successive calls coalesce.
   void save(GalleryDownloadInfo gallery) {
     final int gid = gallery.gid;
-    if (!_service.galleryDownloadInfos.containsKey(gid)) {
+    if (!identical(_service.galleryDownloadInfos[gid], gallery)) {
       return;
     }
     _dirty.add(gid);
+    if (_service._downloadClosed) {
+      return;
+    }
     _metadataSaveTimers.putIfAbsent(gid, () {
       return Timer.periodic(_throttleInterval, (_) => _flushPendingWrite(gid));
     });
@@ -69,6 +72,9 @@ class _GalleryMetadataStore {
   /// Cancel any pending throttled write and flush the latest state to disk now.
   Future<void> flush(GalleryDownloadInfo gallery) async {
     final int gid = gallery.gid;
+    if (!identical(_service.galleryDownloadInfos[gid], gallery)) {
+      return;
+    }
     _metadataSaveTimers.remove(gid)?.cancel();
     _dirty.remove(gid);
     await _withWrite(gid, () => _write(gallery));
@@ -97,6 +103,33 @@ class _GalleryMetadataStore {
     _dirty.remove(gid);
   }
 
+  Future<void> cancelAndWait(int gid) async {
+    cancel(gid);
+    await _metadataWrites[gid];
+  }
+
+  Future<void> flushIfDirty(GalleryDownloadInfo gallery) async {
+    if (_dirty.contains(gallery.gid)) {
+      await flush(gallery);
+    } else {
+      await _metadataWrites[gallery.gid];
+    }
+  }
+
+  void stopTimers() {
+    for (final timer in _metadataSaveTimers.values) {
+      timer.cancel();
+    }
+    _metadataSaveTimers.clear();
+  }
+
+  Future<void> flushOnClose() async {
+    await Future.wait([
+      for (final gid in {..._dirty, ..._metadataWrites.keys})
+        if (_service.galleryDownloadInfos[gid] case final gallery?) flushIfDirty(gallery),
+    ]);
+  }
+
   Future<void> _write(GalleryDownloadInfo gallery) async {
     /// Serialize from [gallery.images]. If images has been evicted (gallery fully
     /// downloaded and not currently being read), reload from DB so the on-disk
@@ -108,19 +141,26 @@ class _GalleryMetadataStore {
         return;
       }
       await gallery.ensureImagesLoaded();
-      if (!identical(_service.galleryDownloadInfos[gallery.gid], gallery)) {
-        return;
-      }
-      final images = gallery.images?.map((img) => img?.toJson()).toList() ?? const [];
-      final data = gallery.toGalleryDownloadedData();
-      final metadata = _encode(data, images);
-      io.File file = io.File(
-        path.join(DownloadPathResolver.computeGalleryDownloadAbsolutePath(data), metadataFileName),
-      );
-      if (!await file.exists()) {
-        await file.create(recursive: true);
-      }
-      await file.writeAsString(metadata);
+      final db = appDb;
+      await db.transaction(() async {
+        // Keep ownership stable through the write when another instance
+        // deletes or restores the same GID.
+        await _reserveGalleryQueueWriter(db);
+        final data = await GalleryDao.selectGallery(gallery.gid, taskId: gallery._databaseTaskId);
+        if (data == null || !identical(_service.galleryDownloadInfos[gallery.gid], gallery)) {
+          return;
+        }
+        final images = gallery.images?.map((img) => img?.toJson()).toList() ?? const [];
+        final metadata = _encode(data, images);
+        if (io.Platform.isMacOS) {
+          _requireMountedDownloadVolume(downloadSetting.downloadPath.value);
+        }
+        final file = io.File(path.join(DownloadPathResolver.computeGalleryDownloadAbsolutePath(data), metadataFileName));
+        if (!await file.exists()) {
+          await file.create(recursive: true);
+        }
+        await file.writeAsString(metadata);
+      });
     } catch (e, st) {
       log.error('Save gallery metadata failed, gid: ${gallery.gid}', e, st);
     }

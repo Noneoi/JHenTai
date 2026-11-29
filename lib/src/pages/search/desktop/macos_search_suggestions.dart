@@ -342,7 +342,7 @@ class _MacosSearchSuggestionsState extends State<MacosSearchSuggestions> {
         if (gallery != null) {
           toRoute(Routes.details, arguments: DetailsPageArgument(galleryUrl: gallery));
         } else {
-          toRoute(Routes.imagePage, arguments: GalleryImagePageArgument(galleryImagePageUrl: image!));
+          openGalleryImageLink(image!);
         }
       },
     );

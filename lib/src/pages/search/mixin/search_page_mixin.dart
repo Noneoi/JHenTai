@@ -192,7 +192,7 @@ mixin SearchPageMixin<L extends SearchPageLogicMixin, S extends SearchPageStateM
           if (state.inputGalleryUrl != null) {
             toRoute(Routes.details, arguments: DetailsPageArgument(galleryUrl: state.inputGalleryUrl!));
           } else if (state.inputGalleryImagePageUrl != null) {
-            toRoute(Routes.imagePage, arguments: GalleryImagePageArgument(galleryImagePageUrl: state.inputGalleryImagePageUrl!));
+            openGalleryImageLink(state.inputGalleryImagePageUrl!);
           }
         },
       ),

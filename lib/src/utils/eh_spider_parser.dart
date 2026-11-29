@@ -16,7 +16,6 @@ import 'package:jhentai/src/model/gallery_detail.dart';
 import 'package:jhentai/src/model/gallery_hh_archive.dart';
 import 'package:jhentai/src/model/gallery_hh_info.dart';
 import 'package:jhentai/src/model/gallery_image.dart';
-import 'package:jhentai/src/model/gallery_image_page_url.dart';
 import 'package:jhentai/src/model/gallery_note.dart';
 import 'package:jhentai/src/model/gallery_page.dart';
 import 'package:jhentai/src/model/gallery_stats.dart';
@@ -43,6 +42,8 @@ import 'check_util.dart';
 import '../service/log.dart';
 
 typedef HtmlParser<T> = T Function(Headers headers, dynamic data);
+
+typedef RanklistPageInfo = ({List<Gallery> galleries, int pageCount, int? prevPageIndex, int? nextPageIndex, Map<Gallery, int> ranks});
 
 HtmlParser<String> simpleParser = (headers, data) => data as String;
 
@@ -235,23 +236,42 @@ class EHSpiderParser {
   }
 
   static List<dynamic> ranklistPage2GalleryPageInfo(Headers headers, dynamic data) {
-    String html = data as String;
-    Document document = parse(html);
+    final page = _parseRanklistPage(data as String, includeRanks: false);
+    return [page.galleries, page.pageCount, page.prevPageIndex, page.nextPageIndex];
+  }
 
-    List<Element> galleryListElements = document.querySelectorAll('.itg.gltc > tbody > tr');
+  static RanklistPageInfo ranklistPageWithRanks(Headers headers, dynamic data) => _parseRanklistPage(data as String, includeRanks: true);
 
-    List<Gallery> galleries = galleryListElements
+  static RanklistPageInfo _parseRanklistPage(String html, {required bool includeRanks}) {
+    final document = parse(html);
+    final galleries = <Gallery>[];
+    final ranks = includeRanks ? <Gallery, int>{} : const <Gallery, int>{};
 
-        /// remove ad and table header
-        .where((element) => element.children.length != 1 && element.querySelector('th') == null)
-        .map((e) => _parseCompactGallery(e))
-        .toList();
+    for (final row in document.querySelectorAll('.itg.gltc > tbody > tr')) {
+      // Ignore the table header and ads.
+      if (row.children.length <= 1 || row.querySelector('th') != null) {
+        continue;
+      }
 
-    int pageCount = _ranklistPageDocument2TotalPageCount(document);
-    int? prevPageIndex = _ranklistPageDocument2PrevPageIndex(document);
-    int? nextPageIndex = _ranklistPageDocument2NextPageIndex(document);
+      final gallery = _parseCompactGallery(row);
+      galleries.add(gallery);
+      if (includeRanks) {
+        // The first cell has separate paragraphs for the rank and the score.
+        final text = row.children.first.children.firstOrNull?.text.trim();
+        final rank = text != null && text.startsWith('#') ? int.tryParse(text.substring(1).replaceAll(',', '')) : null;
+        if (rank != null && rank > 0) {
+          ranks[gallery] = rank;
+        }
+      }
+    }
 
-    return [galleries, pageCount, prevPageIndex, nextPageIndex];
+    return (
+      galleries: galleries,
+      pageCount: _ranklistPageDocument2TotalPageCount(document),
+      prevPageIndex: _ranklistPageDocument2PrevPageIndex(document),
+      nextPageIndex: _ranklistPageDocument2NextPageIndex(document),
+      ranks: ranks,
+    );
   }
 
   static int _ranklistPageDocument2TotalPageCount(Document document) {
@@ -303,6 +323,7 @@ class EHSpiderParser {
     String? uploader = document.querySelector('#gdn > a')?.text;
     String publishTime = document.querySelector('#gdd > table > tbody > tr > .gdt2')?.text ?? '';
     bool isExpunged = (document.querySelector('#gdd > table > tbody > tr:nth-child(2) > .gdt2')?.text ?? '').contains('Expunged');
+    final preview = _thumbnailRange(document);
 
     GalleryDetail galleryDetail = GalleryDetail(
       galleryUrl: galleryUrl,
@@ -332,6 +353,9 @@ class EHSpiderParser {
       comments: _parseGalleryDetailsComments(document.querySelectorAll('#cdiv > .c1')),
       thumbnails: _detailPageDocument2Thumbnails(document),
       thumbnailsPageCount: _detailPageDocument2ThumbnailsPageCount(document),
+      previewRange: preview != null && preview.count == pageCount && preview.first == 0 && preview.last >= 0 && preview.last < pageCount
+          ? (first: preview.first, last: preview.last)
+          : null,
     );
 
     String script = document.querySelector('.gm')?.previousElementSibling?.previousElementSibling?.text ?? '';
@@ -391,17 +415,24 @@ class EHSpiderParser {
     return _detailPageDocument2Thumbnails(document);
   }
 
+  static final _showingImages = RegExp(r'Showing (\d+) - (\d+) of (\d+) images');
+
+  static ({int first, int last, int count})? _thumbnailRange(Document document) {
+    final description = document.querySelector('.gtb > .gpc')?.text.replaceAll(',', '');
+    final match = description == null ? null : _showingImages.firstMatch(description);
+    return match == null ? null : (first: int.parse(match[1]!) - 1, last: int.parse(match[2]!) - 1, count: int.parse(match[3]!));
+  }
+
   static DetailPageInfo detailPage2RangeAndThumbnails(Headers headers, dynamic data) {
-    Document document = parse(data as String);
-
-    /// eg1. Showing 161 - 200 of 1,034 images
-    String desc = document.querySelector('.gtb > .gpc')!.text.replaceAll(',', '');
-    RegExpMatch match = RegExp(r'Showing (\d+) - (\d+) of (\d+) images').firstMatch(desc)!;
-
+    final document = parse(data as String);
+    final range = _thumbnailRange(document);
+    if (range == null) {
+      throw const FormatException('Missing thumbnail range');
+    }
     return DetailPageInfo(
-      imageNoFrom: int.parse(match.group(1)!) - 1,
-      imageNoTo: int.parse(match.group(2)!) - 1,
-      imageCount: int.parse(match.group(3)!),
+      imageNoFrom: range.first,
+      imageNoTo: range.last,
+      imageCount: range.count,
       currentPageNo: int.parse(document.querySelector('.ptds > a')!.text),
       pageCount: _detailPageDocument2ThumbnailsPageCount(document),
       thumbnails: _detailPageDocument2Thumbnails(document),
@@ -593,12 +624,17 @@ class EHSpiderParser {
     };
   }
 
-  static GalleryUrl imagePage2GalleryUrl(Headers headers, dynamic data) {
-    String html = data as String;
-    Document document = parse(html);
-
-    String href = document.querySelector('#i5 > .sb > a')!.attributes['href']!;
-    return GalleryUrl.parse(href);
+  static ({GalleryUrl gallery, int? pageNo, String? imageHash})? imagePage2LinkTarget(Headers headers, dynamic data) {
+    final document = parse(data as String);
+    final gallery = GalleryUrl.tryParse(document.querySelector('#i5 > .sb > a')?.attributes['href'] ?? '');
+    final imageSource = document.querySelector('#img')?.attributes['src'];
+    if (gallery == null || imageSource == null || imageSource.trim().isEmpty) {
+      return null;
+    }
+    final pageNo = int.tryParse(document.querySelector('.sn > div > span')?.text.trim() ?? '');
+    final hashLink = document.querySelector('#i6 a[href*="f_shash="]')?.attributes['href'];
+    final imageHash = Uri.tryParse(hashLink ?? '')?.queryParameters['f_shash'];
+    return (gallery: gallery, pageNo: pageNo, imageHash: imageHash);
   }
 
   static GalleryImage imagePage2GalleryImage(Headers headers, dynamic data) {
@@ -1485,8 +1521,10 @@ class EHSpiderParser {
       String style = div?.attributes['style'] ?? '';
       String thumbUrl = RegExp(r'url\((.+)\)').firstMatch(style)!.group(1)!;
       if (thumbUrl.startsWith('/')) {
-        GalleryImagePageUrl galleryImagePageUrl = GalleryImagePageUrl.parse(href);
-        thumbUrl = (galleryImagePageUrl.isEH ? EHConsts.EHIndex : EHConsts.EXIndex) + thumbUrl;
+        final page = Uri.tryParse(href);
+        if (page != null && page.scheme == 'https' && (page.host == 'e-hentai.org' || page.host == 'exhentai.org')) {
+          thumbUrl = page.resolve(thumbUrl).toString();
+        }
       }
       double? offset = double.tryParse(RegExp(r'\) -(\d+)?px ').firstMatch(style)?.group(1) ?? '');
       return GalleryThumbnail(

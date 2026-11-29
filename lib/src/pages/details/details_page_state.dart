@@ -5,6 +5,7 @@ import 'package:jhentai/src/model/gallery_url.dart';
 import 'package:jhentai/src/widget/loading_state_indicator.dart';
 
 import '../../model/gallery_metadata.dart';
+import '../../model/thumbnail_group.dart';
 
 class DetailsPageState with Scroll2TopStateMixin {
   /// initial param
@@ -25,6 +26,17 @@ class DetailsPageState with Scroll2TopStateMixin {
   String? copyRighter;
 
   int nextPageIndexToLoadThumbnails = 1;
+  final List<NumberedThumbnail> additionalThumbnails = [];
+
+  List<NumberedThumbnail> get _firstThumbnails => galleryDetails?.thumbnailGroups.previewImages ?? const [];
+
+  int get previewThumbnailCount => _firstThumbnails.length + additionalThumbnails.length;
+
+  NumberedThumbnail previewThumbnail(int index) {
+    final first = _firstThumbnails;
+    return index < first.length ? first[index] : additionalThumbnails[index - first.length];
+  }
+
   LoadingState loadingState = LoadingState.idle;
   LoadingState loadingThumbnailsState = LoadingState.idle;
   LoadingState favoriteState = LoadingState.idle;

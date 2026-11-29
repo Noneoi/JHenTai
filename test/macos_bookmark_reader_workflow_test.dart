@@ -1,14 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:drift/drift.dart' show driftRuntimeOptions;
-import 'package:extended_image/extended_image.dart' show cacheImageFolderName, keyToMd5;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
-import 'package:jhentai/src/database/database.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
 import 'package:jhentai/src/l18n/locale_text.dart';
 import 'package:jhentai/src/model/gallery_image.dart';
@@ -19,105 +16,21 @@ import 'package:jhentai/src/pages/read/read_page.dart';
 import 'package:jhentai/src/pages/read/read_page_logic.dart';
 import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
 import 'package:jhentai/src/service/local_config_service.dart';
-import 'package:jhentai/src/service/log.dart';
-import 'package:jhentai/src/service/path_service.dart';
 import 'package:jhentai/src/service/read_progress_service.dart';
-import 'package:jhentai/src/service/super_resolution_service.dart';
-import 'package:jhentai/src/setting/read_setting.dart';
-import 'package:path/path.dart' as p;
-// ignore: depend_on_referenced_packages
-import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
-import 'package:wakelock_plus/wakelock_plus.dart';
-// ignore: depend_on_referenced_packages
-import 'package:wakelock_plus_platform_interface/wakelock_plus_platform_interface.dart';
 
 import 'fixtures/pump_io.dart';
+import 'fixtures/reader_workflow.dart';
 
 const _gid = 42;
 const _count = 6;
-final _png = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGOQ3+L6HwAEJgIYaXV4ogAAAABJRU5ErkJggg==');
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  late List<GalleryImage> images;
-  late bool databaseClosed;
-
-  setUp(() async {
-    databaseClosed = false;
-    final root = Directory.systemTemp.createTempSync('jhentai-bookmark-reader-');
-    final previousPath = pathService;
-    final previousDb = appDb;
-    final previousProgress = readProgressService;
-    final previousDownloads = galleryDownloadService;
-    final previousSettings = readSetting;
-    final previousLog = log;
-    final previousWake = wakelockPlusPlatformInstance;
-    final previousPaths = PathProviderPlatform.instance;
-    final warnings = driftRuntimeOptions.dontWarnAboutMultipleDatabases;
-    driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
-    appDb = AppDb();
-    pathService = PathService()
-      ..appDocDir = root
-      ..tempDir = root;
-    PathProviderPlatform.instance = _TestPaths(root.path);
-    wakelockPlusPlatformInstance = _Wake();
-    log = _QuietLog();
-    readSetting = ReadSetting();
-    readProgressService = ReadProgressService();
-    readSetting.displayFirstPageAlone.value = false;
-    readSetting.readDirection.value = ReadDirection.right2leftDoubleColumn;
-    Get.put<SuperResolutionService>(superResolutionService, permanent: true);
-    galleryDownloadService = GalleryDownloadService();
-    addTearDown(() async {
-      Get.reset();
-      if (!databaseClosed) {
-        await appDb.close();
-      }
-      appDb = previousDb;
-      pathService = previousPath;
-      log = previousLog;
-      readSetting = previousSettings;
-      readProgressService = previousProgress;
-      galleryDownloadService = previousDownloads;
-      wakelockPlusPlatformInstance = previousWake;
-      PathProviderPlatform.instance = previousPaths;
-      driftRuntimeOptions.dontWarnAboutMultipleDatabases = warnings;
-      root.deleteSync(recursive: true);
-    });
-
-    await localConfigService.write(configKey: ConfigEnum.tapZoneGuideShown, value: 'true');
-    await readProgressService.updateReadProgress('$_gid', 2);
-    await appDb.into(appDb.galleryDownloaded).insert(const GalleryDownloadedData(
-          gid: _gid,
-          token: '0123456789',
-          title: 'Reader fixture',
-          category: 'Manga',
-          galleryUrl: 'https://example.invalid/book',
-          pageCount: _count,
-          publishTime: '2026-01-01 00:00',
-          downloadStatusIndex: 4,
-          insertTime: '2026-01-01 00:00:00',
-          downloadOriginalImage: false,
-          priority: 4,
-          sortOrder: 0,
-          groupName: 'Folio',
-          tags: '',
-        ));
-    images = [];
-    final cache = Directory(p.join(root.path, cacheImageFolderName))..createSync();
-    for (int index = 0; index < _count; index++) {
-      final url = 'https://example.invalid/page-$index.png';
-      final name = '$index.png';
-      File(p.join(root.path, name)).writeAsBytesSync(_png);
-      File(p.join(cache.path, keyToMd5(url))).writeAsBytesSync(_png);
-      final row = ImageData(gid: _gid, serialNo: index, url: url, path: name, imageHash: '', downloadStatusIndex: DownloadStatus.downloaded.index);
-      await appDb.into(appDb.image).insert(row);
-      images.add(GalleryImage.fromImageData(row));
-    }
-    await galleryDownloadService.doInitBean();
-  });
+  final fixture = ReaderWorkflowFixture(_gid, _count);
+  setUp(fixture.install);
 
   testWidgets('reopening the reader resolves saved original pages to the visible right-to-left spreads', (tester) async {
+    final images = fixture.images;
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(900, 650);
     addTearDown(tester.view.reset);
@@ -161,6 +74,7 @@ void main() {
         Get.toNamed<void>('/read',
             arguments: ReadPageInfo(
               mode: mode,
+              downloadGallery: mode == ReadMode.downloaded ? galleryDownloadService.galleryDownloadInfos[gid] : null,
               gid: gid,
               token: '0123456789',
               galleryTitle: 'Reader fixture',
@@ -244,8 +158,9 @@ void main() {
       await pumpUntil(tester, () => toggle(5, saved: true).evaluate().isNotEmpty);
       await click(toggle(5, saved: true));
       await pumpUntil(tester, () => toggle(5).evaluate().isNotEmpty);
+      await pumpUntil(tester, () => reader.state.imageContainerSizes[5] != null);
       await close();
-      expect(await pumpOperation(tester, ReadProgressService().getReadProgress(_gid)), 4);
+      expect(await pumpOperation(tester, ReadProgressService().getReadProgress(_gid)), 5);
 
       await open(ReadMode.online, 43);
       await click(menu);
@@ -267,30 +182,7 @@ void main() {
       await close();
       expect(tester.takeException(), isNull);
     } finally {
-      await tester.pumpWidget(const SizedBox.shrink());
-      Get.delete<ReadPageLogic>(force: true);
-      await tester.pump();
-      await pumpOperation(tester, appDb.close());
-      databaseClosed = true;
+      await fixture.close(tester);
     }
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
-}
-
-class _TestPaths extends PathProviderPlatform {
-  _TestPaths(this.path);
-  final String path;
-  @override
-  Future<String?> getTemporaryPath() async => path;
-}
-
-class _Wake extends WakelockPlusPlatformInterface {
-  @override
-  Future<void> toggle({required bool enable}) async {}
-}
-
-class _QuietLog extends LogService {
-  @override
-  void info(Object msg, [bool withStack = false]) {}
-  @override
-  void debug(Object msg, [bool withStack = false]) {}
 }

@@ -7,4 +7,5 @@ enum ReadAction {
   toggleMenu,
   toggleFirstPageAlone,
   toggleFullScreen,
+  reloadCurrentOnlinePage,
 }

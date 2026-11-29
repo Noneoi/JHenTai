@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:io';
 
 import 'package:clipboard/clipboard.dart';
 import 'package:collection/collection.dart';
@@ -18,7 +19,6 @@ import 'package:jhentai/src/mixin/login_required_logic_mixin.dart';
 import 'package:jhentai/src/model/gallery.dart';
 import 'package:jhentai/src/model/gallery_comment.dart';
 import 'package:jhentai/src/model/gallery_tag.dart';
-import 'package:jhentai/src/model/gallery_thumbnail.dart';
 import 'package:jhentai/src/model/gallery_url.dart';
 import 'package:jhentai/src/model/read_page_info.dart';
 import 'package:jhentai/src/network/eh_request.dart';
@@ -38,7 +38,6 @@ import 'package:jhentai/src/widget/eh_rating_dialog.dart';
 import 'package:jhentai/src/widget/eh_gallery_stat_dialog.dart';
 import 'package:jhentai/src/routes/routes.dart';
 import 'package:jhentai/src/service/archive_download_service.dart';
-import 'package:jhentai/src/service/gallery_download/gallery_images_retainer.dart';
 import 'package:jhentai/src/service/tag_translation_service.dart';
 import 'package:jhentai/src/setting/favorite_setting.dart';
 import 'package:jhentai/src/setting/user_setting.dart';
@@ -49,22 +48,26 @@ import 'package:jhentai/src/utils/snack_util.dart';
 import 'package:jhentai/src/widget/loading_state_indicator.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../../enum/config_enum.dart';
 import '../../exception/eh_site_exception.dart';
 import '../../mixin/scroll_to_top_logic_mixin.dart';
 import '../../mixin/scroll_to_top_state_mixin.dart';
 import '../../mixin/update_global_gallery_status_logic_mixin.dart';
 import '../../model/gallery_detail.dart';
 import '../../model/gallery_image.dart';
+import '../../model/gallery_image_page_url.dart';
+import '../../model/gallery_read_progress.dart';
 import '../../model/gallery_metadata.dart';
 import '../../model/gallery_note.dart';
 import '../../model/search_config.dart';
 import '../../model/tag_set.dart';
+import '../../model/thumbnail_group.dart';
 import '../../service/history_service.dart';
 import '../../service/gallery_download/download_path_resolver.dart';
 import '../../service/gallery_download/gallery_download_service.dart';
 import '../../service/local_block_rule_service.dart';
+import '../../service/local_config_service.dart';
 import '../../service/storage_service.dart';
-import '../../setting/eh_setting.dart';
 import '../../setting/read_setting.dart';
 import '../../setting/site_setting.dart';
 import '../../utils/process_util.dart';
@@ -80,13 +83,14 @@ import '../../widget/eh_tag_dialog.dart';
 import '../../widget/jump_page_dialog.dart';
 import '../../widget/re_unlock_dialog.dart';
 import 'details_page_state.dart';
+import 'gallery_detail_loader.dart';
 
 class DetailsPageArgument {
   final GalleryUrl galleryUrl;
 
   final Gallery? gallery;
 
-  final ({GalleryDetail galleryDetails, String apikey})? detailsPageInfo;
+  final GalleryDetailsResponse? detailsPageInfo;
 
   const DetailsPageArgument({required this.galleryUrl, this.gallery, this.detailsPageInfo});
 
@@ -96,7 +100,22 @@ class DetailsPageArgument {
   }
 }
 
-class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2TopLogicMixin, UpdateGlobalGalleryStatusLogicMixin, GalleryImagesRetainer {
+typedef LinkedGalleryPage = ({
+  GalleryImagePageUrl page,
+  GalleryDownloadInfo? download,
+});
+
+/// Relayout can rebuild the detail route with the same arguments. Consume its page only once.
+class LinkedDetailsPageArgument extends DetailsPageArgument {
+  LinkedGalleryPage? pendingRead;
+  bool _claimed = false;
+
+  LinkedDetailsPageArgument(GalleryImagePageUrl link, GalleryDetailsResponse info, {GalleryDownloadInfo? download})
+      : pendingRead = (page: link, download: download),
+        super(galleryUrl: info.galleryDetails.galleryUrl, detailsPageInfo: info);
+}
+
+class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2TopLogicMixin, UpdateGlobalGalleryStatusLogicMixin {
   static const String galleryId = 'galleryId';
   static const String uploaderId = 'uploaderId';
   static const String detailsId = 'detailsId';
@@ -128,15 +147,18 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
 
   DetailsPageLogic.preview();
 
-  @override
-  void onInit() {
-    super.onInit();
+  ModalRoute<dynamic>? _route;
+  GalleryDownloadInfo? _retainedDownload;
+  int _readRequest = 0;
 
-    if (Get.arguments is! DetailsPageArgument) {
+  void cancelPendingRead() => _readRequest++;
+
+  void bindRoute(ModalRoute<dynamic> route) {
+    if (_route != null) {
       return;
     }
-
-    DetailsPageArgument argument = Get.arguments;
+    _route = route;
+    final argument = route.settings.arguments as DetailsPageArgument;
 
     state.galleryUrl = argument.galleryUrl;
     state.gallery = argument.gallery;
@@ -148,23 +170,60 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
   void onReady() async {
     super.onReady();
 
-    /// If this gallery is in the download list and its image list has been
-    /// evicted (fully downloaded earlier), reload so detail/thumbnails pages
-    /// can read image status synchronously. Retain for the lifetime of this
-    /// controller so eviction stays deferred until details (and any spawned
-    /// thumbnails page) closes.
-    final int gid = state.galleryUrl.gid;
-    if (galleryDownloadService.containGallery(gid)) {
-      await retainGalleryImages(gid);
+    final route = _route;
+    if (route == null || isClosed) {
+      return;
+    }
+    final download = galleryDownloadService.galleryDownloadInfos[state.galleryUrl.gid];
+    if (download != null) {
+      _retainDownload(download);
     }
 
-    if (state.galleryDetails == null || state.apikey == null) {
+    final argument = route.settings.arguments;
+    if (argument is LinkedDetailsPageArgument && !argument._claimed && route.isActive) {
+      final pending = argument.pendingRead;
+      argument._claimed = true;
+      try {
+        if (pending != null && isRouteVisible(route)) {
+          if (identical(pending.download, download)) {
+            await _openReader(forceIndex: pending.page.pageNo - 1, linked: pending);
+          } else {
+            _showPageUnavailable(pending.page.pageNo);
+          }
+        }
+      } finally {
+        argument.pendingRead = null;
+        updateSafely([thumbnailsId]);
+      }
+      return;
+    }
+
+    if (download != null) {
+      await download.ensureImagesLoaded();
+    }
+    if (!isClosed && (state.galleryDetails == null || state.apikey == null)) {
       getDetails();
     }
   }
 
+  // Keep the selected task resident for this detail and its thumbnail page, including after a same-GID replacement.
+  void _retainDownload(GalleryDownloadInfo download) {
+    if (identical(_retainedDownload, download)) {
+      return;
+    }
+    _retainedDownload?.releaseImages(owner: runtimeType.toString());
+    _retainedDownload = download;
+    download.retainImages(owner: runtimeType.toString());
+  }
+
+  Future<void> loadThumbnailImages(GalleryDownloadInfo download) {
+    _retainDownload(download);
+    return download.ensureImagesLoaded();
+  }
+
   @override
   void onClose() {
+    _retainedDownload?.releaseImages(owner: runtimeType.toString());
     super.onClose();
     _stack.remove(this);
   }
@@ -231,11 +290,12 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
     state.galleryDetails = detailPageInfo.galleryDetails;
     state.apikey = detailPageInfo.apikey;
     state.nextPageIndexToLoadThumbnails = 1;
+    state.additionalThumbnails.clear();
     state.loadingThumbnailsState = LoadingState.idle;
 
     await tagTranslationService.translateTagsIfNeeded(state.galleryDetails!.tags);
 
-    _addColor2WatchedTags(state.galleryDetails!.tags);
+    colorWatchedTags(state.galleryDetails!.tags);
 
     state.galleryDetails!.comments = await localBlockRuleService.executeRules(state.galleryDetails!.comments);
 
@@ -299,12 +359,19 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
   }
 
   Future<void> loadMoreThumbnails() async {
-    if (state.loadingThumbnailsState == LoadingState.loading) {
+    final route = _route;
+    final argument = route?.settings.arguments;
+    // A short preview can lay out its last tile while the linked reader is opening above it.
+    if (route != null && (!isRouteVisible(route) || (argument is LinkedDetailsPageArgument && argument.pendingRead != null))) {
+      return;
+    }
+    final gallery = state.galleryDetails;
+    if (gallery == null || state.loadingThumbnailsState == LoadingState.loading || state.loadingThumbnailsState == LoadingState.noMore) {
       return;
     }
 
     /// no more thumbnails
-    if (state.nextPageIndexToLoadThumbnails >= state.galleryDetails!.thumbnailsPageCount) {
+    if (state.nextPageIndexToLoadThumbnails >= gallery.thumbnailsPageCount) {
       state.loadingThumbnailsState = LoadingState.noMore;
       updateSafely([loadingThumbnailsStateId]);
       return;
@@ -313,38 +380,49 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
     state.loadingThumbnailsState = LoadingState.loading;
     updateSafely([loadingThumbnailsStateId]);
 
-    List<GalleryThumbnail> newThumbNails;
+    final index = state.nextPageIndexToLoadThumbnails;
+    ThumbnailGroup group;
     try {
-      newThumbNails = await ehRequest.requestDetailPage(
-        galleryUrl: state.galleryUrl.url,
-        thumbnailsPageIndex: state.nextPageIndexToLoadThumbnails,
-        parser: EHSpiderParser.detailPage2Thumbnails,
-      );
-    } on DioException catch (e) {
-      log.error('failToGetThumbnails'.tr, e.errorMsg);
-      snack('failToGetThumbnails'.tr, e.errorMsg ?? '', isShort: true);
-      state.loadingThumbnailsState = LoadingState.error;
-      updateSafely([loadingThumbnailsStateId]);
-      return;
-    } on EHSiteException catch (e) {
-      log.error('failToGetThumbnails'.tr, e.message);
-      snack('failToGetThumbnails'.tr, e.message, isShort: true);
-      state.loadingThumbnailsState = LoadingState.error;
-      updateSafely([loadingThumbnailsStateId]);
-      return;
-    } catch (e, s) {
-      log.error('failToGetThumbnails'.tr, e, s);
-      snack('failToGetThumbnails'.tr, e.toString(), isShort: true);
+      final cached = gallery.thumbnailGroup(index);
+      if (cached != null) {
+        group = cached;
+      } else {
+        final response = await ehRequest.requestDetailPage(
+          galleryUrl: gallery.galleryUrl.url,
+          thumbnailsPageIndex: index,
+          parser: EHSpiderParser.detailPage2RangeAndThumbnails,
+        );
+        if (isClosed || !identical(gallery, state.galleryDetails)) {
+          return;
+        }
+        group = gallery.rememberThumbnailGroup(index, response);
+      }
+    } catch (error, stack) {
+      if (isClosed || !identical(gallery, state.galleryDetails)) {
+        return;
+      }
+      final message = switch (error) {
+        DioException e => e.errorMsg ?? '',
+        EHSiteException e => e.message,
+        _ => error.toString(),
+      };
+      log.error('failToGetThumbnails'.tr, error, stack);
+      snack('failToGetThumbnails'.tr, message, isShort: true);
       state.loadingThumbnailsState = LoadingState.error;
       updateSafely([loadingThumbnailsStateId]);
       return;
     }
 
-    state.galleryDetails!.thumbnails.addAll(newThumbNails);
+    if (group.images.isEmpty) {
+      state.loadingThumbnailsState = LoadingState.noMore;
+      updateSafely([loadingThumbnailsStateId]);
+      return;
+    }
+    state.additionalThumbnails.addAll(group.images);
     state.nextPageIndexToLoadThumbnails++;
 
-    state.loadingThumbnailsState = LoadingState.idle;
-    updateSafely([thumbnailsId]);
+    state.loadingThumbnailsState = state.nextPageIndexToLoadThumbnails >= gallery.thumbnailsPageCount ? LoadingState.noMore : LoadingState.idle;
+    updateSafely([thumbnailsId, loadingThumbnailsStateId]);
   }
 
   Future<void> handleRefresh() async {
@@ -721,7 +799,7 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
           token: archive.token,
           galleryTitle: archive.title,
           galleryUrl: archive.galleryUrl,
-          initialIndex: await getReadIndexRecord(),
+          initialIndex: await getReadIndexRecord(images.length),
           pageCount: images.length,
           isOriginal: archive.isOriginal,
           readProgressRecordStorageKey: archive.gid.toString(),
@@ -795,18 +873,19 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
   }
 
   Future<void> handleTapJumpButton() async {
-    if (state.galleryDetails == null) {
+    final gallery = state.galleryDetails;
+    if (gallery == null || gallery.pageCount < 1 || gallery.thumbnailsPageCount < 1) {
       return;
     }
 
     int? pageIndex = await Get.dialog(
       JumpPageDialog(
-        totalPageNo: state.galleryDetails!.thumbnailsPageCount,
+        totalPageNo: gallery.thumbnailsPageCount,
         currentNo: 1,
       ),
     );
 
-    if (pageIndex != null) {
+    if (!isClosed && identical(gallery, state.galleryDetails) && pageIndex != null && pageIndex >= 0 && pageIndex < gallery.thumbnailsPageCount) {
       toRoute(Routes.thumbnails, arguments: pageIndex);
     }
   }
@@ -1058,52 +1137,117 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
     toast('blockGallerySuccess'.tr);
   }
 
-  Future<void> goToReadPage([int? forceIndex]) async {
-    ReadDirection? webtoonReadDirection = _detectWebtoonReadDirection();
+  int? get _detailPageCount => state.galleryDetails?.pageCount ?? state.gallery?.pageCount ?? state.galleryMetadata?.pageCount;
 
-    /// online
-    if (galleryDownloadService.galleryDownloadInfos[state.galleryUrl.gid]?.downloadProgress == null) {
-      toRoute(
-        Routes.read,
-        arguments: ReadPageInfo(
-          mode: ReadMode.online,
-          gid: state.galleryUrl.gid,
-          token: state.galleryUrl.token,
-          galleryTitle: mainTitleText,
-          galleryUrl: state.galleryUrl.url,
-          initialIndex: forceIndex ?? await getReadIndexRecord(),
-          readProgressRecordStorageKey: state.galleryUrl.gid.toString(),
-          pageCount: state.galleryDetails?.pageCount ?? state.gallery?.pageCount ?? state.galleryMetadata!.pageCount,
-          useSuperResolution: false,
-          readDirection: webtoonReadDirection,
-        ),
-      )?.whenComplete(() => Future.delayed(const Duration(milliseconds: 800))).whenComplete(() => updateSafely([readButtonId]));
+  bool get canRead => (_detailPageCount ?? 0) > 0;
+
+  Future<void> goToReadPage([int? forceIndex, List<NumberedThumbnail>? thumbnails]) => _openReader(forceIndex: forceIndex, thumbnails: thumbnails);
+
+  Future<void> _openReader({int? forceIndex, LinkedGalleryPage? linked, List<NumberedThumbnail>? thumbnails}) async {
+    final link = linked?.page;
+    // The thumbnail browser belongs to this detail but has its own navigation lifetime.
+    final top = currentRightRoute;
+    final source = link == null && forceIndex != null && top?.settings.name == Routes.thumbnails ? top : _route;
+    if (source == null || !isRouteVisible(source)) {
+      return;
+    }
+    final request = ++_readRequest;
+    final detailCount = _detailPageCount ?? 0;
+    if (forceIndex != null && (forceIndex < 0 || forceIndex >= detailCount)) {
+      _showPageUnavailable(forceIndex + 1);
+      return;
+    }
+    final selectedDownload = galleryDownloadService.galleryDownloadInfos[state.galleryUrl.gid];
+    // A thumbnail outside a shorter local edition can still open the named online page.
+    final gallery = link == null && forceIndex != null && selectedDownload != null && forceIndex >= selectedDownload.pageCount ? null : selectedDownload;
+    final count = gallery?.pageCount ?? detailCount;
+    if (link != null && (link.gid != state.galleryUrl.gid || link.pageNo > count || (gallery != null && gallery.token != state.galleryUrl.token))) {
+      _showPageUnavailable(link.pageNo);
+      return;
+    }
+    if (detailCount <= 0 || count <= 0) {
       return;
     }
 
-    /// use GalleryDownloadedData's title
-    GalleryDownloadInfo gallery = galleryDownloadService.galleryDownloadInfos[state.galleryUrl.gid]!;
-
-    if (readSetting.useThirdPartyViewer.isTrue && readSetting.thirdPartyViewerPath.value != null) {
+    // An external viewer opens the directory and cannot select the page named by a link.
+    if (forceIndex == null && gallery != null && readSetting.useThirdPartyViewer.isTrue && readSetting.thirdPartyViewerPath.value != null) {
       openThirdPartyViewer(DownloadPathResolver.computeGalleryDownloadAbsolutePath(gallery.toGalleryDownloadedData()));
       return;
     }
 
-    toRoute(
-      Routes.read,
-      arguments: ReadPageInfo(
-        mode: ReadMode.downloaded,
-        gid: gallery.gid,
-        token: gallery.token,
-        galleryTitle: gallery.title,
-        galleryUrl: gallery.galleryUrl,
-        initialIndex: forceIndex ?? await getReadIndexRecord(),
-        readProgressRecordStorageKey: state.galleryUrl.gid.toString(),
-        pageCount: gallery.pageCount,
-        useSuperResolution: superResolutionService.get(state.galleryUrl.gid, SuperResolutionType.gallery) != null,
-        readDirection: webtoonReadDirection,
-      ),
-    )?.whenComplete(() => Future.delayed(const Duration(milliseconds: 800))).whenComplete(() => updateSafely([readButtonId]));
+    final stopWatching = RouteDepartureObserver.watch(source, cancelPendingRead);
+    try {
+      if (gallery != null) {
+        _retainDownload(gallery);
+        if (gallery.images == null) {
+          await gallery.ensureImagesLoaded();
+        }
+      }
+      final available = link == null || gallery == null || await _downloadHasLinkedPage(gallery, link);
+      final index = forceIndex ?? await getReadIndexRecord(count);
+      final previousReader = FullScreenPageObserver.readerClosed;
+      if (previousReader != null) {
+        await previousReader;
+      }
+      if (isClosed || request != _readRequest || !isRouteVisible(source)) {
+        return;
+      }
+      if (!available || !identical(selectedDownload, galleryDownloadService.galleryDownloadInfos[state.galleryUrl.gid])) {
+        if (forceIndex != null) {
+          _showPageUnavailable(forceIndex + 1);
+        }
+        return;
+      }
+      toRoute(
+        Routes.read,
+        arguments: ReadPageInfo(
+          mode: gallery == null ? ReadMode.online : ReadMode.downloaded,
+          gid: state.galleryUrl.gid,
+          downloadGallery: gallery,
+          token: gallery?.token ?? state.galleryUrl.token,
+          galleryTitle: gallery?.title ?? mainTitleText,
+          galleryUrl: gallery?.galleryUrl ?? state.galleryUrl.url,
+          initialIndex: index,
+          pageCount: count,
+          thumbnailGroups: gallery == null ? state.galleryDetails?.thumbnailGroups : null,
+          resolvedThumbnails: thumbnails,
+          readProgressRecordStorageKey: state.galleryUrl.gid.toString(),
+          useSuperResolution: gallery != null && superResolutionService.get(gallery.gid, SuperResolutionType.gallery) != null,
+          readDirection: _detectWebtoonReadDirection(),
+        ),
+      )?.whenComplete(() => Future.delayed(const Duration(milliseconds: 800))).whenComplete(() => updateSafely([readButtonId, thumbnailsId]));
+    } finally {
+      stopWatching();
+    }
+  }
+
+  Future<bool> _downloadHasLinkedPage(GalleryDownloadInfo gallery, GalleryImagePageUrl link) async {
+    final index = link.pageNo - 1;
+    final thumbnail = gallery.imageHrefs.elementAtOrNull(index);
+    if (thumbnail != null && !link.matchesThumbnail(thumbnail)) {
+      return false;
+    }
+    final image = gallery.images?.elementAtOrNull(index);
+    final hash = image?.imageHash;
+    if (hash != null && hash.isNotEmpty && GalleryImagePageUrl.tokenFromHash(hash) != link.imageToken) {
+      return false;
+    }
+    if (image == null) {
+      return gallery.downloadProgress.downloadStatus != DownloadStatus.downloaded;
+    }
+    if (image.downloadStatus != DownloadStatus.downloaded) {
+      return true;
+    }
+    final path = image.path;
+    if (path == null) {
+      return false;
+    }
+    final stat = await FileStat.stat(DownloadPathResolver.computeImageDownloadAbsolutePathFromRelativePath(path));
+    return stat.type == FileSystemEntityType.file && stat.size > 0;
+  }
+
+  void _showPageUnavailable(int pageNo) {
+    snack('failed'.tr, 'linkedPageUnavailable'.trParams({'page': '$pageNo'}));
   }
 
   ReadDirection? _detectWebtoonReadDirection() {
@@ -1128,65 +1272,25 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
     return null;
   }
 
-  Future<int> getReadIndexRecord() async {
-    return readProgressService.getReadProgress(state.galleryUrl.gid);
+  Future<int> getReadIndexRecord([int? pageCount]) async {
+    final gid = state.galleryUrl.gid;
+    if (!GetPlatform.isMacOS) {
+      return readProgressService.getReadProgress(gid);
+    }
+    final count = pageCount ?? galleryDownloadService.galleryDownloadInfos[gid]?.pageCount ?? _detailPageCount ?? 0;
+    if (count <= 0) {
+      return 0;
+    }
+    final raw = await localConfigService.read(configKey: ConfigEnum.readIndexRecord, subConfigKey: gid.toString());
+    return classifyGalleryReadProgress(raw, count).pageIndex ?? 0;
   }
 
-  Future<({GalleryDetail galleryDetails, String apikey})> _getDetailsWithRedirectAndFallback({bool useCache = true}) async {
-    final GalleryUrl? firstLink;
-    final GalleryUrl secondLink;
-
-    /// 1. if redirect is enabled, try EH site first for EX link
-    /// 2. if a gallery can't be found in EH site, it may be moved into EX site
-    if (!state.galleryUrl.isEH) {
-      if (ehSetting.redirect2Eh.isTrue && !_galleryOnlyInExSite()) {
-        firstLink = state.galleryUrl.copyWith(isEH: true);
-        secondLink = state.galleryUrl;
-      } else {
-        firstLink = null;
-        secondLink = state.galleryUrl;
-      }
-    } else {
-      /// fallback to EX site only if user has logged in
-      firstLink = userSetting.hasLoggedIn() ? state.galleryUrl : null;
-      secondLink = userSetting.hasLoggedIn() ? state.galleryUrl.copyWith(isEH: false) : state.galleryUrl;
-    }
-
-    /// if we can't find gallery via firstLink, try second link
-    EHSiteException? firstException;
-    if (firstLink != null) {
-      log.trace('Try to find gallery via firstLink: $firstLink');
-      try {
-        ({GalleryDetail galleryDetails, String apikey}) detailPageInfo = await ehRequest.requestDetailPage<({GalleryDetail galleryDetails, String apikey})>(
-          galleryUrl: firstLink.url,
-          parser: EHSpiderParser.detailPage2GalleryAndDetailAndApikey,
-          useCacheIfAvailable: useCache,
-        );
-        state.galleryUrl = firstLink;
-        state.gallery?.galleryUrl = firstLink;
-        state.galleryDetails?.galleryUrl = firstLink;
-        return detailPageInfo;
-      } on EHSiteException catch (e) {
-        log.trace('Can\'t find gallery, firstLink: $firstLink, reason: ${e.message}');
-        firstException = e;
-      }
-    }
-
-    try {
-      log.trace('Try to find gallery via secondLink: $secondLink');
-      ({GalleryDetail galleryDetails, String apikey}) detailPageInfo = await ehRequest.requestDetailPage<({GalleryDetail galleryDetails, String apikey})>(
-        galleryUrl: secondLink.url,
-        parser: EHSpiderParser.detailPage2GalleryAndDetailAndApikey,
-        useCacheIfAvailable: useCache,
-      );
-      state.galleryUrl = secondLink;
-      state.gallery?.galleryUrl = secondLink;
-      state.galleryDetails?.galleryUrl = secondLink;
-      return detailPageInfo;
-    } on EHSiteException catch (e) {
-      log.trace('Can\'t find gallery, secondLink: $secondLink, reason: ${e.message}');
-      throw firstException ?? e;
-    }
+  Future<GalleryDetailsResponse> _getDetailsWithRedirectAndFallback({bool useCache = true}) async {
+    final result = await loadGalleryDetails(state.galleryUrl, onlyOnEx: _galleryOnlyInExSite, useCache: useCache);
+    state.galleryUrl = result.requested;
+    state.gallery?.galleryUrl = result.requested;
+    state.galleryDetails?.galleryUrl = result.requested;
+    return result.info;
   }
 
   bool _galleryOnlyInExSite() {
@@ -1278,7 +1382,7 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
     return updateIds;
   }
 
-  void _addColor2WatchedTags(LinkedHashMap<String, List<GalleryTag>> fullTags) {
+  static void colorWatchedTags(LinkedHashMap<String, List<GalleryTag>> fullTags) {
     for (List<GalleryTag> tags in fullTags.values) {
       for (GalleryTag tag in tags) {
         if (tag.color != null || tag.backgroundColor != null) {

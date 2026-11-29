@@ -1,5 +1,5 @@
-import 'dart:async';
-
+import 'package:flutter/foundation.dart';
+import 'package:jhentai/src/extension/get_logic_extension.dart';
 import 'package:jhentai/src/network/eh_request.dart';
 import 'package:jhentai/src/pages/ranklist/ranklist_page_state.dart';
 import 'package:jhentai/src/utils/eh_spider_parser.dart';
@@ -7,6 +7,7 @@ import 'package:jhentai/src/widget/loading_state_indicator.dart';
 
 import '../../service/log.dart';
 import '../base/old_base_page_logic.dart';
+import 'ranklist_filter.dart';
 
 class RanklistPageLogic extends OldBasePageLogic {
   @override
@@ -15,26 +16,73 @@ class RanklistPageLogic extends OldBasePageLogic {
   @override
   bool get useSearchConfig => false;
 
-  Future<void> handleChangeRanklist(RanklistType newType) async {
-    if (state.loadingState == LoadingState.loading) {
+  @override
+  bool get canRequestIndexedPage => super.canRequestIndexedPage && state.refreshState != LoadingState.loading;
+
+  @override
+  void onIndexedResultsChanged() => state.invalidateVisibleGalleries();
+
+  RanklistFilterAddResult addFilter(String input, {bool exclude = false}) {
+    final filter = RanklistFilter.parse(input, exclude: exclude);
+    if (filter == null) {
+      return RanklistFilterAddResult.invalid;
+    }
+    if (!state.addFilter(filter)) {
+      return RanklistFilterAddResult.duplicate;
+    }
+    updateSafely();
+    return RanklistFilterAddResult.added;
+  }
+
+  void removeFilter(RanklistFilter filter) {
+    if (state.removeFilter(filter)) {
+      updateSafely();
+    }
+  }
+
+  void clearFilters() {
+    if (state.filters.isEmpty) {
       return;
     }
-    if (newType == state.ranklistType) {
+    state.clearFilters();
+    updateSafely();
+  }
+
+  Future<void> handleAutomaticLoadMore() async {
+    if (state.filters.isEmpty && state.loadingState == LoadingState.idle) {
+      await loadMore();
+    }
+  }
+
+  Future<void> handleChangeRanklist(RanklistType newType) async {
+    if (!canRequestIndexedPage || state.loadingState == LoadingState.loading || newType == state.ranklistType) {
       return;
     }
 
     state.ranklistType = newType;
-    super.handleClearAndRefresh();
+    state.refreshState = LoadingState.idle;
+    await handleClearAndRefresh();
+  }
+
+  @override
+  Future<void> handleRefresh({String? updateId}) async {
+    if (state.loadingState != LoadingState.loading) {
+      await super.handleRefresh(updateId: updateId);
+    }
   }
 
   @override
   Future<List<dynamic>> getGalleriesAndPageInfoByPage(int pageIndex) async {
-    log.info('Get ranklist data, type:${state.ranklistType.name}, pageIndex:$pageIndex');
-
-    return await ehRequest.requestRanklistPage(
-      ranklistType: state.ranklistType,
-      pageNo: pageIndex,
-      parser: EHSpiderParser.ranklistPage2GalleryPageInfo,
-    );
+    final type = state.ranklistType;
+    log.info('Get ranklist data, type:${type.name}, pageIndex:$pageIndex');
+    final page = await requestRanklistPage(type, pageIndex);
+    if (acceptsGalleryPage) {
+      state.registerRanks(page.ranks);
+    }
+    return [page.galleries, page.pageCount, page.prevPageIndex, page.nextPageIndex];
   }
+
+  @protected
+  Future<RanklistPageInfo> requestRanklistPage(RanklistType type, int pageIndex) =>
+      ehRequest.requestRanklistPage(ranklistType: type, pageNo: pageIndex, parser: EHSpiderParser.ranklistPageWithRanks);
 }

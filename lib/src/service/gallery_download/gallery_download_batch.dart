@@ -95,29 +95,6 @@ bool _matchesBatchDirectory(String filePath, _BatchDirectoryIdentity expected, {
 extension GalleryDownloadBatches on GalleryDownloadService {
   int get downloadPathRevision => _repair._pathRevision;
 
-  Future<void> _discardFailedGalleryImage(GalleryDownloadInfo gallery, String imagePath) async {
-    if (_taskHasBeenRemoved(gallery)) {
-      return;
-    }
-    final db = appDb;
-    try {
-      await db.transaction(() async {
-        await _reserveGalleryQueueWriter(db);
-        final entries = await GalleryDao.selectQueueEntries(db, gids: [gallery.gid]);
-        final current = entries.singleOrNull;
-        if (current?.taskId == gallery._databaseTaskId &&
-            path.dirname(imagePath) == DownloadPathResolver.computeGalleryDownloadAbsolutePath(current!.gallery)) {
-          final file = io.File(imagePath);
-          if (file.existsSync()) {
-            file.deleteSync();
-          }
-        }
-      });
-    } catch (e, st) {
-      log.error('Discard failed gallery image', e, st);
-    }
-  }
-
   Future<bool> applyGalleryBatch(
     GalleryBatchAction action,
     List<GalleryBatchTarget> targets, {
@@ -125,12 +102,13 @@ extension GalleryDownloadBatches on GalleryDownloadService {
     required bool hasUpdatingDependent,
     required bool Function() selectionIsCurrent,
     required void Function() onCommitted,
+    GalleryReadStatus? readStatusFilter,
     String? newGroup,
   }) async {
     final gids = [for (final target in targets) target.gallery.gid];
     if (targets.isEmpty ||
         targets.any((target) =>
-            _queueMutations.containsKey(target.gallery.gid) ||
+            _queueControlMutations.containsKey(target.gallery.gid) ||
             !identical(_findGalleryByGid(target.gallery.gid), target.gallery) ||
             !target.isUnchanged ||
             !action.accepts(target.gallery))) {
@@ -168,6 +146,7 @@ extension GalleryDownloadBatches on GalleryDownloadService {
           hasUpdatingDependent: hasUpdatingDependent,
           isCurrent: isCurrent,
           onCommitted: onCommitted,
+          readStatusFilter: readStatusFilter,
           newGroup: newGroup,
         );
       } finally {
@@ -197,6 +176,7 @@ extension GalleryDownloadBatches on GalleryDownloadService {
     required bool hasUpdatingDependent,
     required bool Function() isCurrent,
     required void Function() onCommitted,
+    required GalleryReadStatus? readStatusFilter,
     required String? newGroup,
   }) async {
     // Let existing metadata writes finish before blocking this DB connection.
@@ -228,6 +208,17 @@ extension GalleryDownloadBatches on GalleryDownloadService {
         final rows = [for (final gid in gids) entries[gid]!.gallery];
         if (action == GalleryBatchAction.delete && hasUpdatingDependent != await _hasDatabaseUpdatingDependent(db, rows)) {
           return false;
+        }
+        if (readStatusFilter != null) {
+          if (rows.any((row) => row.downloadStatusIndex != DownloadStatus.downloaded.index)) {
+            return false;
+          }
+          // Other app instances may have saved progress since the dialog opened.
+          // This read shares the queue transaction's writer lock.
+          final progress = await readProgressService.getGalleryReadProgress({for (final row in rows) row.gid: row.pageCount}, db: db);
+          if (progress.values.any((record) => record.status != readStatusFilter) || !isCurrent()) {
+            return false;
+          }
         }
 
         await _writeBatch(db, action, gids, newGroup: newGroup);

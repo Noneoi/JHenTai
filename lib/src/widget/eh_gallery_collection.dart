@@ -21,6 +21,7 @@ Widget EHGalleryCollection({
   required ListMode listMode,
   required LoadingState loadingState,
   required CardCallback handleTapCard,
+  int? Function(Gallery)? rankOf,
   GalleryCoverBuilder? decorateCover,
   CardContextMenuCallback? handleLongPressCard,
   CardContextMenuCallback? handleSecondaryTapCard,
@@ -45,6 +46,7 @@ Widget EHGalleryCollection({
             padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 10),
             child: EHGalleryListCard(
               gallery: galleries[index],
+              rank: rankOf?.call(galleries[index]),
               downloaded: galleryDownloadService.containGallery(galleries[index].gid) || archiveDownloadService.containArchive(galleries[index].gid),
               listMode: listMode,
               decorateCover: decorateCover,
@@ -87,6 +89,7 @@ Widget EHGalleryCollection({
 
             return EHGalleryWaterFlowCard(
               gallery: galleries[index],
+              rank: rankOf?.call(galleries[index]),
               downloaded: galleryDownloadService.containGallery(galleries[index].gid) || archiveDownloadService.containArchive(galleries[index].gid),
               listMode: listMode,
               decorateCover: decorateCover,

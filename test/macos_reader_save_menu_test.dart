@@ -37,8 +37,11 @@ void main() {
       final previousLayout = styleSetting.actualLayout;
       const channel = MethodChannel('jhentai/single_image_save_as');
       final messenger = tester.binding.defaultBinaryMessenger;
-      addTearDown(() {
+      addTearDown(() async {
         messenger.setMockMethodCallHandler(channel, null);
+        // The resident image stub owns no download tasks.
+        galleryDownloadService.galleryDownloadInfos.remove(77);
+        await galleryDownloadService.shutdown();
         Get.reset();
         styleSetting.actualLayout = previousLayout;
         galleryDownloadService = previousService;
@@ -71,6 +74,7 @@ void main() {
           _FixtureReader(
               readPageInfo: ReadPageInfo(
             mode: mode,
+            downloadGallery: mode == ReadMode.downloaded ? galleryDownloadService.galleryDownloadInfos[77] : null,
             gid: 77,
             token: 'abc',
             galleryTitle: 'Synthetic pages',
@@ -165,7 +169,10 @@ class _FixtureReader extends ReadPageLogic {
   void onReady() {}
 
   @override
-  void onClose() => state.focusNode.dispose();
+  void onClose() {
+    closeOnlineReader();
+    state.dispose();
+  }
 }
 
 class _ResidentPages extends Fake implements GalleryDownloadInfo {
@@ -173,6 +180,9 @@ class _ResidentPages extends Fake implements GalleryDownloadInfo {
 
   @override
   final List<GalleryImage?> images;
+
+  @override
+  void retainImages({required String owner}) {}
 
   @override
   GalleryImage? imageAtSync(int serialNo) => images[serialNo];

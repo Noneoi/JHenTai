@@ -35,9 +35,9 @@ class EHWheelSpeedController extends StatelessWidget {
           }
 
           /// at edge
-          if (position.pixels + delta <= 0) {
+          if (position.pixels + delta <= position.minScrollExtent) {
             position.animateTo(
-              0,
+              position.minScrollExtent,
               duration: const Duration(milliseconds: 200),
               curve: Curves.ease,
             );

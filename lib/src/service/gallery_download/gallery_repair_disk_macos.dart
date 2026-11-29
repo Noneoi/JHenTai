@@ -132,8 +132,9 @@ class _RepairDirectory {
 
   _RepairDirectory._(this._fd, this.id);
 
-  static _RepairDirectory open(String path, {_RepairDirectoryId? expected}) {
-    final fd = using((arena) => _repairPosix.open(path.toNativeUtf8(allocator: arena), _Darwin.openDirectory));
+  static _RepairDirectory open(String path, {_RepairDirectoryId? expected, bool followLinks = false}) {
+    final flags = followLinks ? _Darwin.openDirectory & ~_Darwin._noFollow : _Darwin.openDirectory;
+    final fd = using((arena) => _repairPosix.open(path.toNativeUtf8(allocator: arena), flags));
     if (fd < 0) {
       throw _repairPosix.failure('open gallery directory', directory: true);
     }
@@ -554,6 +555,8 @@ class _Darwin {
   static const int renameSwap = 2;
   static const int renameExclusive = 4;
   static const int removeDirectory = 0x0080; // AT_REMOVEDIR.
+  static const int currentDirectory = -2; // AT_FDCWD.
+  static const int _noFollowAt = 0x0020; // AT_SYMLINK_NOFOLLOW.
   static const int noEntry = 2;
   static const int alreadyExists = 17;
   static const int wouldBlock = 35;
@@ -570,10 +573,14 @@ class _Darwin {
   late final createAt = _system.lookupFunction<ffi.Int Function(ffi.Int, ffi.Pointer<Utf8>, ffi.Int, ffi.VarArgs<(ffi.Int,)>),
       int Function(int, ffi.Pointer<Utf8>, int, int)>('openat');
   late final close = _system.lookupFunction<ffi.Int Function(ffi.Int), int Function(int)>('close');
+  late final truncate = _system.lookupFunction<ffi.Int Function(ffi.Int, ffi.Int64), int Function(int, int)>('ftruncate');
+  late final seek = _system.lookupFunction<ffi.Int64 Function(ffi.Int, ffi.Int64, ffi.Int), int Function(int, int, int)>('lseek');
   late final sync = _system.lookupFunction<ffi.Int Function(ffi.Int), int Function(int)>('fsync');
   late final flock = _system.lookupFunction<ffi.Int Function(ffi.Int, ffi.Int), int Function(int, int)>('flock');
   late final _fstat = _system.lookupFunction<ffi.Int Function(ffi.Int, ffi.Pointer<_DarwinStat>), int Function(int, ffi.Pointer<_DarwinStat>)>(
       ffi.Abi.current() == ffi.Abi.macosX64 ? 'fstat\$INODE64' : 'fstat');
+  late final _fstatAt = _system.lookupFunction<ffi.Int Function(ffi.Int, ffi.Pointer<Utf8>, ffi.Pointer<_DarwinStat>, ffi.Int),
+      int Function(int, ffi.Pointer<Utf8>, ffi.Pointer<_DarwinStat>, int)>(ffi.Abi.current() == ffi.Abi.macosX64 ? 'fstatat\$INODE64' : 'fstatat');
   late final _stat = _system.lookupFunction<ffi.Int Function(ffi.Pointer<Utf8>, ffi.Pointer<_DarwinStat>),
       int Function(ffi.Pointer<Utf8>, ffi.Pointer<_DarwinStat>)>(ffi.Abi.current() == ffi.Abi.macosX64 ? 'stat\$INODE64' : 'stat');
   late final read =
@@ -641,17 +648,31 @@ class _Darwin {
         if (_fstat(fd, stat) != 0) {
           throw failure('stat repair file');
         }
-        final data = stat.ref;
-        if (regular && data.mode & 0xf000 != 0x8000) {
-          throw const _RepairDiskFailure('gallery page is not a regular file');
-        }
-        return (
-          id: (device: data.device, inode: data.inode, bornSeconds: data.bornSeconds, bornNanoseconds: data.bornNanoseconds),
-          size: data.size,
-          modifiedSeconds: data.accessModificationChangeTimes[2],
-          modifiedNanoseconds: data.accessModificationChangeTimes[3],
-        );
+        return _fileFromStat(stat.ref, regular: regular);
       });
+
+  _RepairFile? fileAt(int directory, String name, {bool regular = false, bool followLinks = false}) => using((arena) {
+        final stat = arena<_DarwinStat>();
+        if (_fstatAt(directory, name.toNativeUtf8(allocator: arena), stat, followLinks ? 0 : _noFollowAt) != 0) {
+          if (errno == noEntry) {
+            return null;
+          }
+          throw failure('stat gallery entry');
+        }
+        return _fileFromStat(stat.ref, regular: regular);
+      });
+
+  _RepairFile _fileFromStat(_DarwinStat data, {required bool regular}) {
+    if (regular && data.mode & 0xf000 != 0x8000) {
+      throw const _RepairDiskFailure('gallery page is not a regular file');
+    }
+    return (
+      id: (device: data.device, inode: data.inode, bornSeconds: data.bornSeconds, bornNanoseconds: data.bornNanoseconds),
+      size: data.size,
+      modifiedSeconds: data.accessModificationChangeTimes[2],
+      modifiedNanoseconds: data.accessModificationChangeTimes[3],
+    );
+  }
 }
 
 final class _DarwinAttrList extends ffi.Struct {

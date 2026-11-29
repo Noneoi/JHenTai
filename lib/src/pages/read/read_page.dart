@@ -16,18 +16,17 @@ import 'package:jhentai/src/pages/read/read_page_logic.dart';
 import 'package:jhentai/src/pages/read/read_page_state.dart';
 import 'package:jhentai/src/pages/read/read_page_thumbnails.dart';
 import 'package:jhentai/src/service/super_resolution_service.dart';
-import 'package:jhentai/src/widget/eh_mouse_button_listener.dart';
+import 'package:jhentai/src/model/read_action.dart';
 import 'package:jhentai/src/widget/tap_zone_guide_overlay.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../../config/ui_config.dart';
 import '../../service/gallery_download/gallery_download_service.dart';
-import '../../setting/keyboard_shortcut_setting.dart';
 import '../../setting/read_setting.dart';
 import '../../utils/route_util.dart';
 import '../../utils/screen_size_util.dart';
 import '../../widget/eh_image.dart';
-import '../../widget/eh_keyboard_listener.dart';
+import 'reader_shortcuts.dart';
 import '../../widget/eh_read_page_stack.dart';
 import '../../widget/eh_thumbnail.dart';
 import '../../widget/loading_state_indicator.dart';
@@ -45,7 +44,7 @@ class ReadPage extends StatefulWidget {
 
 class _ReadPageHostState extends State<ReadPage> {
   /// Null while switching gallery
-  ReadPageInfo? readPageInfo = Get.arguments;
+  late ReadPageInfo? readPageInfo = ModalRoute.settingsOf(context)!.arguments as ReadPageInfo;
 
   /// [ReadPageLogic] and layout logics are singletons, so dispose those of the old gallery in one frame, and create new ones in the
   /// next frame.
@@ -93,7 +92,15 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    logic.setOnlineRouteCurrent(ModalRoute.isCurrentOf(context) ?? true);
+  }
+
+  @override
   void dispose() {
+    logic.closeOnlineReader();
+
     /// Normally [ReadPageLogic] is deleted by GetX when the route is disposed. But the route is kept when switching gallery, delete
     /// it now to make room for the one of the new gallery.
     if (logic.isSwitchingGallery) {
@@ -127,67 +134,60 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
         statusBarIconBrightness: Brightness.light,
         statusBarBrightness: Brightness.dark,
       ),
-      child: Obx(
-        () => EHMouseButtonListener(
-          mouseHandlers: keyboardShortcutSetting.buildMouseHandlerMap(
-            onToNext: logic.toNext,
-            onToPrev: logic.toPrev,
-            onToLeft: logic.toLeft,
-            onToRight: logic.toRight,
-            onBack: backRoute,
-            onToggleMenu: logic.toggleMenu,
-            onToggleFirstPageAlone: logic.handleM,
-            onToggleFullScreen: toggleFullScreen,
-          ),
-          child: EHKeyboardListener(
-            focusNode: state.focusNode,
-            keyHandlers: {
-              LogicalKeyboardKey.escape: backRoute,
-              ...keyboardShortcutSetting.buildHandlerMap(
-                onToNext: logic.toNext,
-                onToPrev: logic.toPrev,
-                onToLeft: logic.toLeft,
-                onToRight: logic.toRight,
-                onBack: backRoute,
-                onToggleMenu: logic.toggleMenu,
-                onToggleFirstPageAlone: logic.handleM,
-                onToggleFullScreen: toggleFullScreen,
+      child: ReaderShortcuts(
+        focusNode: state.focusNode,
+        allowReload: () => !state.isMenuOpen && !state.showTapZoneGuide,
+        actions: {
+          ReadAction.toNext: logic.toNext,
+          ReadAction.toPrev: logic.toPrev,
+          ReadAction.toLeft: logic.toLeft,
+          ReadAction.toRight: logic.toRight,
+          ReadAction.back: backRoute,
+          ReadAction.toggleMenu: logic.toggleMenu,
+          ReadAction.toggleFirstPageAlone: logic.handleM,
+          ReadAction.toggleFullScreen: toggleFullScreen,
+          if (state.readPageInfo.mode == ReadMode.online) ReadAction.reloadCurrentOnlinePage: logic.reloadCurrentOnlinePage,
+        },
+        child: DefaultTextStyle(
+          style: DefaultTextStyle.of(context).style.copyWith(
+                color: UIConfig.readPageForeGroundColor,
+                fontSize: 12,
+                decoration: TextDecoration.none,
               ),
-            },
-            child: DefaultTextStyle(
-              style: DefaultTextStyle.of(context).style.copyWith(
-                    color: UIConfig.readPageForeGroundColor,
-                    fontSize: 12,
-                    decoration: TextDecoration.none,
-                  ),
-              child: Container(
-                color: Colors.black,
-                child: Stack(
+          child: Container(
+            color: Colors.black,
+            child: Stack(
+              children: [
+                EHReadPageStack(
                   children: [
-                    EHReadPageStack(
-                      children: [
-                        buildGestureRegion(),
-                        buildLayout(),
-                        GetBuilder<ReadPageLogic>(
-                          id: logic.guideOverlayId,
-                          builder: (_) => state.showTapZoneGuide
-                              ? TapZoneGuideOverlay(onDismiss: logic.dismissTapZoneGuide)
-                              : const SizedBox.shrink(),
-                        ),
-                      ],
+                    buildGestureRegion(),
+                    buildLayout(),
+                    GetBuilder<ReadPageLogic>(
+                      id: logic.guideOverlayId,
+                      builder: (_) => state.showTapZoneGuide
+                          ? TapZoneGuideOverlay(onDismiss: logic.dismissTapZoneGuide)
+                          : const SizedBox.shrink(),
                     ),
-                    buildRightBottomInfo(context),
-                    buildSwitchGalleryHint(context),
-                    buildTopMenu(context),
-                    buildBottomMenu(context),
                   ],
                 ),
-              ),
+                buildRightBottomInfo(context),
+                buildSwitchGalleryHint(context),
+                buildTopMenu(context),
+                buildBottomMenu(context),
+              ],
             ),
           ),
         ),
       ),
     );
+
+    if (state.readPageInfo.mode == ReadMode.online) {
+      child = PopScope(onPopInvokedWithResult: (didPop, _) {
+        if (didPop) {
+          logic.closeOnlineReader();
+        }
+      }, child: child);
+    }
 
     return GetBuilder<ReadPageLogic>(
       id: logic.pageId,

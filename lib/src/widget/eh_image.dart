@@ -3,8 +3,6 @@ import 'dart:async';
 import 'package:animate_do/animate_do.dart';
 import 'package:extended_image/extended_image.dart';
 
-// ignore: implementation_imports
-import 'package:extended_image_library/src/network/network_image_io.dart' as network_image_io;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -18,6 +16,7 @@ import 'dart:io' as io;
 
 import 'dart:ui' as ui;
 
+import '../network/online_reader_image.dart';
 import '../service/gallery_download/download_path_resolver.dart';
 import '../service/gallery_download/gallery_download_service.dart';
 
@@ -49,6 +48,7 @@ class EHImage extends StatefulWidget {
   final PausedWidgetBuilder? pausedWidgetBuilder;
   final LoadingWidgetBuilder? loadingWidgetBuilder;
   final CompletedWidgetBuilder? completedWidgetBuilder;
+  final Widget Function(Widget image)? decodedImageBuilder;
   final bool disableAnimation;
 
   /// If true, an animated image only plays its animation while it is visible in
@@ -56,6 +56,9 @@ class EHImage extends StatefulWidget {
   /// for the main image of a reading page, where many off-screen images are kept
   /// alive by the scroll cache extent.
   final bool animateOnlyWhenVisible;
+
+  /// Set only for the full-size, resolved body of an online reader page.
+  final OnlineReaderImageLoad? onlineReaderLoad;
 
   const EHImage({
     Key? key,
@@ -74,12 +77,14 @@ class EHImage extends StatefulWidget {
     this.maxBytes,
     this.disableAnimation = false,
     this.animateOnlyWhenVisible = false,
+    this.onlineReaderLoad,
     this.loadingProgressWidgetBuilder,
     this.failedWidgetBuilder,
     this.downloadingWidgetBuilder,
     this.pausedWidgetBuilder,
     this.loadingWidgetBuilder,
     this.completedWidgetBuilder,
+    this.decodedImageBuilder,
   }) : super(key: key);
 
   const EHImage.autoLayout({
@@ -99,12 +104,14 @@ class EHImage extends StatefulWidget {
     this.maxBytes,
     this.disableAnimation = false,
     this.animateOnlyWhenVisible = false,
+    this.onlineReaderLoad,
     this.loadingProgressWidgetBuilder,
     this.failedWidgetBuilder,
     this.downloadingWidgetBuilder,
     this.pausedWidgetBuilder,
     this.loadingWidgetBuilder,
     this.completedWidgetBuilder,
+    this.decodedImageBuilder,
   }) : super(key: key);
 
   @override
@@ -206,21 +213,32 @@ class _EHImageState extends State<EHImage> {
     final String url = galleryImageDisplayUrl(widget.galleryImage.url);
     final bool useGate = widget.animateOnlyWhenVisible && !widget.disableAnimation;
 
+    final load = widget.onlineReaderLoad;
+    final ImageProvider provider;
+    if (useGate) {
+      provider = _GateExtendedNetworkImageProvider(url, cache: true, printError: kDebugMode, gate: _gate, load: load).imageProvider(maxBytes: widget.maxBytes);
+    } else if (load != null) {
+      provider = OnlineReaderImageProvider(url, cache: true, printError: kDebugMode, load: load).imageProvider(maxBytes: widget.maxBytes);
+    } else {
+      provider = ExtendedResizeImage.resizeIfNeeded(provider: ExtendedNetworkImageProvider(url, cache: true, printError: kDebugMode), maxBytes: widget.maxBytes);
+    }
+
     return ExtendedImage(
-      image: ExtendedResizeImage.resizeIfNeeded(
-        provider: useGate
-            ? _GateExtendedNetworkImageProvider(url, cache: true, printError: kDebugMode, gate: _gate)
-            : ExtendedNetworkImageProvider(url, cache: true, printError: kDebugMode),
-        maxBytes: widget.maxBytes,
-      ),
+      key: load == null ? null : ObjectKey(load),
+      image: provider,
+      clearMemoryCacheIfFailed: load == null,
       fit: widget.fit,
       height: widget.containerHeight,
       width: widget.containerWidth,
       enableLoadState: true,
       handleLoadingProgress: widget.loadingProgressWidgetBuilder != null,
       enableSlideOutPage: widget.enableSlideOutPage,
-      clearMemoryCacheWhenDispose: widget.clearMemoryCacheWhenDispose,
+      clearMemoryCacheWhenDispose: load == null && widget.clearMemoryCacheWhenDispose,
       loadStateChanged: (ExtendedImageState state) {
+        if (load?.isCancelled == true) {
+          state.returnLoadStateChangedWidget = true;
+          return const SizedBox.shrink();
+        }
         switch (state.extendedImageLoadState) {
           case LoadState.loading:
             return widget.loadingProgressWidgetBuilder != null
@@ -235,6 +253,7 @@ class _EHImageState extends State<EHImage> {
             state.returnLoadStateChangedWidget = true;
 
             Widget child = widget.completedWidgetBuilder?.call(state) ?? _buildExtendedRawImage(state);
+            child = widget.decodedImageBuilder?.call(child) ?? child;
 
             if (widget.borderRadius != BorderRadius.zero) {
               child = ClipRRect(child: child, borderRadius: widget.borderRadius);
@@ -302,6 +321,7 @@ class _EHImageState extends State<EHImage> {
             state.returnLoadStateChangedWidget = true;
 
             Widget child = widget.completedWidgetBuilder?.call(state) ?? _buildExtendedRawImage(state);
+            child = widget.decodedImageBuilder?.call(child) ?? child;
 
             child = ClipRRect(child: child, borderRadius: widget.borderRadius);
 
@@ -516,8 +536,8 @@ class _GateExtendedFileImageProvider extends ExtendedFileImageProvider {
   }
 }
 
-class _GateExtendedNetworkImageProvider extends network_image_io.ExtendedNetworkImageProvider {
-  _GateExtendedNetworkImageProvider(super.url, {super.cache, super.printError, required this.gate});
+class _GateExtendedNetworkImageProvider extends OnlineReaderImageProvider {
+  _GateExtendedNetworkImageProvider(super.url, {super.cache, super.printError, super.load, required this.gate});
 
   final EHImageAnimationGate gate;
 

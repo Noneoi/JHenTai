@@ -45,7 +45,7 @@ import 'details_page_state.dart';
 
 class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
   final String tag = newUUID();
-  final bool enableLocalTitleBlocking;
+  final bool _isPreview;
 
   late final DetailsPageLogic logic;
   late final DetailsPageState state;
@@ -56,15 +56,16 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
   @override
   Scroll2TopStateMixin get scroll2TopState => state;
 
-  DetailsPage({super.key}) : enableLocalTitleBlocking = true {
+  DetailsPage({super.key}) : _isPreview = false {
     logic = Get.put(DetailsPageLogic(), tag: tag);
     state = logic.state;
   }
 
-  DetailsPage.preview({super.key}) : enableLocalTitleBlocking = false;
+  DetailsPage.preview({super.key}) : _isPreview = true;
 
   @override
   Widget build(BuildContext context) {
+    logic.bindRoute(ModalRoute.of(context)!);
     return GetBuilder<DetailsPageLogic>(
       global: false,
       init: logic,
@@ -116,19 +117,19 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
               return PopupMenuButton(
                 itemBuilder: (context) {
                   return [
-                    if (state.galleryDetails != null)
+                    if ((state.galleryDetails?.thumbnailsPageCount ?? 0) > 0 && (state.galleryDetails?.pageCount ?? 0) > 0)
                       PopupMenuItem(
                         value: 0,
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [Text('jump'.tr), Icon(Icons.send, size: 20)],
+                          children: [Flexible(child: Text('jump'.tr)), const Icon(Icons.send, size: 20)],
                         ),
                       ),
                     PopupMenuItem(
                       value: 1,
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [Text('share'.tr), const Icon(Icons.share)],
+                        children: [Flexible(child: Text('share'.tr)), const Icon(Icons.share)],
                       ),
                     ),
                     if (state.galleryDetails != null)
@@ -136,7 +137,7 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
                         value: 2,
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [Text('addTag'.tr), const Icon(Icons.bookmark_border)],
+                          children: [Flexible(child: Text('addTag'.tr)), const Icon(Icons.bookmark_border)],
                         ),
                       ),
                     if (containGallery || containArchive)
@@ -144,7 +145,7 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
                         value: 3,
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [Text('delete'.tr), const Icon(Icons.delete)],
+                          children: [Flexible(child: Text('delete'.tr)), const Icon(Icons.delete)],
                         ),
                       ),
                     if (state.galleryDetails?.parentGalleryUrl != null || (state.galleryDetails?.childrenGalleries?.isNotEmpty ?? false))
@@ -152,7 +153,7 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
                         value: 4,
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [Text('history'.tr), const Icon(Icons.history)],
+                          children: [Flexible(child: Text('history'.tr)), const Icon(Icons.history)],
                         ),
                       ),
                     if (state.galleryDetails != null)
@@ -160,14 +161,14 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
                         value: 5,
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [Text('blockThisGallery'.tr), const Icon(Icons.block)],
+                          children: [Flexible(child: Text('blockThisGallery'.tr)), const Icon(Icons.block)],
                         ),
                       ),
                     PopupMenuItem(
                       value: 6,
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [Text('resetReadProgress'.tr), const Icon(Icons.restore)],
+                        children: [Flexible(child: Text('resetReadProgress'.tr)), const Icon(Icons.restore)],
                       ),
                     ),
                   ];
@@ -269,23 +270,64 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
           );
         }
 
-        return GestureDetector(
-          onTap: () => toRoute(Routes.singleImagePage, arguments: cover),
-          child: EHImage(
-            galleryImage: cover,
-            containerHeight: UIConfig.detailsPageCoverHeight,
-            containerWidth: UIConfig.detailsPageCoverWidth,
-            borderRadius: BorderRadius.circular(UIConfig.detailsPageCoverBorderRadius),
-            heroTag: cover,
-            shadows: [
-              BoxShadow(
-                color: UIConfig.detailPageCoverShadowColor(context),
-                blurRadius: 5,
-                offset: const Offset(3, 5),
-              ),
-            ],
-          ),
+        void preview() {
+          logic.cancelPendingRead();
+          toRoute(Routes.singleImagePage, arguments: cover);
+        }
+
+        final image = EHImage(
+          galleryImage: cover,
+          containerHeight: UIConfig.detailsPageCoverHeight,
+          containerWidth: UIConfig.detailsPageCoverWidth,
+          borderRadius: BorderRadius.circular(UIConfig.detailsPageCoverBorderRadius),
+          heroTag: cover,
+          shadows: [
+            BoxShadow(
+              color: UIConfig.detailPageCoverShadowColor(context),
+              blurRadius: 5,
+              offset: const Offset(3, 5),
+            ),
+          ],
         );
+        if (!GetPlatform.isMacOS || _isPreview) {
+          return GestureDetector(onTap: preview, child: image);
+        }
+
+        return Obx(() {
+          final read = preferenceSetting.readFromCover.value;
+          return GetBuilder<DetailsPageLogic>(
+            id: DetailsPageLogic.pageCountId,
+            global: false,
+            init: logic,
+            builder: (_) => Stack(
+              children: [
+                image,
+                Positioned.fill(
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: Tooltip(
+                      message: (read ? 'read' : 'previewCover').tr,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(UIConfig.detailsPageCoverBorderRadius),
+                        onTap: read ? (logic.canRead ? logic.goToReadPage : null) : preview,
+                      ),
+                    ),
+                  ),
+                ),
+                if (read)
+                  PositionedDirectional(
+                    end: 4,
+                    bottom: 4,
+                    child: IconButton.filledTonal(
+                      tooltip: 'previewCover'.tr,
+                      icon: const Icon(Icons.zoom_in),
+                      onPressed: preview,
+                    ),
+                  ),
+              ],
+            ),
+          );
+        });
       },
     );
   }
@@ -411,7 +453,7 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
     );
 
     String selectedText = rawSelectedText.trim();
-    if (!enableLocalTitleBlocking || selectedText.isEmpty) {
+    if (_isPreview || selectedText.isEmpty) {
       return;
     }
 
@@ -714,12 +756,16 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
           children: [
             Icon(Icons.cloud_upload, size: iconSize, color: UIConfig.detailsPageIconColor(context)),
             SizedBox(width: space),
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: UIConfig.detailsPageAnimationDuration),
-              child: Text(
-                publishTime,
-                key: ValueKey(publishTime),
-                style: const TextStyle(fontSize: UIConfig.detailsPageInfoTextSize),
+            Flexible(
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: UIConfig.detailsPageAnimationDuration),
+                child: Text(
+                  publishTime,
+                  key: ValueKey(publishTime),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: UIConfig.detailsPageInfoTextSize),
+                ),
               ),
             )
           ],
@@ -903,7 +949,7 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
       global: false,
       init: logic,
       builder: (_) {
-        bool disabled = state.galleryDetails?.pageCount == null && state.gallery?.pageCount == null && state.galleryMetadata?.pageCount == null;
+        bool disabled = !logic.canRead;
 
         return GetBuilder<DetailsPageLogic>(
           id: DetailsPageLogic.readButtonId,
@@ -1393,20 +1439,22 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
               : SliverGrid(
                   delegate: SliverChildBuilderDelegate(
                     (context, index) {
-                      if (index == state.galleryDetails!.thumbnails.length - 1 && state.loadingThumbnailsState == LoadingState.idle) {
+                      if (index == state.previewThumbnailCount - 1 && state.loadingThumbnailsState == LoadingState.idle) {
                         SchedulerBinding.instance.addPostFrameCallback((_) {
                           logic.loadMoreThumbnails();
                         });
                       }
 
-                      GalleryImage? downloadedImage = galleryDownloadService.galleryDownloadInfos[state.galleryUrl.gid]?.imageAtSync(index);
+                      final image = state.previewThumbnail(index);
+                      final imageIndex = image.imageIndex;
+                      GalleryImage? downloadedImage = galleryDownloadService.galleryDownloadInfos[state.galleryUrl.gid]?.images?.elementAtOrNull(imageIndex);
 
                       return Column(
                         children: [
                           Expanded(
                             child: Center(
                               child: GestureDetector(
-                                onTap: () => logic.goToReadPage(index),
+                                onTap: () => logic.goToReadPage(imageIndex, [image]),
                                 child: LayoutBuilder(
                                   builder: (_, constraints) => downloadedImage?.downloadStatus == DownloadStatus.downloaded
                                       ? EHImage(
@@ -1418,7 +1466,7 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
                                           disableAnimation: true,
                                         )
                                       : EHThumbnail(
-                                          thumbnail: state.galleryDetails!.thumbnails[index],
+                                          thumbnail: image.thumbnail,
                                           containerHeight: constraints.maxHeight,
                                           containerWidth: constraints.maxWidth,
                                           borderRadius: BorderRadius.circular(8),
@@ -1428,11 +1476,11 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
                             ),
                           ),
                           const SizedBox(height: 3),
-                          Text((index + 1).toString(), style: TextStyle(color: UIConfig.detailsPageThumbnailIndexColor(context))),
+                          Text((imageIndex + 1).toString(), style: TextStyle(color: UIConfig.detailsPageThumbnailIndexColor(context))),
                         ],
                       );
                     },
-                    childCount: state.galleryDetails?.thumbnails.length ?? 0,
+                    childCount: state.previewThumbnailCount,
                   ),
                   gridDelegate: styleSetting.crossAxisCountInDetailPage.value == null
                       ? const SliverGridDelegateWithMaxCrossAxisExtent(

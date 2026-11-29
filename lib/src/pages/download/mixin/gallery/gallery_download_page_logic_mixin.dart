@@ -2,11 +2,15 @@ import 'dart:async';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/config/ui_config.dart';
 import 'package:jhentai/src/extension/get_logic_extension.dart';
 import 'package:jhentai/src/mixin/scroll_to_top_logic_mixin.dart';
 import 'package:jhentai/src/mixin/update_global_gallery_status_logic_mixin.dart';
+import 'package:jhentai/src/model/gallery_read_progress.dart';
+import 'package:jhentai/src/service/log.dart';
+import 'package:jhentai/src/service/read_progress_service.dart';
 import 'package:jhentai/src/service/super_resolution_service.dart';
 import 'package:jhentai/src/setting/super_resolution_setting.dart';
 
@@ -44,15 +48,22 @@ mixin GalleryDownloadPageLogicMixin
 
   DownloadStatus? get statusFilter => multiSelectDownloadPageState.statusFilter;
 
+  GalleryReadStatus? get readStatusFilter => multiSelectDownloadPageState.readStatusFilter;
+
+  bool get hasActiveGalleryFilter => multiSelectDownloadPageState.hasActiveGalleryFilter;
+
+  GalleryReadProgress? galleryReadProgress(GalleryDownloadInfo gallery) => multiSelectDownloadPageState.galleryReadProgress(gallery);
+
   List<GalleryDownloadInfo> get filteredGalleries =>
-      statusFilter == null ? downloadService.galleries : downloadService.galleries.where(multiSelectDownloadPageState.matchesStatus).toList();
+      hasActiveGalleryFilter ? downloadService.galleries.where(multiSelectDownloadPageState.matchesFilters).toList() : downloadService.galleries;
 
   List<GalleryDownloadInfo> filteredGalleriesInGroup(String group) =>
-      downloadService.galleries.where((gallery) => gallery.group == group && multiSelectDownloadPageState.matchesStatus(gallery)).toList();
+      downloadService.galleries.where((gallery) => gallery.group == group && multiSelectDownloadPageState.matchesFilters(gallery)).toList();
 
   bool get canSelectAllGalleries {
     final String? group = batchGroup;
-    return group != null && downloadService.galleries.any((gallery) => gallery.group == group && multiSelectDownloadPageState.matchesStatus(gallery));
+    return group != null &&
+        downloadService.galleries.any((gallery) => gallery.group == group && multiSelectDownloadPageState.matchesFilters(gallery));
   }
 
   bool canBatchAction(GalleryBatchAction action) => _selection.hasEligibleGalleries(action);
@@ -61,6 +72,15 @@ mixin GalleryDownloadPageLogicMixin
   bool _queueRefreshPending = false;
   bool _queueBodyRefreshPending = false;
   int _galleryScopeRevision = 0;
+
+  AppLifecycleListener? _progressLifecycle;
+  StreamSubscription<Map<String, String?>>? _progressChanges;
+  StreamSubscription<int>? _completedChanges;
+  int _progressScopeRevision = 0;
+  bool _refreshAllProgress = false;
+  final _pendingProgress = <int>{};
+  final _progressWrittenDuringQuery = <int>{};
+  Future<void>? _progressQuery;
 
   int get galleryScopeRevision => _galleryScopeRevision;
 
@@ -72,15 +92,148 @@ mixin GalleryDownloadPageLogicMixin
         downloadService.addListenerId(downloadService.galleryQueueChangedId, () => _queueChanged(refreshBody: true)),
         downloadService.addListenerId(downloadService.galleryQueueStatusChangedId, _queueChanged),
       ]);
+      enterDownloadScope();
     }
   }
 
   @override
   void onClose() {
+    _stopReadProgressUpdates();
     for (final removeListener in _removeQueueListeners) {
       removeListener();
     }
     super.onClose();
+  }
+
+  void enterDownloadScope() {
+    if (!usesMacosDownloadSelection || isClosed || _progressChanges != null) {
+      return;
+    }
+    _progressChanges = readProgressService.changes.listen(_applySavedReadProgress);
+    _completedChanges = downloadService.completedGalleryChanges.listen((gid) {
+      _pendingProgress.add(gid);
+      unawaited(_scheduleReadProgressQuery());
+    });
+    _progressLifecycle = AppLifecycleListener(onResume: () => unawaited(refreshGalleryReadProgress()));
+    unawaited(refreshGalleryReadProgress());
+  }
+
+  void _stopReadProgressUpdates() {
+    _progressScopeRevision++;
+    _progressLifecycle?.dispose();
+    _progressLifecycle = null;
+    unawaited(_progressChanges?.cancel());
+    _progressChanges = null;
+    unawaited(_completedChanges?.cancel());
+    _completedChanges = null;
+    _pendingProgress.clear();
+    _refreshAllProgress = false;
+    multiSelectDownloadPageState.clearGalleryReadProgress();
+  }
+
+  Future<void> refreshGalleryReadProgress() {
+    if (_progressChanges == null) {
+      return Future.value();
+    }
+    _refreshAllProgress = true;
+    return _scheduleReadProgressQuery();
+  }
+
+  Future<void> _scheduleReadProgressQuery() => _progressQuery ??= Future<void>.microtask(_readPendingProgress);
+
+  GalleryDownloadInfo? _completedGallery(int gid) {
+    final gallery = downloadService.galleryDownloadInfos[gid];
+    return gallery?.downloadProgress.downloadStatus == DownloadStatus.downloaded ? gallery : null;
+  }
+
+  Future<void> _readPendingProgress() async {
+    try {
+      while (_progressChanges != null && (_refreshAllProgress || _pendingProgress.isNotEmpty)) {
+        final revision = _progressScopeRevision;
+        final gids = _refreshAllProgress ? downloadService.galleryDownloadInfos.keys.toList() : _pendingProgress.toList();
+        _refreshAllProgress = false;
+        _pendingProgress.clear();
+        _progressWrittenDuringQuery.clear();
+
+        final galleries = {
+          for (final gid in gids)
+            if (_completedGallery(gid) case final gallery?) gid: gallery,
+        };
+        Map<int, GalleryReadProgress> records;
+        try {
+          records = await readProgressService.getGalleryReadProgress({for (final gallery in galleries.values) gallery.gid: gallery.pageCount});
+        } catch (error, stackTrace) {
+          if (_progressScopeRevision != revision) {
+            continue;
+          }
+          log.error('Read downloaded gallery progress', error, stackTrace);
+          records = {for (final gid in galleries.keys) gid: (status: GalleryReadStatus.unknown, pageIndex: null)};
+        }
+        if (_progressScopeRevision != revision) {
+          continue;
+        }
+
+        final changed = <int>[];
+        bool membershipChanged = false;
+        for (final gid in gids) {
+          final gallery = galleries[gid];
+          if (!identical(_completedGallery(gid), gallery) || _progressWrittenDuringQuery.contains(gid)) {
+            continue;
+          }
+          final progress = records[gid];
+          final previous = gallery == null || progress == null
+              ? multiSelectDownloadPageState.removeGalleryReadProgress(gid)
+              : multiSelectDownloadPageState.storeGalleryReadProgress(gallery, progress);
+          if (previous != progress) {
+            changed.add(gid);
+            membershipChanged |= _readFilterMembershipChanged(previous, progress);
+          }
+        }
+        _notifyReadProgressChanges(changed, membershipChanged: membershipChanged);
+      }
+    } finally {
+      _progressWrittenDuringQuery.clear();
+      _progressQuery = null;
+    }
+  }
+
+  void _applySavedReadProgress(Map<String, String?> changes) {
+    final changed = <int>[];
+    bool membershipChanged = false;
+    for (final MapEntry(key: key, value: value) in changes.entries) {
+      final gid = int.tryParse(key, radix: 10);
+      if (gid == null || key != gid.toString()) {
+        continue;
+      }
+      final gallery = _completedGallery(gid);
+      if (gallery == null) {
+        continue;
+      }
+      if (_progressQuery != null) {
+        _progressWrittenDuringQuery.add(gid);
+      }
+      final progress = classifyGalleryReadProgress(value, gallery.pageCount);
+      final previous = multiSelectDownloadPageState.storeGalleryReadProgress(gallery, progress);
+      if (previous != progress) {
+        changed.add(gid);
+        membershipChanged |= _readFilterMembershipChanged(previous, progress);
+      }
+    }
+    _notifyReadProgressChanges(changed, membershipChanged: membershipChanged);
+  }
+
+  bool _readFilterMembershipChanged(GalleryReadProgress? previous, GalleryReadProgress? current) {
+    final filter = readStatusFilter;
+    return filter != null && ((previous?.status == filter) != (current?.status == filter));
+  }
+
+  void _notifyReadProgressChanges(List<int> changed, {required bool membershipChanged}) {
+    if (membershipChanged) {
+      _pruneSelection(refreshBody: true, refreshBar: true);
+    }
+    if (changed.isNotEmpty) {
+      updateSafely([for (final gid in changed) '$itemCardId::$gid']);
+    }
   }
 
   void _queueChanged({bool refreshBody = false}) {
@@ -107,13 +260,28 @@ mixin GalleryDownloadPageLogicMixin
     clearBatchSelectionForScopeChange();
   }
 
+  void setReadStatusFilter(GalleryReadStatus? status) {
+    if (!usesMacosDownloadSelection || status == GalleryReadStatus.unknown || status == readStatusFilter) {
+      return;
+    }
+    multiSelectDownloadPageState.readStatusFilter = status;
+    clearBatchSelectionForScopeChange();
+  }
+
   void leaveDownloadScope() {
-    if (!usesMacosDownloadSelection) {
+    if (!usesMacosDownloadSelection || isClosed) {
       return;
     }
     _galleryScopeRevision++;
-    exitSelectMode();
-    updateSafely([bodyId]);
+    _stopReadProgressUpdates();
+    final previous = _selection.gids;
+    multiSelectDownloadPageState.inMultiSelectMode = false;
+    _selection.replace(const []);
+    if (SchedulerBinding.instance.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+      SchedulerBinding.instance.addPostFrameCallback((_) => _updateSelection(previous, refreshBody: true));
+    } else {
+      _updateSelection(previous, refreshBody: true);
+    }
   }
 
   @protected
@@ -124,10 +292,10 @@ mixin GalleryDownloadPageLogicMixin
     _updateSelection(previous, refreshBody: true);
   }
 
-  bool _isLiveAndMatchesStatus(GalleryDownloadInfo gallery) =>
-      identical(downloadService.galleryDownloadInfos[gallery.gid], gallery) && multiSelectDownloadPageState.matchesStatus(gallery);
+  bool _isLiveAndMatchesFilters(GalleryDownloadInfo gallery) =>
+      identical(downloadService.galleryDownloadInfos[gallery.gid], gallery) && multiSelectDownloadPageState.matchesFilters(gallery);
 
-  bool _isInBatchGroup(GalleryDownloadInfo gallery) => gallery.group == batchGroup && _isLiveAndMatchesStatus(gallery);
+  bool _isInBatchGroup(GalleryDownloadInfo gallery) => gallery.group == batchGroup && _isLiveAndMatchesFilters(gallery);
 
   @protected
   bool showsGroupForSelection(String group) => group == batchGroup;
@@ -135,11 +303,28 @@ mixin GalleryDownloadPageLogicMixin
   @protected
   void focusGroupForSelection(String group) {}
 
+  @protected
+  bool Function() captureGalleryItemScope(GalleryDownloadInfo gallery) {
+    if (!usesMacosDownloadSelection) {
+      return () => true;
+    }
+    final group = gallery.group;
+    final scopeRevision = galleryScopeRevision;
+    return () =>
+        !isClosed &&
+        _progressChanges != null &&
+        galleryScopeRevision == scopeRevision &&
+        gallery.group == group &&
+        showsGroupForSelection(group) &&
+        !multiSelectDownloadPageState.inMultiSelectMode &&
+        _isLiveAndMatchesFilters(gallery);
+  }
+
   void _pruneSelection({bool refreshBody = false, bool refreshBar = false}) {
     final Set<int> previous = _selection.gids;
     if (previous.isNotEmpty) {
       final String? group = batchGroup;
-      _selection.retainWhere((gallery) => gallery.group == group && _isLiveAndMatchesStatus(gallery));
+      _selection.retainWhere((gallery) => gallery.group == group && _isLiveAndMatchesFilters(gallery));
     }
     _updateSelection(previous, refreshBody: refreshBody, refreshBar: refreshBar);
   }
@@ -187,7 +372,7 @@ mixin GalleryDownloadPageLogicMixin
       super.toggleSelectItem(gallery.gid);
       return;
     }
-    if (!multiSelectDownloadPageState.inMultiSelectMode || !_isLiveAndMatchesStatus(gallery) || !showsGroupForSelection(gallery.group)) {
+    if (!multiSelectDownloadPageState.inMultiSelectMode || !_isLiveAndMatchesFilters(gallery) || !showsGroupForSelection(gallery.group)) {
       return;
     }
     focusGroupForSelection(gallery.group);
@@ -215,7 +400,8 @@ mixin GalleryDownloadPageLogicMixin
     _pruneSelection();
     return group == null
         ? null
-        : _selection.capture(action, group, downloadSetting.downloadPath.value, downloadService.downloadPathRevision, downloadService.hasUpdatingDependent);
+        : _selection.capture(
+            action, group, downloadSetting.downloadPath.value, downloadService.downloadPathRevision, downloadService.hasUpdatingDependent);
   }
 
   Future<GalleryBatchResult> applyBatchAction(GalleryBatchSnapshot snapshot, {String? newGroup}) async {
@@ -231,6 +417,7 @@ mixin GalleryDownloadPageLogicMixin
     if (targets == null) {
       return GalleryBatchResult.stale;
     }
+    final filter = readStatusFilter;
     final committed = await downloadService.applyGalleryBatch(
       snapshot.action,
       targets,
@@ -242,9 +429,14 @@ mixin GalleryDownloadPageLogicMixin
           exitSelectMode();
         }
       },
+      readStatusFilter: filter,
       newGroup: newGroup,
     );
     if (!committed) {
+      if (_progressChanges != null && filter != null && readStatusFilter == filter) {
+        _pendingProgress.addAll(targets.map((target) => target.gallery.gid));
+        await _scheduleReadProgressQuery();
+      }
       return GalleryBatchResult.stale;
     }
     if (snapshot.action == GalleryBatchAction.delete) {
@@ -262,7 +454,11 @@ mixin GalleryDownloadPageLogicMixin
   }
 
   Future<void> handleChangeGroup(GalleryDownloadInfo gallery) async {
-    String oldGroup = downloadService.galleryDownloadInfos[gallery.gid]!.group;
+    final isInScope = captureGalleryItemScope(gallery);
+    if (!isInScope()) {
+      return;
+    }
+    final oldGroup = gallery.group;
 
     ({String group, bool downloadOriginalImage})? result = await Get.dialog(
       EHDownloadDialog(
@@ -272,7 +468,7 @@ mixin GalleryDownloadPageLogicMixin
       ),
     );
 
-    if (result == null) {
+    if (result == null || !isInScope()) {
       return;
     }
 
@@ -366,18 +562,26 @@ mixin GalleryDownloadPageLogicMixin
   }
 
   Future<void> handleReDownloadItem(GalleryDownloadInfo gallery) async {
+    final isInScope = captureGalleryItemScope(gallery);
     bool confirmed = await confirmDestructiveAction(title: 'reDownload'.tr + '?');
-    if (!confirmed) {
+    if (!confirmed || !isInScope()) {
       return;
     }
     downloadService.reDownloadGallery(gallery);
   }
 
   Future<void> goToReadPage(GalleryDownloadInfo gallery) async {
+    final isInScope = captureGalleryItemScope(gallery);
+    if (!isInScope()) {
+      return;
+    }
     if (readSetting.useThirdPartyViewer.isTrue && readSetting.thirdPartyViewerPath.value != null) {
       openThirdPartyViewer(DownloadPathResolver.computeGalleryDownloadAbsolutePath(gallery.toGalleryDownloadedData()));
     } else {
-      toRoute(Routes.read, arguments: await buildDownloadedGalleryReadPageInfo(gallery));
+      final info = await buildDownloadedGalleryReadPageInfo(gallery);
+      if (isInScope()) {
+        toRoute(Routes.read, arguments: info);
+      }
     }
   }
 
@@ -390,13 +594,17 @@ mixin GalleryDownloadPageLogicMixin
       gallery.downloadProgress.downloadStatus == DownloadStatus.downloaded;
 
   void showBottomSheet(GalleryDownloadInfo gallery, BuildContext context, {Offset? position}) {
-    if (_galleryMenuOpen) {
+    final isInScope = captureGalleryItemScope(gallery);
+    if (_galleryMenuOpen || !isInScope()) {
       return;
     }
     final checkable = canCheckPageFiles(gallery);
     _galleryMenuOpen = checkable;
-    final group = gallery.group;
-    final scopeRevision = galleryScopeRevision;
+    VoidCallback withinScope(VoidCallback action) => () {
+          if (isInScope()) {
+            action();
+          }
+        };
     showEHContextMenu(
       context,
       position: position,
@@ -407,71 +615,75 @@ mixin GalleryDownloadPageLogicMixin
                 superResolutionService.get(gallery.gid, SuperResolutionType.gallery)?.status == SuperResolutionStatus.paused))
           EHContextMenuAction(
             text: 'superResolution'.tr,
-            onTap: () async {
+            onTap: withinScope(() async {
               if (superResolutionService.get(gallery.gid, SuperResolutionType.gallery) == null && gallery.downloadOriginalImage) {
                 bool? result = await Get.dialog(EHDialog(title: 'attention'.tr + '!', content: 'superResolveOriginalImageHint'.tr));
-                if (result != true) {
+                if (result != true || !isInScope()) {
                   return;
                 }
               }
 
               superResolutionService.superResolve(gallery.gid, SuperResolutionType.gallery);
-            },
+            }),
           ),
         if (superResolutionService.get(gallery.gid, SuperResolutionType.gallery)?.status == SuperResolutionStatus.running)
           EHContextMenuAction(
             text: 'stopSuperResolution'.tr,
-            onTap: () => superResolutionService.pauseSuperResolve(gallery.gid, SuperResolutionType.gallery).then((_) => toast("success".tr)),
+            onTap: withinScope(
+                () => superResolutionService.pauseSuperResolve(gallery.gid, SuperResolutionType.gallery).then((_) => toast("success".tr))),
           ),
         if (superResolutionService.get(gallery.gid, SuperResolutionType.gallery)?.status == SuperResolutionStatus.paused ||
             superResolutionService.get(gallery.gid, SuperResolutionType.gallery)?.status == SuperResolutionStatus.success)
           EHContextMenuAction(
             text: 'deleteSuperResolvedImage'.tr,
-            onTap: () => superResolutionService.deleteSuperResolve(gallery.gid, SuperResolutionType.gallery).then((_) => toast("success".tr)),
+            onTap: withinScope(
+                () => superResolutionService.deleteSuperResolve(gallery.gid, SuperResolutionType.gallery).then((_) => toast("success".tr))),
           ),
         EHContextMenuAction(
           text: 'changeGroup'.tr,
-          onTap: () => handleChangeGroup(gallery),
+          onTap: withinScope(() => handleChangeGroup(gallery)),
         ),
         EHContextMenuAction(
           text: 'changePriority'.tr,
-          onTap: () => showPrioritySheet(gallery, context, position: position),
+          onTap: withinScope(() => showPrioritySheet(gallery, context, position: position)),
         ),
         if (checkable)
           EHContextMenuAction(
             text: 'galleryRepairMenu'.tr,
-            onTap: () => showGalleryRepairDialog(
-              context,
-              service: downloadService,
-              gallery: gallery,
-              isInScope: () =>
-                  galleryScopeRevision == scopeRevision &&
-                  gallery.group == group &&
-                  showsGroupForSelection(group) &&
-                  !multiSelectDownloadPageState.inMultiSelectMode &&
-                  canCheckPageFiles(gallery),
-              listenToScope: (listener) => addListenerId(bodyId, listener),
-            ),
+            onTap: withinScope(() => showGalleryRepairDialog(
+                  context,
+                  service: downloadService,
+                  gallery: gallery,
+                  isInScope: () => isInScope() && canCheckPageFiles(gallery),
+                  listenToScope: (listener) => addListenerId(bodyId, listener),
+                )),
           ),
         EHContextMenuAction(
           text: 'reDownload'.tr,
-          onTap: () => handleReDownloadItem(gallery),
+          onTap: withinScope(() => handleReDownloadItem(gallery)),
         ),
         EHContextMenuAction(
           text: 'deleteTask'.tr,
           color: UIConfig.alertColor(context),
-          onTap: () => handleRemoveItem(gallery, false, context),
+          onTap: withinScope(() => handleRemoveItem(gallery, false, context)),
         ),
         EHContextMenuAction(
           text: 'deleteTaskAndImages'.tr,
           color: UIConfig.alertColor(context),
-          onTap: () => handleRemoveItem(gallery, true, context),
+          onTap: withinScope(() => handleRemoveItem(gallery, true, context)),
         ),
       ],
     ).whenComplete(() => _galleryMenuOpen = false);
   }
 
   void showPrioritySheet(GalleryDownloadInfo gallery, BuildContext context, {Offset? position}) {
+    final isInScope = captureGalleryItemScope(gallery);
+    void setPriority(int priority) {
+      if (isInScope()) {
+        handleAssignPriority(gallery, priority);
+      }
+    }
+
     showEHContextMenu(
       context,
       position: position,
@@ -479,13 +691,13 @@ mixin GalleryDownloadPageLogicMixin
         EHContextMenuAction(
           text: '${'priority'.tr} : 1 (${'highest'.tr})',
           isDefault: downloadService.galleryDownloadInfos[gallery.gid]?.priority == 1,
-          onTap: () => handleAssignPriority(gallery, 1),
+          onTap: () => setPriority(1),
         ),
         ...[2, 3]
             .map((i) => EHContextMenuAction(
                   text: '${'priority'.tr} : $i',
                   isDefault: downloadService.galleryDownloadInfos[gallery.gid]?.priority == i,
-                  onTap: () => handleAssignPriority(gallery, i),
+                  onTap: () => setPriority(i),
                 ))
             .toList(),
         EHContextMenuAction(
@@ -496,7 +708,7 @@ mixin GalleryDownloadPageLogicMixin
         EHContextMenuAction(
           text: '${'priority'.tr} : 5',
           isDefault: downloadService.galleryDownloadInfos[gallery.gid]?.priority == 5,
-          onTap: () => handleAssignPriority(gallery, 5),
+          onTap: () => setPriority(5),
         ),
       ],
     );

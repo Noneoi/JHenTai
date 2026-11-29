@@ -7,6 +7,7 @@ import 'package:path/path.dart';
 typedef _NaturalSortPart = (String, int?);
 
 class FileUtil {
+  static const galleryDownloadStagingPrefix = '.jhentai-download-';
   static final RegExp _galleryPathPattern = RegExp(r'\d+ - .*');
   static final RegExp _archivePathPattern = RegExp(r'Archive - \d+ - .*');
   static final RegExp _naturalSortPattern = RegExp(r'(\d+|\D+)');
@@ -21,7 +22,11 @@ class FileUtil {
   }
 
   static bool isJHenTaiFile(File file) {
-    return basename(file.path) == '.nomedia' || _galleryPathPattern.hasMatch(file.parent.path) || _archivePathPattern.hasMatch(file.parent.path);
+    final name = basename(file.path);
+    if (name.endsWith('.part') && (name.startsWith(galleryDownloadStagingPrefix) || name.startsWith('._$galleryDownloadStagingPrefix'))) {
+      return false;
+    }
+    return name == '.nomedia' || _galleryPathPattern.hasMatch(file.parent.path) || _archivePathPattern.hasMatch(file.parent.path);
   }
 
   static int naturalCompareFile(File aFile, File bFile) {

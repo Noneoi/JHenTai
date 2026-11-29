@@ -710,10 +710,11 @@ class _GalleryRepairSource {
   Future<GalleryImage> _resolve(int serial, {String? reloadKey, required bool refresh}) async {
     final thumbnail = refresh && reloadKey == null
         ? await _resolveThumbnail(serial, useCacheIfAvailable: false)
-        : _thumbnails[serial] ?? gallery.imageHrefs[serial] ?? await _resolveThumbnail(serial, useCacheIfAvailable: !refresh);
+        : _thumbnails[serial] ?? gallery._thumbnailAt(serial) ?? await _resolveThumbnail(serial, useCacheIfAvailable: !refresh);
     return _GalleryDownloadTaskRunner._requestImageForDownload(
       thumbnail,
       serial,
+      galleryUrl: gallery.galleryUrl,
       cancelToken: _cancelToken,
       reloadKey: reloadKey,
       useCacheIfAvailable: !refresh,
@@ -721,39 +722,33 @@ class _GalleryRepairSource {
   }
 
   Future<GalleryThumbnail> _resolveThumbnail(int serial, {required bool useCacheIfAvailable}) async {
-    for (int attempt = 0; attempt < 3; attempt++) {
-      final index = serial ~/ _thumbnailsPerPage;
-      final detail = await ehRequest.requestDetailPage(
-        galleryUrl: gallery.galleryUrl,
-        thumbnailsPageIndex: index,
-        useCacheIfAvailable: attempt == 0 && useCacheIfAvailable,
-        cancelToken: _cancelToken,
-        parser: EHSpiderParser.detailPage2RangeAndThumbnails,
-      );
-      if (detail.imageCount != gallery.pageCount ||
-          detail.imageNoFrom < 0 ||
-          detail.imageNoTo >= gallery.pageCount ||
-          detail.imageNoTo - detail.imageNoFrom + 1 != detail.thumbnails.length) {
-        throw const FormatException('Gallery thumbnail range changed');
-      }
-      final int count = detail.imageNoTo < detail.imageCount - 1
-          ? detail.thumbnails.length
-          : (detail.currentPageNo > 1 ? detail.imageNoFrom ~/ (detail.currentPageNo - 1) : detail.thumbnails.length);
-      if (count > 0) {
-        _thumbnailsPerPage = count;
-      }
-      for (int i = 0; i < detail.thumbnails.length; i++) {
-        final number = detail.imageNoFrom + i;
-        if (_confirmed.contains(number)) {
-          _thumbnails[number] = detail.thumbnails[i];
+    final thumbnail = await GalleryThumbnailGroups(gallery.gid, gallery.pageCount).resolve(
+      serial,
+      _thumbnailsPerPage,
+      (index, {required refresh}) async {
+        final detail = await ehRequest.requestDetailPage(
+          galleryUrl: gallery.galleryUrl,
+          thumbnailsPageIndex: index,
+          useCacheIfAvailable: !refresh,
+          cancelToken: _cancelToken,
+          parser: EHSpiderParser.detailPage2RangeAndThumbnails,
+        );
+        return _cancelToken.isCancelled ? null : detail;
+      },
+      refreshMissing: !useCacheIfAvailable,
+      onLoaded: (group, info) {
+        final size = info.thumbnailsCountPerPage;
+        if (size > 0) {
+          _thumbnailsPerPage = size;
         }
-      }
-      final thumbnail = _thumbnails[serial];
-      if (thumbnail != null) {
-        return thumbnail;
-      }
-    }
-    throw const FormatException('Gallery page is missing from its thumbnail range');
+        for (final image in group.images) {
+          if (_confirmed.contains(image.imageIndex)) {
+            _thumbnails[image.imageIndex] = image.thumbnail;
+          }
+        }
+      },
+    );
+    return thumbnail ?? (throw const FormatException('Gallery page is missing from its thumbnail range'));
   }
 
   Future<bool> _stageBytes(String url, io.File temporary) async {

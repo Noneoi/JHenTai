@@ -93,6 +93,44 @@ Future<T?>? toRoute<T>(
   );
 }
 
+Route<dynamic>? get currentRightRoute => (styleSetting.isInMobileLayout ? Get.routing : rightRouting).route;
+
+/// A nested route can still be current in its column while a root page covers it.
+bool isRouteVisible(Route<dynamic> route) => route.isCurrent && (ModalRoute.of(route.navigator!.context)?.isCurrent ?? true);
+
+/// Cancel asynchronous navigation as soon as its source route or enclosing column is covered.
+class RouteDepartureObserver extends NavigatorObserver {
+  static final _departures = Expando<List<VoidCallback>>();
+
+  static VoidCallback watch(Route<dynamic> route, VoidCallback cancel) {
+    final parent = ModalRoute.of(route.navigator!.context);
+    final local = _departures[route] ??= [];
+    final enclosing = parent == null ? null : (_departures[parent] ??= []);
+    late final VoidCallback stop;
+    void onLeave() {
+      stop();
+      cancel();
+    }
+    local.add(onLeave);
+    enclosing?.add(onLeave);
+    stop = () {
+      local.remove(onLeave);
+      enclosing?.remove(onLeave);
+    };
+    return stop;
+  }
+
+  @override
+  void didChangeTop(Route<dynamic> topRoute, Route<dynamic>? previousTopRoute) {
+    final callbacks = previousTopRoute == null ? null : _departures[previousTopRoute];
+    if (callbacks != null && callbacks.isNotEmpty) {
+      for (final cancel in callbacks.toList()) {
+        cancel();
+      }
+    }
+  }
+}
+
 /// pop current route
 void backRoute<T>({
   String? currentRoute,
@@ -283,8 +321,12 @@ LayoutMode resolveLayoutToApply() {
 }
 
 /// Track full screen pages except [Routes.home] in root navigator, see [resolveLayoutToApply].
-class FullScreenPageObserver extends NavigatorObserver {
+class FullScreenPageObserver extends RouteDepartureObserver {
   static final Set<Route> _fullScreenPages = {};
+  static TransitionRoute<dynamic>? _closingReader;
+
+  /// During the exit transition the outgoing reader still owns its layout controllers.
+  static Future<void>? get readerClosed => _closingReader?.completed;
 
   /// The last full screen page has been popped but [relayout] hasn't run yet.
   ///
@@ -308,7 +350,17 @@ class FullScreenPageObserver extends NavigatorObserver {
   void didPush(Route route, Route? previousRoute) => _add(route);
 
   @override
-  void didPop(Route route, Route? previousRoute) => _remove(route);
+  void didPop(Route route, Route? previousRoute) {
+    if (route is TransitionRoute && route.settings.name == Routes.read) {
+      _closingReader = route;
+      route.completed.then((_) {
+        if (identical(_closingReader, route)) {
+          _closingReader = null;
+        }
+      });
+    }
+    _remove(route);
+  }
 
   @override
   void didRemove(Route route, Route? previousRoute) => _remove(route);

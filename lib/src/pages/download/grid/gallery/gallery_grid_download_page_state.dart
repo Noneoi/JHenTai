@@ -11,6 +11,6 @@ class GalleryGridDownloadPageState with Scroll2TopStateMixin, MultiSelectDownloa
   @override
   List<GalleryDownloadInfo> galleryObjectsWithGroup(String groupName) {
     final galleries = galleryDownloadService.galleriesWithGroup(groupName);
-    return statusFilter == null ? galleries : galleries.where(matchesStatus).toList();
+    return hasActiveGalleryFilter ? galleries.where(matchesFilters).toList() : galleries;
   }
 }

@@ -14,7 +14,6 @@ import 'package:get/get_navigation/get_navigation.dart';
 import 'package:get/get_rx/get_rx.dart';
 import 'package:get/get_state_manager/get_state_manager.dart';
 import 'package:get/get_utils/get_utils.dart';
-import 'package:jhentai/src/consts/eh_consts.dart';
 import 'package:jhentai/src/extension/get_logic_extension.dart';
 import 'package:jhentai/src/network/eh_request.dart';
 import 'package:jhentai/src/service/gallery_download/download_path_resolver.dart';
@@ -292,7 +291,7 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
 
   /// Mobile bottom action sheet for downloaded-mode images.
   void showDownloadedMobileBottomMenu(int index, BuildContext context) {
-    if (galleryDownloadService.galleryDownloadInfos[readPageState.readPageInfo.gid]?.imageAtSync(index)?.downloadStatus != DownloadStatus.downloaded) {
+    if (readPageState.currentDownload?.imageAtSync(index)?.downloadStatus != DownloadStatus.downloaded) {
       return;
     }
 
@@ -333,7 +332,7 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
             child: ehActionSheetText('reDownload'.tr),
             onPressed: () {
               backRoute();
-              galleryDownloadService.reDownloadImage(readPageState.readPageInfo.gid!, index);
+              _reDownloadCompletedPage(index);
             },
           ),
         ],
@@ -386,7 +385,7 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
     required BuildContext context,
     required Offset position,
   }) async {
-    if (galleryDownloadService.galleryDownloadInfos[readPageState.readPageInfo.gid]?.imageAtSync(index)?.downloadStatus != DownloadStatus.downloaded) {
+    if (readPageState.currentDownload?.imageAtSync(index)?.downloadStatus != DownloadStatus.downloaded) {
       return;
     }
 
@@ -418,11 +417,18 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
         await saveImageAs(index);
         break;
       case 'redownload':
-        galleryDownloadService.reDownloadImage(readPageState.readPageInfo.gid!, index);
+        _reDownloadCompletedPage(index);
         break;
       case 'open_read_setting':
         readPageLogic.openReadSetting(context);
         break;
+    }
+  }
+
+  void _reDownloadCompletedPage(int index) {
+    final gallery = readPageState.currentDownload;
+    if (gallery != null && gallery.imageAtSync(index)?.downloadStatus == DownloadStatus.downloaded) {
+      galleryDownloadService.reDownloadImage(gallery.gid, index);
     }
   }
 
@@ -795,23 +801,13 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
   }
 
   void copyEHPageUrl(int index) {
-    String? pageUrl;
-
-    if (readPageState.thumbnails[index] != null) {
-      pageUrl = readPageState.thumbnails[index]!.replacedMPVHref(index + 1);
-    }
-
-    if (pageUrl == null && readPageState.images[index]?.imageHash != null && readPageState.readPageInfo.gid != null) {
-      bool isEX = readPageState.readPageInfo.galleryUrl?.contains(EHConsts.EXIndex) == true;
-      pageUrl = (isEX ? EHConsts.EXIndex : EHConsts.EHIndex) + '/s/${readPageState.images[index]!.imageHash}/${readPageState.readPageInfo.gid}-${index + 1}';
-    }
-
-    if (pageUrl == null) {
+    final page = readPageState.originalPageUrl(index);
+    if (page == null) {
       toast('failed'.tr);
       return;
     }
 
-    FlutterClipboard.copy(pageUrl).then((_) => toast('hasCopiedToClipboard'.tr));
+    FlutterClipboard.copy(page.url).then((_) => toast('hasCopiedToClipboard'.tr));
   }
 
   /// Compute image container size when we haven't parsed image's size

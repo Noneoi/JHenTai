@@ -117,7 +117,10 @@ class MobileLayoutPageV2 extends StatelessWidget {
           builder: (_) => Stack(
             children: [
               Offstage(offstage: state.selectedNavigationIndex != 0, child: buildHomeBody()),
-              Offstage(offstage: state.selectedNavigationIndex != 1, child: const DownloadPage()),
+              Offstage(
+                offstage: state.selectedNavigationIndex != 1,
+                child: state.selectedNavigationIndex == 1 ? const DownloadPage() : const DownloadPage(isActive: false),
+              ),
               Offstage(offstage: state.selectedNavigationIndex != 2, child: const SettingPage()),
             ],
           ),

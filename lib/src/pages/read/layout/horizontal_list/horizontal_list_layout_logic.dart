@@ -19,14 +19,6 @@ class HorizontalListLayoutLogic extends BaseLayoutLogic with ListLayoutLogicMixi
   ScrollOffsetController get scrollOffsetController => state.scrollOffsetController;
 
   @override
-  void onInit() {
-    super.onInit();
-
-    /// record reading progress and sync thumbnails list index
-    state.itemPositionsListener.itemPositions.addListener(_readProgressListener);
-  }
-
-  @override
   void toLeft() {
     if (readPageLogic.isInRight2LeftDirection) {
       toNext();
@@ -202,8 +194,7 @@ class HorizontalListLayoutLogic extends BaseLayoutLogic with ListLayoutLogicMixi
           return;
         }
 
-        /// sometimes itemTrailingEdge is not equal to 1.0
-        if (lastPosition.index == readPageState.readPageInfo.pageCount - 1 && lastPosition.itemTrailingEdge <= 1.2) {
+        if (isAtBoundary(true)) {
           Get.engine.addPostFrameCallback((_) {
             readPageLogic.closeAutoMode();
           });
@@ -219,17 +210,6 @@ class HorizontalListLayoutLogic extends BaseLayoutLogic with ListLayoutLogicMixi
   @override
   List<ItemPosition> getCurrentVisibleItems() {
     return readPageLogic.filterAndSortItems(state.itemPositionsListener.itemPositions.value);
-  }
-
-  void _readProgressListener() {
-    int? firstImageIndex = getCurrentVisibleItems().firstOrNull?.index;
-
-    if (firstImageIndex == null) {
-      return;
-    }
-
-    readPageLogic.recordReadProgress(firstImageIndex);
-    readPageLogic.syncThumbnails(firstImageIndex);
   }
 
   @override

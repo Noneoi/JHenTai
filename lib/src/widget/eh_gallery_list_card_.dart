@@ -26,6 +26,7 @@ typedef GalleryCoverBuilder = Widget Function(Gallery gallery, Widget cover);
 
 class EHGalleryListCard extends StatelessWidget {
   final Gallery gallery;
+  final int? rank;
   final bool downloaded;
   final ListMode listMode;
   final CardCallback handleTapCard;
@@ -37,6 +38,7 @@ class EHGalleryListCard extends StatelessWidget {
   const EHGalleryListCard({
     Key? key,
     required this.gallery,
+    this.rank,
     required this.downloaded,
     required this.listMode,
     required this.handleTapCard,
@@ -157,7 +159,7 @@ class EHGalleryListCard extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          gallery.title,
+          rank == null ? gallery.title : '#$rank · ${gallery.title}',
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
           style: const TextStyle(fontSize: UIConfig.galleryCardTitleSize, height: 1.2),

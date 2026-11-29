@@ -10,6 +10,7 @@ import '../../config/ui_config.dart';
 import '../../mixin/scroll_to_top_logic_mixin.dart';
 import '../../mixin/scroll_to_top_page_mixin.dart';
 import '../../mixin/scroll_to_top_state_mixin.dart';
+import '../../model/gallery.dart';
 import '../../widget/eh_gallery_collection.dart';
 import '../../widget/eh_gallery_list_card_.dart';
 import '../../widget/loading_state_indicator.dart';
@@ -96,23 +97,23 @@ abstract class BasePage<L extends BasePageLogic, S extends BasePageState> extend
       init: logic,
       builder: (_) => state.galleries.isEmpty && state.loadingState != LoadingState.idle
           ? buildCenterStatusIndicator()
-          : NotificationListener<UserScrollNotification>(
-              onNotification: logic.onUserScroll,
-              child: EHWheelSpeedController(
-                controller: state.scrollController,
-                child: CustomScrollView(
-                  key: state.pageStorageKey,
-                  controller: state.scrollController,
-                  physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
-                  scrollBehavior: UIConfig.scrollBehaviourWithScrollBarWithMouse,
-                  slivers: <Widget>[
-                    buildPullDownIndicator(),
-                    buildGalleryCollection(context),
-                    buildLoadMoreIndicator(),
-                  ],
-                ),
-              ),
-            ),
+          : buildScrollView([buildPullDownIndicator(), buildGalleryCollection(context), buildLoadMoreIndicator()]),
+    );
+  }
+
+  Widget buildScrollView(List<Widget> slivers) {
+    return NotificationListener<UserScrollNotification>(
+      onNotification: logic.onUserScroll,
+      child: EHWheelSpeedController(
+        controller: state.scrollController,
+        child: CustomScrollView(
+          key: state.pageStorageKey,
+          controller: state.scrollController,
+          physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+          scrollBehavior: UIConfig.scrollBehaviourWithScrollBarWithMouse,
+          slivers: slivers,
+        ),
+      ),
     );
   }
 
@@ -165,19 +166,22 @@ abstract class BasePage<L extends BasePageLogic, S extends BasePageState> extend
   }
 
   Widget buildGalleryCollection(BuildContext context) {
-    return Obx(
-      () => EHGalleryCollection(
-        key: state.galleryCollectionKey,
-        context: context,
-        galleries: state.galleries,
-        listMode: styleSetting.pageListMode[state.route] ?? styleSetting.listMode.value,
-        loadingState: state.loadingState,
-        handleTapCard: logic.handleTapGalleryCard,
-        decorateCover: decorateGalleryCover,
-        handleLongPressCard: (gallery, position) => logic.handleLongPressCard(context, gallery, position: position),
-        handleSecondaryTapCard: (gallery, position) => logic.handleSecondaryTapCard(context, gallery, position: position),
-        handleLoadMore: logic.loadMore,
-      ),
+    return Obx(() => buildGallerySliver(context, state.galleries, logic.loadMore));
+  }
+
+  Widget buildGallerySliver(BuildContext context, List<Gallery> galleries, VoidCallback? handleLoadMore, {int? Function(Gallery)? rankOf}) {
+    return EHGalleryCollection(
+      key: state.galleryCollectionKey,
+      context: context,
+      galleries: galleries,
+      listMode: styleSetting.pageListMode[state.route] ?? styleSetting.listMode.value,
+      loadingState: state.loadingState,
+      rankOf: rankOf,
+      handleTapCard: logic.handleTapGalleryCard,
+      decorateCover: decorateGalleryCover,
+      handleLongPressCard: (gallery, position) => logic.handleLongPressCard(context, gallery, position: position),
+      handleSecondaryTapCard: (gallery, position) => logic.handleSecondaryTapCard(context, gallery, position: position),
+      handleLoadMore: handleLoadMore,
     );
   }
 }

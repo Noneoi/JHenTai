@@ -13,15 +13,17 @@ import 'package:simple_animations/animation_mixin/animation_mixin.dart';
 import '../../config/ui_config.dart';
 import 'grid/archive/archive_grid_download_page.dart';
 import 'grid/gallery/gallery_grid_download_page.dart';
-import 'grid/gallery/gallery_grid_download_page_logic.dart';
 import 'list/archive/archive_list_download_page.dart';
 import 'list/gallery/gallery_list_download_page.dart';
-import 'list/gallery/gallery_list_download_page_logic.dart';
 import 'list/local/local_gallery_list_page.dart';
+import 'mixin/gallery/gallery_download_page_logic_mixin.dart';
+import 'mixin/gallery/gallery_download_page_mixin.dart';
 import 'mixin/gallery/gallery_download_selection.dart';
 
 class DownloadPage extends StatefulWidget {
-  const DownloadPage({Key? key}) : super(key: key);
+  const DownloadPage({super.key, this.isActive = true});
+
+  final bool isActive;
 
   @override
   State<DownloadPage> createState() => _DownloadPageState();
@@ -31,6 +33,7 @@ class _DownloadPageState extends State<DownloadPage> {
   DownloadPageGalleryType galleryType = preferenceSetting.defaultDownloadTab.value;
   DownloadPageBodyType bodyType = GetPlatform.isMobile ? DownloadPageBodyType.list : DownloadPageBodyType.grid;
   Completer<void> bodyTypeCompleter = Completer<void>();
+  GalleryDownloadPageLogicMixin? _galleryLogic;
 
   @override
   void initState() {
@@ -46,18 +49,52 @@ class _DownloadPageState extends State<DownloadPage> {
   }
 
   @override
+  void didUpdateWidget(DownloadPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isActive != widget.isActive) {
+      if (widget.isActive) {
+        _galleryLogic?.enterDownloadScope();
+      } else {
+        _galleryLogic?.leaveDownloadScope();
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _galleryLogic?.leaveDownloadScope();
+    super.dispose();
+  }
+
+  Widget _buildOrdinaryDownloads() {
+    final Widget page = bodyType == DownloadPageBodyType.list
+        ? GalleryListDownloadPage(key: const PageStorageKey('GalleryListDownloadBody'))
+        : GalleryGridDownloadPage(key: const PageStorageKey('GalleryGridDownloadBody'));
+    if (usesMacosDownloadSelection) {
+      final logic = (page as GalleryDownloadPageMixin).galleryDownloadPageLogic;
+      if (identical(_galleryLogic, logic)) {
+        return page;
+      }
+      _galleryLogic = logic;
+      if (widget.isActive) {
+        logic.enterDownloadScope();
+      } else {
+        logic.leaveDownloadScope();
+      }
+    }
+    return page;
+  }
+
+  @override
   Widget build(BuildContext context) {
     return Material(
       child: NotificationListener<DownloadPageBodyTypeChangeNotification>(
         onNotification: (DownloadPageBodyTypeChangeNotification notification) {
           final nextGalleryType = notification.galleryType ?? galleryType;
           final nextBodyType = notification.bodyType ?? bodyType;
-          if (usesMacosDownloadSelection && galleryType == DownloadPageGalleryType.download && (nextGalleryType != galleryType || nextBodyType != bodyType)) {
-            if (bodyType == DownloadPageBodyType.list && Get.isRegistered<GalleryListDownloadPageLogic>()) {
-              Get.find<GalleryListDownloadPageLogic>().leaveDownloadScope();
-            } else if (bodyType == DownloadPageBodyType.grid && Get.isRegistered<GalleryGridDownloadPageLogic>()) {
-              Get.find<GalleryGridDownloadPageLogic>().leaveDownloadScope();
-            }
+          if (nextGalleryType != galleryType || nextBodyType != bodyType) {
+            _galleryLogic?.leaveDownloadScope();
+            _galleryLogic = null;
           }
           setState(() {
             galleryType = nextGalleryType;
@@ -71,9 +108,7 @@ class _DownloadPageState extends State<DownloadPage> {
           builder: (_, __) => !bodyTypeCompleter.isCompleted
               ? const Center()
               : galleryType == DownloadPageGalleryType.download
-                  ? bodyType == DownloadPageBodyType.list
-                      ? GalleryListDownloadPage(key: const PageStorageKey('GalleryListDownloadBody'))
-                      : GalleryGridDownloadPage(key: const PageStorageKey('GalleryGridDownloadBody'))
+                  ? _buildOrdinaryDownloads()
                   : galleryType == DownloadPageGalleryType.archive
                       ? bodyType == DownloadPageBodyType.list
                           ? ArchiveListDownloadPage(key: const PageStorageKey('ArchiveListDownloadBody'))

@@ -1,4 +1,5 @@
 import 'package:battery_plus/battery_plus.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:jhentai/src/mixin/scroll_status_listener_state.dart';
 import 'package:jhentai/src/model/read_page_info.dart';
@@ -6,7 +7,9 @@ import 'package:jhentai/src/setting/site_setting.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
 import '../../model/gallery_image.dart';
+import '../../model/gallery_image_page_url.dart';
 import '../../model/gallery_thumbnail.dart';
+import '../../model/thumbnail_group.dart';
 import '../../service/gallery_download/gallery_download_service.dart';
 import '../../setting/read_setting.dart';
 import '../../widget/loading_state_indicator.dart';
@@ -14,34 +17,71 @@ import '../../widget/loading_state_indicator.dart';
 class ReadPageState with ScrollStatusListerState {
   /// gallery info
   final ReadPageInfo readPageInfo;
+  final _visibleImageIndices = ValueNotifier<List<int>>(const []);
+
+  /// Original page indices in reading order, including visible placeholders.
+  ValueListenable<List<int>> get visibleImageIndices => _visibleImageIndices;
+
+  void updateVisibleImageIndices(List<int> indices) {
+    if (!listEquals(indices, _visibleImageIndices.value)) {
+      _visibleImageIndices.value = List.unmodifiable(indices);
+    }
+  }
+
+  void dispose() {
+    _visibleImageIndices.dispose();
+    focusNode.dispose();
+  }
+
+  GalleryDownloadInfo? get downloadGallery => readPageInfo.mode == ReadMode.downloaded ? readPageInfo.downloadGallery : null;
+
+  /// Deleting and adding the same GID creates a different download task.
+  GalleryDownloadInfo? get currentDownload {
+    final gallery = downloadGallery;
+    return gallery != null && identical(galleryDownloadService.galleryDownloadInfos[readPageInfo.gid], gallery) ? gallery : null;
+  }
+
+  GalleryImagePageUrl? originalPageUrl(int index) {
+    final gid = readPageInfo.gid;
+    if (gid == null || gid <= 0 || index < 0 || index >= readPageInfo.pageCount) {
+      return null;
+    }
+    final gallery = Uri.tryParse(readPageInfo.galleryUrl ?? '');
+    final isEH = switch (gallery?.host) {
+      'e-hentai.org' => true,
+      'exhentai.org' => false,
+      _ => null,
+    };
+    final pageNo = index + 1;
+    for (final thumbnail in [thumbnails[index], downloadGallery?.imageHrefs.elementAtOrNull(index)]) {
+      if (thumbnail == null || (isEH == null && thumbnail.href.startsWith('/'))) {
+        continue;
+      }
+      final link = thumbnail.pageUrl(pageNo, relativeToEH: isEH ?? true);
+      if (link != null && link.gid == gid) {
+        return link;
+      }
+    }
+    final token = GalleryImagePageUrl.tokenFromHash(images.elementAtOrNull(index)?.imageHash);
+    if (token == null ||
+        isEH == null ||
+        gallery?.scheme != 'https' ||
+        gallery?.pathSegments.elementAtOrNull(0) != 'g' ||
+        gallery?.pathSegments.elementAtOrNull(1) != gid.toString()) {
+      return null;
+    }
+    return GalleryImagePageUrl(isEH: isEH, gid: gid, imageToken: token, pageNo: pageNo);
+  }
 
   /// property used for parsing and loading
-  int thumbnailsCountPerPage = SiteSetting.thumbnailsCountPerPage.value;
+  late final thumbnailGroups = readPageInfo.thumbnailGroups ?? GalleryThumbnailGroups(readPageInfo.gid!, readPageInfo.pageCount);
+  int get thumbnailsCountPerPage => thumbnailGroups.firstGroupSize ?? SiteSetting.thumbnailsCountPerPage.value;
   late List<GalleryThumbnail?> thumbnails;
 
-  /// Backing field for [images] in modes that own their list (online /
-  /// archive / local). Downloaded mode reads directly from the service's
-  /// resident [GalleryDownloadInfo.images] via the [images] getter, so
-  /// mutations (parse / download / evict) flow through without snapshot
-  /// re-sync.
-  late List<GalleryImage?> _images;
+  late List<GalleryImage?> _images = List.filled(readPageInfo.pageCount, null);
 
-  /// Image access for the read page.
-  ///
-  /// - Downloaded mode: returns the live [GalleryDownloadInfo.images] list
-  ///   from the download service (or a null-padded fallback when the gallery
-  ///   was evicted / not yet loaded). This is the single source of truth —
-  ///   parse / download / status updates mutate that list in place, so the
-  ///   read page picks them up via GetX update IDs without re-snapshotting.
-  /// - Online / archive / local modes: return [_images], which the read
-  ///   page logic owns and mutates directly.
-  List<GalleryImage?> get images {
-    if (readPageInfo.mode == ReadMode.downloaded) {
-      final GalleryDownloadInfo? info = galleryDownloadService.galleryDownloadInfos[readPageInfo.gid!];
-      return info?.images ?? List<GalleryImage?>.filled(readPageInfo.pageCount, null, growable: true);
-    }
-    return _images;
-  }
+  /// A download reader observes the same task for its whole lifetime.
+  List<GalleryImage?> get images => downloadGallery?.images ?? _images;
 
   /// Write access for online mode (parse / reload). Downloaded mode is
   /// read-only from the read page's perspective — mutations go through
@@ -82,14 +122,8 @@ class ReadPageState with ScrollStatusListerState {
     thumbnails = List.generate(readPageInfo.pageCount, (_) => null, growable: true);
 
     if (readPageInfo.mode == ReadMode.online) {
-      _images = List.generate(readPageInfo.pageCount, (_) => null);
-    }
-
-    if (readPageInfo.mode == ReadMode.downloaded) {
-      /// Caller ([ReadPageLogic.init]) must have called `ensureImagesLoaded()`
-      /// first so the service's [GalleryDownloadInfo.images] is resident.
-      /// The [images] getter reads that list directly — no snapshot.
-      _images = List.generate(readPageInfo.pageCount, (_) => null);
+      addThumbnails(thumbnailGroups.loadedImages);
+      addThumbnails(readPageInfo.resolvedThumbnails ?? const []);
     }
 
     if (readPageInfo.mode == ReadMode.archive || readPageInfo.mode == ReadMode.local) {
@@ -103,6 +137,14 @@ class ReadPageState with ScrollStatusListerState {
     parseImageUrlErrorMsg = List.generate(readPageInfo.pageCount, (_) => null);
 
     useSuperResolution = readPageInfo.useSuperResolution;
+  }
+
+  void addThumbnails(Iterable<NumberedThumbnail> images) {
+    for (final image in images) {
+      if (image.imageIndex >= 0 && image.imageIndex < thumbnails.length) {
+        thumbnails[image.imageIndex] = image.thumbnail;
+      }
+    }
   }
 }
 

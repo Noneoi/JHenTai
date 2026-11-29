@@ -4,7 +4,6 @@ import 'dart:math';
 import 'package:collection/collection.dart';
 import 'package:dio/dio.dart';
 import 'package:executor/executor.dart';
-import 'package:extended_image/extended_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
@@ -15,6 +14,7 @@ import 'package:jhentai/src/extension/dio_exception_extension.dart';
 import 'package:jhentai/src/extension/get_logic_extension.dart';
 import 'package:jhentai/src/model/tap_zone_config.dart';
 import 'package:jhentai/src/pages/read/layout/base/base_layout_logic.dart';
+import 'package:jhentai/src/pages/read/layout/base/reader_viewport.dart';
 import 'package:jhentai/src/pages/read/layout/horizontal_double_column/horizontal_double_column_layout_logic.dart';
 import 'package:jhentai/src/pages/read/layout/horizontal_list/horizontal_list_layout_logic.dart';
 import 'package:jhentai/src/pages/read/layout/horizontal_page/horizontal_page_layout_logic.dart';
@@ -34,10 +34,10 @@ import '../../model/detail_page_info.dart';
 import '../../model/gallery_image.dart';
 import '../../model/read_page_info.dart';
 import '../../network/eh_request.dart';
+import '../../network/online_reader_image.dart';
 import '../../routes/routes.dart';
 import '../../service/local_config_service.dart';
 import '../../service/log.dart';
-import '../../service/gallery_download/gallery_images_retainer.dart';
 import '../../service/read_progress_service.dart';
 import '../../setting/preference_setting.dart';
 import '../../setting/read_setting.dart';
@@ -52,7 +52,7 @@ import '../setting/read/setting_read_page.dart';
 import '../setting/read/tap_zone/setting_tap_zone_page.dart';
 import '../setting/keyboard_shortcuts/setting_keyboard_shortcuts_page.dart';
 
-class ReadPageLogic extends GetxController with WidgetsBindingObserver, GalleryImagesRetainer {
+class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   final String pageId = 'pageId';
   final String layoutId = 'layoutId';
   final String onlineImageId = 'onlineImageId';
@@ -133,24 +133,44 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver, GalleryI
 
   final int normalPriority = 10000;
 
+  final _hrefParses = <int, CancelToken>{};
+  final _thumbnailResponses = <(int, int, bool), Future<DetailPageInfo?>>{};
+  final _urlParses = <int, CancelToken>{};
+  // A parse may resume after leaving the viewport. The body refresh survives
+  // successful parsing and remounts of the same original page.
+  final _reloadKeys = <int, String?>{};
+  final _bodyRefreshes = <int, OnlineReaderImageRefresh>{};
+  final _onlineBodies = <int, Set<OnlineReaderImageLoad>>{};
+  final _suspendedPages = <int>{};
+  Set<int> _visibleOnlinePages = const {};
+  bool _onlineRouteCurrent = true;
+  bool _appShowsReader = true;
+  bool _onlineReaderClosed = false;
+
+  @override
+  void onInit() {
+    super.onInit();
+    _retainedDownload?.retainImages(owner: runtimeType.toString());
+    if (state.readPageInfo.mode == ReadMode.online) {
+      _appShowsReader = _showsReader(WidgetsBinding.instance.lifecycleState);
+      state.visibleImageIndices.addListener(_syncOnlineViewport);
+      _syncOnlineViewport();
+    }
+  }
+
   bool inited = false;
   Completer<void> delayInitCompleter = Completer<void>();
+  late final _retainedDownload = state.currentDownload;
 
   @override
   void onReady() {
     super.onReady();
 
-    /// Retain the gallery's image list for the lifetime of the read page.
-    /// The caller (goToReadPage) already ensured [ensureImagesLoaded] so the
-    /// list is resident when [ReadPageState] was constructed; this retain
-    /// keeps it resident even if the download completes mid-read (eviction
-    /// is deferred to our onClose). Online / archive / local modes have no
-    /// service-side list to retain — skip.
-    if (state.readPageInfo.mode == ReadMode.downloaded && state.readPageInfo.gid != null) {
-      retainGalleryImages(state.readPageInfo.gid!);
-    }
-
     WidgetsBinding.instance.addObserver(this);
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (lifecycle != null) {
+      didChangeAppLifecycleState(lifecycle);
+    }
 
     Timer(const Duration(milliseconds: 120), () {
       if (inited && !delayInitCompleter.isCompleted) {
@@ -293,14 +313,18 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver, GalleryI
 
   @override
   void onClose() {
+    _retainedDownload?.releaseImages(owner: runtimeType.toString());
+    closeOnlineReader();
     super.onClose();
 
     WidgetsBinding.instance.removeObserver(this);
 
-    state.focusNode.dispose();
+    readerViewport.dispose();
+    state.dispose();
     refreshCurrentTimeAndBatteryLevelTimer.cancel();
     toggleTurnPageByVolumeKeyLister.dispose();
     toggleCurrentImmersiveModeLister.dispose();
+    toggleDeviceOrientationLister.dispose();
     readDirectionLister.dispose();
     imageSpaceLister.dispose();
     flushReadProgressTimer.cancel();
@@ -337,10 +361,6 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver, GalleryI
       WakelockPlus.disable();
     }
 
-    /// Gallery image retain released by [GalleryImagesRetainer.onClose]
-    /// (super.onClose below). If the gallery is fully downloaded and no
-    /// other consumer holds a retain, the list is evicted there.
-
     Get.delete<VerticalListLayoutLogic>(force: true);
     Get.delete<HorizontalListLayoutLogic>(force: true);
     Get.delete<HorizontalPageLayoutLogic>(force: true);
@@ -353,129 +373,335 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver, GalleryI
     EHImageAnimationGateRegistry.clear();
   }
 
+  bool _showsReader(AppLifecycleState? lifecycle) => lifecycle == null || lifecycle == AppLifecycleState.resumed || lifecycle == AppLifecycleState.inactive;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final visible = _showsReader(state);
+    if (_onlineReaderClosed || this.state.readPageInfo.mode != ReadMode.online || _appShowsReader == visible) {
+      return;
+    }
+    _appShowsReader = visible;
+    _syncOnlineViewport();
+  }
+
+  void setOnlineRouteCurrent(bool current) {
+    if (_onlineRouteCurrent == current || _onlineReaderClosed || state.readPageInfo.mode != ReadMode.online) {
+      return;
+    }
+    _onlineRouteCurrent = current;
+    _syncOnlineViewport();
+  }
+
+  bool isOnlinePageVisible(int index) => !_onlineReaderClosed && _visibleOnlinePages.contains(index);
+
+  OnlineReaderImageLoad attachOnlineBody(int index) {
+    final load = OnlineReaderImageLoad(visible: isOnlinePageVisible(index), refresh: _bodyRefreshes[index]);
+    if (_onlineReaderClosed) {
+      return load..cancel();
+    }
+    if (!_canLoadOnlinePage(index)) {
+      load.cancel();
+    }
+    (_onlineBodies[index] ??= {}).add(load);
+    return load;
+  }
+
+  void detachOnlineBody(int index, OnlineReaderImageLoad load) {
+    load.cancel(evictCompleted: true);
+    final owners = _onlineBodies[index];
+    owners?.remove(load);
+    if (owners?.isEmpty == true) {
+      _onlineBodies.remove(index);
+    }
+  }
+
+  void _syncOnlineViewport() {
+    if (_onlineReaderClosed) {
+      return;
+    }
+    final previous = _visibleOnlinePages;
+    final showing = _onlineRouteCurrent && _appShowsReader;
+    final visible = _visibleOnlinePages = showing ? state.visibleImageIndices.value.toSet() : const {};
+    final refresh = <String>[];
+    // Mark entering owners first. Two visible originals can share an in-flight URL.
+    for (final index in visible) {
+      if (previous.contains(index)) {
+        continue;
+      }
+      final owners = _onlineBodies[index];
+      owners?.forEach((load) => load.setVisible(true));
+      if (_suspendedPages.remove(index) || (owners?.any((load) => load.isCancelled) ?? false)) {
+        refresh.add('$onlineImageId::$index');
+      }
+    }
+    // A hidden reader can still have mounted offscreen pages and queued parses.
+    final leaving = showing ? previous : {..._onlineBodies.keys, ..._hrefParses.keys, ..._urlParses.keys};
+    for (final index in leaving) {
+      if (!visible.contains(index)) {
+        _suspendOnlinePage(index);
+      }
+    }
+    if (refresh.isNotEmpty) {
+      updateSafely(refresh);
+    }
+  }
+
+  void _suspendOnlinePage(int index) {
+    final owners = _onlineBodies[index];
+    if (owners != null) {
+      for (final load in owners) {
+        load.setVisible(false);
+        load.cancelUnfinished();
+        if (load.isCancelled) {
+          _suspendedPages.add(index);
+        }
+      }
+    }
+    final href = _hrefParses.remove(index);
+    final url = _urlParses.remove(index);
+    if (href != null) {
+      href.cancel();
+      state.parseImageHrefsStates[index] = LoadingState.idle;
+      _suspendedPages.add(index);
+    }
+    if (url != null) {
+      url.cancel();
+      state.parseImageUrlStates[index] = LoadingState.idle;
+      _suspendedPages.add(index);
+    }
+  }
+
+  void closeOnlineReader() {
+    if (_onlineReaderClosed || state.readPageInfo.mode != ReadMode.online) {
+      return;
+    }
+    _onlineReaderClosed = true;
+    state.visibleImageIndices.removeListener(_syncOnlineViewport);
+    for (final token in [..._hrefParses.values, ..._urlParses.values]) {
+      token.cancel();
+    }
+    for (final owners in _onlineBodies.values) {
+      for (final load in owners) {
+        load.cancel(evictCompleted: true);
+      }
+    }
+    _onlineBodies.clear();
+    _hrefParses.clear();
+    _urlParses.clear();
+    _reloadKeys.clear();
+    _bodyRefreshes.clear();
+    _suspendedPages.clear();
+    _visibleOnlinePages = const {};
+  }
+
+  bool _canLoadOnlinePage(int index) {
+    if (_onlineReaderClosed) {
+      return false;
+    }
+    if (!_appShowsReader || !_onlineRouteCurrent) {
+      _suspendedPages.add(index);
+      return false;
+    }
+    return !_suspendedPages.contains(index);
+  }
+
   void beginToParseImageHref(int index) {
-    if (state.parseImageHrefsStates[index] == LoadingState.loading) {
+    if (!_canLoadOnlinePage(index) || state.parseImageHrefsStates[index] == LoadingState.loading) {
       return;
     }
 
+    final token = _hrefParses[index] = CancelToken();
+    final retryMissing = state.parseImageHrefsStates[index] == LoadingState.error;
     state.parseImageHrefsStates[index] = LoadingState.loading;
     updateSafely(['$parseImageHrefsStateId::$index']);
 
     /// limit the rate of parsing to decrease the lagging of build
-    executor.scheduleTask(normalPriority, () => parseImageHref(index));
+    executor.scheduleTask(normalPriority, () async {
+      try {
+        await _parseImageHref(index, token, retryMissing: retryMissing);
+      } finally {
+        if (identical(_hrefParses[index], token)) {
+          _hrefParses.remove(index);
+        }
+      }
+    });
   }
 
-  Future<void> parseImageHref(int index) async {
+  Future<void> _parseImageHref(int index, CancelToken token, {required bool retryMissing}) async {
+    if (token.isCancelled) {
+      return;
+    }
     log.trace('Begin to load Thumbnail $index with page size: ${state.thumbnailsCountPerPage}');
 
-    int requestPageIndex = index ~/ state.thumbnailsCountPerPage;
-
-    DetailPageInfo detailPageInfo;
     try {
-      detailPageInfo = await retry(
-        () => ehRequest.requestDetailPage(
-          galleryUrl: state.readPageInfo.galleryUrl!,
-          thumbnailsPageIndex: requestPageIndex,
-          parser: EHSpiderParser.detailPage2RangeAndThumbnails,
-        ),
-        maxAttempts: 3,
-        retryIf: (e) => e is DioException,
-        onRetry: (e) => log.error('Get thumbnails error!', (e as DioException).errorMsg),
+      final thumbnail = await state.thumbnailGroups.resolve(
+        index,
+        state.thumbnailsCountPerPage,
+        (groupIndex, {required refresh}) => _requestThumbnailGroup(groupIndex, token, refresh: refresh),
+        refreshMissing: retryMissing,
+        onLoaded: (group, _) {
+          if (!token.isCancelled) {
+            state.addThumbnails(group.images);
+          }
+        },
       );
-    } on DioException catch (_) {
+      if (token.isCancelled) {
+        return;
+      }
+      state.thumbnails[index] ??= thumbnail;
+      if (state.thumbnails[index] != null) {
+        state.parseImageHrefsStates[index] = LoadingState.idle;
+        updateSafely(['$onlineImageId::$index']);
+        return;
+      }
       state.parseImageHrefErrorMsg = 'parsePageFailed'.tr;
-      state.parseImageHrefsStates[index] = LoadingState.error;
-      update(['$parseImageHrefsStateId::$index']);
-      return;
-    } on EHSiteException catch (e) {
-      state.parseImageHrefErrorMsg = e.message;
-      state.parseImageHrefsStates[index] = LoadingState.error;
-      update(['$parseImageHrefsStateId::$index']);
-      return;
+    } catch (error, stack) {
+      if (token.isCancelled) {
+        return;
+      }
+      log.error('Get thumbnails error!', error, stack);
+      state.parseImageHrefErrorMsg = error is EHSiteException ? error.message : 'parsePageFailed'.tr;
     }
-
-    state.parseImageHrefsStates[index] = LoadingState.idle;
-
-    /// some gallery's [thumbnailsCountPerPage] is not equal to default setting, we need to compute and update it.
-    /// For example, default setting is 40, but some galleries' thumbnails has only high quality thumbnails, which results in 20.
-    bool thumbnailsCountPerPageChanged = state.thumbnailsCountPerPage != detailPageInfo.thumbnailsCountPerPage;
-    state.thumbnailsCountPerPage = detailPageInfo.thumbnailsCountPerPage;
-
-    for (int i = detailPageInfo.imageNoFrom; i <= detailPageInfo.imageNoTo; i++) {
-      state.thumbnails[i] = detailPageInfo.thumbnails[i - detailPageInfo.imageNoFrom];
-    }
-
-    /// If we changed profile setting in EH site and have cached in JHenTai, we need to remove the cache to get the latest page info before re-parsing
-    if (state.thumbnails[index] == null) {
-      log.download(
-        'Parse image hrefs error, thumbnails count per page is not equal to default setting, parse again. Thumbnails count per page: ${detailPageInfo.thumbnailsCountPerPage}, changed: $thumbnailsCountPerPageChanged',
-      );
-      await ehRequest.removeCacheByGalleryUrlAndPage(state.readPageInfo.galleryUrl!, requestPageIndex);
-      return beginToParseImageHref(index);
-    }
-
-    updateSafely(['$onlineImageId::$index']);
+    state.parseImageHrefsStates[index] = LoadingState.error;
+    updateSafely(['$parseImageHrefsStateId::$index']);
   }
 
-  void beginToParseImageUrl(int index, bool reParse, {String? reloadKey}) {
-    if (state.parseImageUrlStates[index] == LoadingState.loading) {
+  Future<DetailPageInfo?> _requestThumbnailGroup(int groupIndex, CancelToken token, {required bool refresh}) async {
+    // Adjacent original pages often discover the same thumbnail group in one frame.
+    while (!token.isCancelled) {
+      final key = (groupIndex, state.thumbnailGroups.layoutRevision, refresh);
+      final pending = _thumbnailResponses.putIfAbsent(key, () {
+        final response = retry(
+          () {
+            if (token.isCancelled) {
+              throw token.cancelError!;
+            }
+            return ehRequest.requestDetailPage<DetailPageInfo>(
+              galleryUrl: state.readPageInfo.galleryUrl!,
+              thumbnailsPageIndex: groupIndex,
+              useCacheIfAvailable: !refresh,
+              cancelToken: token,
+              parser: EHSpiderParser.detailPage2RangeAndThumbnails,
+            );
+          },
+          maxAttempts: 3,
+          retryIf: (e) => !token.isCancelled && e is DioException,
+          onRetry: (e) => log.error('Get thumbnails error!', (e as DioException).errorMsg),
+        );
+        return Future.any<DetailPageInfo?>([response, token.whenCancel.then((_) => null)]).onError<DioException>((error, stack) {
+          if (token.isCancelled) {
+            return null;
+          }
+          Error.throwWithStackTrace(error, stack);
+        }).whenComplete(() {
+          _thumbnailResponses.remove(key);
+        });
+      });
+      final info = await pending;
+      if (info != null) {
+        return token.isCancelled ? null : info;
+      }
+      // The first caller left. A still-active page can start its own request.
+    }
+    return null;
+  }
+
+  void beginToParseImageUrl(int index, bool reParse) {
+    if (!_canLoadOnlinePage(index) || state.parseImageUrlStates[index] == LoadingState.loading) {
       return;
     }
-
+    final token = _urlParses[index] = CancelToken();
     state.parseImageUrlStates[index] = LoadingState.loading;
     updateSafely(['$parseImageUrlStateId::$index']);
 
-    executor.scheduleTask(normalPriority, () => parseImageUrl(index, reParse, reloadKey));
+    executor.scheduleTask(normalPriority, () => _parseImageUrl(index, reParse, token));
   }
 
-  Future<void> parseImageUrl(int index, bool reParse, String? reloadKey) async {
-    GalleryImage image;
-    try {
-      image = await retry(
-        () => requestImage(index, reParse, reloadKey),
-        maxAttempts: 3,
-        retryIf: (e) => e is DioException,
-        onRetry: (e) => log.error('Parse gallery image failed, index: ${index.toString()}', (e as DioException).errorMsg),
-      );
-    } on DioException catch (_) {
-      state.parseImageUrlStates[index] = LoadingState.error;
-      state.parseImageUrlErrorMsg[index] = 'parseURLFailed'.tr;
-      updateSafely(['$parseImageUrlStateId::$index']);
-      return;
-    } on EHParseException catch (e) {
-      state.parseImageUrlStates[index] = LoadingState.error;
-      state.parseImageUrlErrorMsg[index] = e.message.tr;
-      updateSafely(['$parseImageUrlStateId::$index']);
-      return;
-    } on EHSiteException catch (e) {
-      state.parseImageUrlStates[index] = LoadingState.error;
-      state.parseImageUrlErrorMsg[index] = e.message.tr;
-      updateSafely(['$parseImageUrlStateId::$index']);
+  Future<void> _parseImageUrl(int index, bool reParse, CancelToken token) async {
+    if (token.isCancelled) {
       return;
     }
-
-    state.images[index] = image;
-    state.parseImageUrlStates[index] = LoadingState.success;
-    updateSafely(['$onlineImageId::$index']);
+    final manual = _reloadKeys.containsKey(index);
+    final reloadKey = _reloadKeys[index];
+    try {
+      final image = await retry(
+        () {
+          if (token.isCancelled) {
+            throw token.cancelError!;
+          }
+          return requestImage(index, reParse || manual, reloadKey, cancelToken: token);
+        },
+        maxAttempts: 3,
+        retryIf: (e) => !token.isCancelled && e is DioException,
+        onRetry: (e) => log.error('Parse gallery image failed, index: $index', (e as DioException).errorMsg),
+      );
+      if (token.isCancelled) {
+        return;
+      }
+      _reloadKeys.remove(index);
+      state.parseImageUrlErrorMsg[index] = null;
+      state.images[index] = image;
+      state.parseImageUrlStates[index] = LoadingState.success;
+      updateSafely(['$onlineImageId::$index']);
+    } on DioException {
+      _showParseUrlError(index, token, 'parseURLFailed'.tr);
+    } on EHParseException catch (e) {
+      _showParseUrlError(index, token, e.message.tr);
+    } on EHSiteException catch (e) {
+      _showParseUrlError(index, token, e.message.tr);
+    } finally {
+      if (identical(_urlParses[index], token)) {
+        _urlParses.remove(index);
+      }
+    }
   }
 
-  Future<GalleryImage> requestImage(int index, bool reParse, String? reloadKey) {
+  void _showParseUrlError(int index, CancelToken token, String message) {
+    if (token.isCancelled) {
+      return;
+    }
+    state.parseImageUrlStates[index] = LoadingState.error;
+    state.parseImageUrlErrorMsg[index] = message;
+    updateSafely(['$parseImageUrlStateId::$index']);
+  }
+
+  Future<GalleryImage> requestImage(int index, bool reParse, String? reloadKey, {CancelToken? cancelToken}) {
     return ehRequest.requestImagePage(
-      state.thumbnails[index]!.replacedMPVHref(index + 1),
+      state.thumbnails[index]!.replacedMPVHref(index + 1, galleryUrl: state.readPageInfo.galleryUrl),
       reloadKey: reloadKey,
+      cancelToken: cancelToken,
       parser: EHSpiderParser.imagePage2GalleryImage,
       useCacheIfAvailable: !reParse,
     );
   }
 
-  Future<void> reloadImage(int index) async {
-    String? reloadKey;
-    if (state.images[index] != null) {
-      reloadKey = state.images[index]!.reloadKey;
-      clearDiskCachedImage(state.images[index]!.url);
+  void reloadCurrentOnlinePage() {
+    final index = state.visibleImageIndices.value.firstOrNull;
+    if (index != null && isOnlinePageVisible(index)) {
+      reloadImage(index);
     }
+  }
+
+  void reloadImage(int index) {
+    if (_onlineReaderClosed || state.readPageInfo.mode != ReadMode.online || index < 0 || index >= state.readPageInfo.pageCount) {
+      return;
+    }
+    if (_reloadKeys.containsKey(index) && (_hrefParses.containsKey(index) || _urlParses.containsKey(index))) {
+      return;
+    }
+    _reloadKeys.putIfAbsent(index, () => state.images[index]?.reloadKey);
+    _bodyRefreshes[index] = OnlineReaderImageRefresh();
+    _urlParses.remove(index)?.cancel();
+    _onlineBodies[index]?.forEach((load) => load.cancel());
     state.images[index] = null;
-    beginToParseImageUrl(index, true, reloadKey: reloadKey);
+    state.imageContainerSizes[index] = null;
+    state.parseImageUrlStates[index] = LoadingState.idle;
+    if (state.thumbnails[index] == null) {
+      beginToParseImageHref(index);
+    } else {
+      beginToParseImageUrl(index, true);
+    }
     updateSafely(['$onlineImageId::$index']);
   }
 
@@ -931,12 +1157,38 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver, GalleryI
       closeAutoMode();
     }
     isSwitchingGallery = true;
+    closeOnlineReader();
     switchGalleryHandler!.call(readPageInfo);
   }
 
-  void recordReadProgress(int index) {
+  int? _lastReadImageIndex;
+  late final readerViewport = ReaderViewport(pageCount: state.readPageInfo.pageCount, onChanged: _recordVisiblePages);
+
+  void _recordVisiblePages(List<int> visible, int? readIndex) {
+    if (isClosed) {
+      return;
+    }
+    final previousAnchor = state.visibleImageIndices.value.firstOrNull;
+    state.updateVisibleImageIndices(visible);
+    if (visible.isEmpty) {
+      return;
+    }
+
+    final anchor = visible.first;
+    if (readIndex != null) {
+      _lastReadImageIndex = readIndex;
+    }
+    if (previousAnchor != anchor) {
+      syncThumbnails(anchor);
+    }
+    final current = state.readPageInfo.currentImageIndex;
+    final index = readIndex ?? (visible.contains(current) ? current : anchor);
+    if (state.readPageInfo.currentImageIndex == index) {
+      return;
+    }
+
     /// left the first or last page
-    if (state.switchGalleryHint != null && index != state.readPageInfo.currentImageIndex) {
+    if (state.switchGalleryHint != null) {
       hideSwitchGalleryHint();
     }
 
@@ -945,9 +1197,13 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver, GalleryI
   }
 
   Future<void> _flushReadProgress() async {
-    readProgressService.updateReadProgress(
+    final index = _lastReadImageIndex;
+    if (index == null) {
+      return;
+    }
+    await readProgressService.updateReadProgress(
       state.readPageInfo.readProgressRecordStorageKey,
-      state.readPageInfo.currentImageIndex,
+      index,
     );
   }
 

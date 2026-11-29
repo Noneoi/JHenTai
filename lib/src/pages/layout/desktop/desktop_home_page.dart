@@ -2,6 +2,8 @@ import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
+import '../../download/download_base_page.dart';
+import '../../download/mixin/gallery/gallery_download_selection.dart';
 import 'desktop_layout_page_logic.dart';
 import 'desktop_layout_page_state.dart';
 
@@ -16,13 +18,14 @@ class DesktopHomePage extends StatelessWidget {
     return GetBuilder<DesktopLayoutPageLogic>(
       id: logic.leftColumnId,
       builder: (_) => Stack(
-        children: state.icons
-            .where((icon) => icon.shouldRender)
-            .mapIndexed((index, icon) => Offstage(
-                  offstage: state.selectedTabOrder != index,
-                  child: icon.page.call(),
-                ))
-            .toList(),
+        children: state.icons.where((icon) => icon.shouldRender).mapIndexed((index, icon) {
+          final isActive = state.selectedTabOrder == index;
+          final page = icon.page();
+          return Offstage(
+            offstage: !isActive,
+            child: usesMacosDownloadSelection && page is DownloadPage ? DownloadPage(isActive: isActive) : page,
+          );
+        }).toList(),
       ),
     );
   }

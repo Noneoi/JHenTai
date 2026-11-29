@@ -1,5 +1,3 @@
-import 'dart:math';
-
 import 'package:extended_image/extended_image.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
@@ -9,6 +7,7 @@ import 'package:jhentai/src/setting/read_setting.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
 import '../../../../config/ui_config.dart';
+import '../../../../network/online_reader_image.dart';
 import '../../../../service/gallery_download/gallery_download_service.dart';
 import '../../../../service/super_resolution_service.dart';
 import '../../../../service/log.dart';
@@ -18,6 +17,9 @@ import '../../../../widget/loading_state_indicator.dart';
 import '../../read_page_logic.dart';
 import '../../read_page_state.dart';
 import 'base_layout_logic.dart';
+import 'download_page_placeholder.dart';
+import 'online_reader_body.dart';
+import 'reader_viewport.dart';
 
 class ScrollOffsetToScrollController extends ScrollController {
   ScrollOffsetToScrollController({required this.scrollOffsetController});
@@ -56,7 +58,7 @@ abstract class BaseLayout extends StatelessWidget {
           init: logic,
           builder: (_) => ScrollConfiguration(
             behavior: readSetting.showScrollBar.isTrue ? UIConfig.scrollBehaviourWithScrollBarWithMouse : UIConfig.scrollBehaviourWithoutScrollBarWithMouse,
-            child: buildBody(context),
+            child: KeyedSubtree(key: readPageLogic.readerViewport.key, child: buildBody(context)),
           ),
         );
       }
@@ -66,6 +68,26 @@ abstract class BaseLayout extends StatelessWidget {
   }
 
   Widget buildBody(BuildContext context);
+
+  Widget buildItem(BuildContext context, int index) {
+    return ReaderPageRegion(
+      key: ValueKey(index),
+      viewport: readPageLogic.readerViewport,
+      index: index,
+      rightToLeft: getAxisDirectionFromAxisReverseAndDirectionality(context, Axis.horizontal, readPageLogic.isInRight2LeftDirection) == AxisDirection.left,
+      child: readPageState.readPageInfo.mode == ReadMode.online ? buildItemInOnlineMode(context, index) : buildItemInLocalMode(context, index),
+    );
+  }
+
+  Widget Function(Widget)? _decodedImageBuilder(int index) {
+    // The first decoded frame still uses the placeholder's dimensions. Measure
+    // it only after the new fitted dimensions have reached the image widget.
+    return readPageState.imageContainerSizes[index] == null ? null : _markDecodedImage;
+  }
+
+  static Widget _markDecodedImage(Widget child) {
+    return DecodedReaderImage(child: child);
+  }
 
   /// online mode: parsing and loading automatically while scrolling
   Widget buildItemInOnlineMode(BuildContext context, int index) {
@@ -155,19 +177,27 @@ abstract class BaseLayout extends StatelessWidget {
   }
 
   Widget _buildOnlineImage(BuildContext context, int index) {
+    final image = readPageState.images[index]!;
     return GestureDetector(
       onLongPressStart: (details) => logic.showOnlineImageContextMenu(index, context, position: details.globalPosition),
       onSecondaryTapDown: (details) => logic.showOnlineImageContextMenu(index, context, position: details.globalPosition),
-      child: EHImage(
-        galleryImage: readPageState.images[index]!,
-        containerWidth: logic.readPageState.imageContainerSizes[index]?.width ?? logic.getPlaceHolderSize(index).width,
-        containerHeight: logic.readPageState.imageContainerSizes[index]?.height ?? logic.getPlaceHolderSize(index).height,
-        clearMemoryCacheWhenDispose: true,
-        loadingProgressWidgetBuilder: (double progress) => _loadingProgressWidgetBuilder(index, progress),
-        failedWidgetBuilder: (ExtendedImageState state) => _failedWidgetBuilder(index, state),
-        completedWidgetBuilder: (state) => completedWidgetBuilderCallBack(index, state),
-        animateOnlyWhenVisible: true,
-        maxBytes: readSetting.enableMaxImageKilobyte.isTrue ? readSetting.maxImageKilobyte.toInt() * 1024 : null,
+      child: OnlineReaderBody(
+        key: ValueKey((index, image)),
+        image: image,
+        reader: readPageLogic,
+        index: index,
+        builder: (load) => EHImage(
+          onlineReaderLoad: load,
+          galleryImage: image,
+          containerWidth: logic.readPageState.imageContainerSizes[index]?.width ?? logic.getPlaceHolderSize(index).width,
+          containerHeight: logic.readPageState.imageContainerSizes[index]?.height ?? logic.getPlaceHolderSize(index).height,
+          loadingProgressWidgetBuilder: (double progress) => _loadingProgressWidgetBuilder(index, progress),
+          failedWidgetBuilder: (ExtendedImageState state) => _failedWidgetBuilder(index, state),
+          completedWidgetBuilder: (state) => _onImageDecoded(index, state, load: load),
+          decodedImageBuilder: _decodedImageBuilder(index),
+          animateOnlyWhenVisible: true,
+          maxBytes: readSetting.enableMaxImageKilobyte.isTrue ? readSetting.maxImageKilobyte.toInt() * 1024 : null,
+        ),
       ),
     );
   }
@@ -201,24 +231,41 @@ abstract class BaseLayout extends StatelessWidget {
     );
   }
 
-  /// completed for online mode
-  Widget? completedWidgetBuilderCallBack(int index, ExtendedImageState state) {
-    if (state.extendedImageInfo == null || logic.readPageState.imageContainerSizes[index] != null) {
+  Widget? _onImageDecoded(int index, ExtendedImageState imageState, {OnlineReaderImageLoad? load}) {
+    final sizes = readPageState.imageContainerSizes;
+    final frame = imageState.extendedImageInfo;
+    if (frame == null || sizes[index] != null) {
       return null;
     }
 
+    final streamKey = imageState.imageStreamKey;
+    final source = readPageState.readPageInfo.mode == ReadMode.online ? readPageState.images[index] : null;
+    final imageSize = Size(frame.image.width.toDouble(), frame.image.height.toDouble());
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (state.extendedImageInfo == null || logic.readPageState.imageContainerSizes[index] != null) {
+      if (logic.isClosed || readPageLogic.isClosed || load?.isCancelled == true || !identical(sizes, readPageState.imageContainerSizes) || sizes[index] != null) {
         return;
       }
-      FittedSizes fittedSizes = logic.getImageFittedSize(
-        Size(state.extendedImageInfo!.image.width.toDouble(), state.extendedImageInfo!.image.height.toDouble()),
-      );
-      logic.readPageState.imageContainerSizes[index] = fittedSizes.destination;
-      logic.readPageLogic.updateSafely(['${readPageLogic.onlineImageId}::$index']);
+      if (imageState case State(mounted: false)) {
+        return;
+      }
+      if (source != null && !identical(source, readPageState.images[index])) {
+        return;
+      }
+      if (imageState.extendedImageLoadState != LoadState.completed || streamKey != imageState.imageStreamKey) {
+        return;
+      }
+      sizes[index] = logic.getImageFittedSize(imageSize).destination;
+      onImageSized(index, imageSize);
     });
-
     return null;
+  }
+
+  void onImageSized(int index, Size imageSize) {
+    if (readPageState.readPageInfo.mode == ReadMode.online) {
+      readPageLogic.updateSafely(['${readPageLogic.onlineImageId}::$index']);
+    } else {
+      galleryDownloadService.updateSafely(['${galleryDownloadService.downloadImageId}::${readPageState.readPageInfo.gid}::$index']);
+    }
   }
 
   /// local mode: wait for download service to parse and download
@@ -226,23 +273,18 @@ abstract class BaseLayout extends StatelessWidget {
     return GetBuilder<GalleryDownloadService>(
       id: '${galleryDownloadService.downloadImageId}::${readPageState.readPageInfo.gid}::$index',
       builder: (_) {
-        /// step 1: wait for parsing image's href for this image. But if image's url has been parsed,
-        /// we don't need to wait parsing thumbnail.
-        if (readPageState.thumbnails[index] == null && readPageState.images[index] == null) {
-          return _buildWaitParsingHrefsIndicator(context, index);
+        if (readPageState.readPageInfo.mode == ReadMode.downloaded &&
+            (readPageState.currentDownload == null || readPageState.images[index]?.downloadStatus != DownloadStatus.downloaded)) {
+          return SizedBox.fromSize(
+            size: logic.getPlaceHolderSize(index),
+            child: DownloadPagePlaceholder(reader: readPageState, index: index),
+          );
         }
 
-        /// step 2: wait for parsing image's url.
-        if (readPageState.images[index] == null) {
-          return _buildWaitParsingUrlIndicator(context, index);
-        }
-
-        /// step 3: check if we are using super resolution
         if (logic.readPageState.useSuperResolution) {
           return _buildLocalSuperResolutionImage(context, index);
         }
 
-        /// step 4: wait for downloading or display it
         return _buildLocalImage(context, index);
       },
     );
@@ -270,51 +312,13 @@ abstract class BaseLayout extends StatelessWidget {
             clearMemoryCacheWhenDispose: true,
             loadingWidgetBuilder: () => _loadingWidgetBuilder(context, index),
             failedWidgetBuilder: (state) => _failedWidgetBuilderForLocalMode(index, state),
-            completedWidgetBuilder: (state) => completedWidgetBuilderForLocalModeCallBack(index, state),
+            completedWidgetBuilder: (state) => _onImageDecoded(index, state),
+            decodedImageBuilder: _decodedImageBuilder(index),
             animateOnlyWhenVisible: true,
             maxBytes: readSetting.enableMaxImageKilobyte.isTrue ? readSetting.maxImageKilobyte.toInt() * 1024 : null,
           ),
         );
       },
-    );
-  }
-
-  /// wait for [GalleryDownloadService] to parse image href in local mode
-  Widget _buildWaitParsingHrefsIndicator(BuildContext context, int index) {
-    DownloadStatus downloadStatus = galleryDownloadService.galleryDownloadInfos[readPageState.readPageInfo.gid]!.downloadProgress.downloadStatus;
-    Size placeHolderSize = logic.getPlaceHolderSize(index);
-
-    return SizedBox(
-      height: placeHolderSize.height,
-      width: placeHolderSize.width,
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          if (downloadStatus == DownloadStatus.downloading) const CircularProgressIndicator(),
-          if (downloadStatus == DownloadStatus.paused) const Icon(Icons.pause_circle_outline, color: UIConfig.readPageButtonColor),
-          Text(downloadStatus == DownloadStatus.downloading ? 'parsingPage'.tr : 'paused'.tr).marginOnly(top: 8),
-          Text((index + 1).toString()).marginOnly(top: 4),
-        ],
-      ),
-    );
-  }
-
-  /// wait for [GalleryDownloadService] to parse image url in local mode
-  Widget _buildWaitParsingUrlIndicator(BuildContext context, int index) {
-    DownloadStatus downloadStatus = galleryDownloadService.galleryDownloadInfos[readPageState.readPageInfo.gid]!.downloadProgress.downloadStatus;
-    Size placeHolderSize = logic.getPlaceHolderSize(index);
-    return SizedBox(
-      height: placeHolderSize.height,
-      width: placeHolderSize.width,
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          if (downloadStatus == DownloadStatus.downloading) const CircularProgressIndicator(),
-          if (downloadStatus == DownloadStatus.paused) const Icon(Icons.pause_circle_outline, color: UIConfig.readPageButtonColor),
-          Text(downloadStatus == DownloadStatus.downloading ? 'parsingURL'.tr : 'paused'.tr).marginOnly(top: 8),
-          Text((index + 1).toString()).marginOnly(top: 4),
-        ],
-      ),
     );
   }
 
@@ -327,45 +331,24 @@ abstract class BaseLayout extends StatelessWidget {
         containerWidth: logic.readPageState.imageContainerSizes[index]?.width ?? logic.getPlaceHolderSize(index).width,
         containerHeight: logic.readPageState.imageContainerSizes[index]?.height ?? logic.getPlaceHolderSize(index).height,
         clearMemoryCacheWhenDispose: true,
-        downloadingWidgetBuilder: () => _downloadingWidgetBuilder(index),
-        pausedWidgetBuilder: () => _pausedWidgetBuilder(index),
+        pausedWidgetBuilder: () => _localFileStatus(index, paused: true),
+        downloadingWidgetBuilder: () => _localFileStatus(index, paused: false),
         loadingWidgetBuilder: () => _loadingWidgetBuilder(context, index),
         failedWidgetBuilder: (state) => _failedWidgetBuilderForLocalMode(index, state),
-        completedWidgetBuilder: (state) => completedWidgetBuilderForLocalModeCallBack(index, state),
+        completedWidgetBuilder: (state) => _onImageDecoded(index, state),
+        decodedImageBuilder: _decodedImageBuilder(index),
         animateOnlyWhenVisible: true,
         maxBytes: readSetting.enableMaxImageKilobyte.isTrue ? readSetting.maxImageKilobyte.toInt() * 1024 : null,
       ),
     );
   }
 
-  /// downloading for local mode
-  Widget _downloadingWidgetBuilder(int index) {
-    return GetBuilder<GalleryDownloadService>(
-      id: '${galleryDownloadService.galleryDownloadSpeedComputerId}::${readPageState.readPageInfo.gid}',
-      builder: (_) {
-        GalleryDownloadSpeedComputer speedComputer = galleryDownloadService.galleryDownloadInfos[readPageState.readPageInfo.gid]!.speedComputer;
-        int downloadedBytes = speedComputer.imageDownloadedBytes[index];
-        int totalBytes = speedComputer.imageTotalBytes[index];
-
-        return Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            CircularProgressIndicator(value: max(downloadedBytes / totalBytes, 0.01)),
-            Text('downloading'.tr).marginOnly(top: 8),
-            Text((index + 1).toString()),
-          ],
-        );
-      },
-    );
-  }
-
-  /// paused for local mode
-  Widget _pausedWidgetBuilder(int index) {
+  Widget _localFileStatus(int index, {required bool paused}) {
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        const Icon(Icons.pause_circle_outline, color: UIConfig.readPageButtonColor),
-        Text('paused'.tr).marginOnly(top: 8),
+        if (paused) const Icon(Icons.pause_circle_outline, color: UIConfig.readPageButtonColor) else const CircularProgressIndicator(),
+        Text((paused ? 'paused' : 'downloading').tr).marginOnly(top: 8),
         Text((index + 1).toString()),
       ],
     );
@@ -397,25 +380,5 @@ abstract class BaseLayout extends StatelessWidget {
         Text((index + 1).toString()),
       ],
     );
-  }
-
-  /// completed for local mode
-  Widget? completedWidgetBuilderForLocalModeCallBack(int index, ExtendedImageState state) {
-    if (state.extendedImageInfo == null || logic.readPageState.imageContainerSizes[index] != null) {
-      return null;
-    }
-
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (state.extendedImageInfo == null || logic.readPageState.imageContainerSizes[index] != null) {
-        return;
-      }
-      FittedSizes fittedSizes = logic.getImageFittedSize(
-        Size(state.extendedImageInfo!.image.width.toDouble(), state.extendedImageInfo!.image.height.toDouble()),
-      );
-      logic.readPageState.imageContainerSizes[index] = fittedSizes.destination;
-      galleryDownloadService.updateSafely(['${galleryDownloadService.downloadImageId}::${readPageState.readPageInfo.gid}::$index']);
-    });
-
-    return null;
   }
 }

@@ -1,114 +1,183 @@
-import 'package:dio/dio.dart';
-import 'package:get/get.dart';
-import 'package:jhentai/src/extension/dio_exception_extension.dart';
-import 'package:jhentai/src/extension/get_logic_extension.dart';
-import 'package:jhentai/src/mixin/scroll_to_top_logic_mixin.dart';
-import 'package:jhentai/src/pages/details/details_page_logic.dart';
-import 'package:jhentai/src/pages/details/details_page_state.dart';
-import 'package:jhentai/src/pages/details/thumbnails/thumbnails_page_state.dart';
+import 'dart:math' as math;
 
-import '../../../exception/eh_site_exception.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+import 'package:get/get.dart';
+
+import '../../../extension/dio_exception_extension.dart';
+import '../../../extension/get_logic_extension.dart';
+import '../../../mixin/scroll_to_top_logic_mixin.dart';
 import '../../../mixin/scroll_to_top_state_mixin.dart';
-import '../../../model/detail_page_info.dart';
+import '../../../model/gallery_detail.dart';
+import '../../../model/thumbnail_group.dart';
 import '../../../network/eh_request.dart';
-import '../../../utils/eh_spider_parser.dart';
 import '../../../service/gallery_download/gallery_download_service.dart';
-import '../../../service/gallery_download/gallery_images_retainer.dart';
 import '../../../service/log.dart';
-import '../../../utils/snack_util.dart';
+import '../../../utils/eh_spider_parser.dart';
 import '../../../widget/jump_page_dialog.dart';
 import '../../../widget/loading_state_indicator.dart';
+import '../details_page_logic.dart';
+import 'thumbnails_page_state.dart';
 
-class ThumbnailsPageLogic extends GetxController with Scroll2TopLogicMixin, GalleryImagesRetainer {
-  static const String thumbnailsId = 'thumbnailsId';
-  static const String loadingStateId = 'loadingStateId';
+class ThumbnailsPageLogic extends GetxController with Scroll2TopLogicMixin {
+  final DetailsPageLogic detailsPageLogic = DetailsPageLogic.current!;
+  late final GalleryDetail gallery = detailsPageLogic.state.galleryDetails!;
+  late final ThumbnailsPageState state = ThumbnailsPageState(Get.arguments as int, gallery.pageCount > 0 ? gallery.thumbnailsPageCount : 0);
 
-  ThumbnailsPageState state = ThumbnailsPageState();
+  CancelToken _window = CancelToken();
 
   @override
   Scroll2TopStateMixin get scroll2TopState => state;
 
-  DetailsPageLogic detailsPageLogic = DetailsPageLogic.current!;
-  DetailsPageState detailsPageState = DetailsPageLogic.current!.state;
-
   @override
-  void onReady() {
+  void onReady() async {
     super.onReady();
-
-    /// Retain the gallery's image list for the lifetime of this page. The
-    /// thumbnails page reads [GalleryDownloadInfo.imageAtSync] synchronously
-    /// when building items; retaining prevents eviction if the gallery
-    /// completes download while this page is open. Idempotent with
-    /// [DetailsPageLogic]'s retain — refcount stays ≥1 across both.
-    final int gid = detailsPageState.galleryUrl.gid;
-    if (galleryDownloadService.containGallery(gid)) {
-      retainGalleryImages(gid);
+    if (isClosed) {
+      return;
     }
-
-    loadMoreThumbnails();
+    final token = _window;
+    final download = galleryDownloadService.galleryDownloadInfos[gallery.galleryUrl.gid];
+    if (download != null) {
+      try {
+        await detailsPageLogic.loadThumbnailImages(download);
+      } catch (error, stack) {
+        if (!token.isCancelled) {
+          log.error('failToGetThumbnails'.tr, error, stack);
+        }
+      }
+    }
+    if (!token.isCancelled && state.groups.isEmpty && state.nextState == LoadingState.idle) {
+      loadMoreThumbnails();
+    }
   }
 
-  Future<void> loadMoreThumbnails() async {
-    if (state.loadingState == LoadingState.loading) {
+  @override
+  void onClose() {
+    cancelRequests();
+    super.onClose();
+  }
+
+  void cancelRequests() => _window.cancel();
+
+  void openImage(int index, ThumbnailGroup group) {
+    cancelRequests();
+    _window = CancelToken();
+    if (state.previousState == LoadingState.loading) {
+      state.previousState = LoadingState.idle;
+    }
+    if (state.nextState == LoadingState.loading) {
+      state.nextState = LoadingState.idle;
+    }
+    updateSafely();
+    detailsPageLogic.goToReadPage(index, identical(gallery, detailsPageLogic.state.galleryDetails) ? group.images : null);
+  }
+
+  Future<void> loadPreviousThumbnails(int index) => _load(previous: true, expectedIndex: index);
+  Future<void> loadMoreThumbnails([int? index]) => _load(previous: false, expectedIndex: index);
+
+  Future<void> _load({required bool previous, int? expectedIndex}) async {
+    if (isClosed || _window.isCancelled || previous && !state.hasPrevious) {
+      return;
+    }
+    final status = previous ? state.previousState : state.nextState;
+    final int index = previous ? state.groups.first.index - 1 : state.nextIndex;
+    if ((expectedIndex != null && expectedIndex != index) || (status != LoadingState.idle && status != LoadingState.error)) {
+      return;
+    }
+    if (index < 0 || index >= state.pageCount) {
+      _setStatus(previous, state.groups.isEmpty ? LoadingState.noData : LoadingState.noMore);
+      updateSafely();
       return;
     }
 
-    /// no more thumbnails
-    if (state.nextPageIndexToLoadThumbnails >= detailsPageState.galleryDetails!.thumbnailsPageCount) {
-      state.loadingState = LoadingState.noMore;
-      updateSafely([loadingStateId]);
-      return;
-    }
-
-    state.loadingState = LoadingState.loading;
-    updateSafely([loadingStateId]);
-
-    DetailPageInfo detailPageInfo;
+    final token = _window;
+    _setStatus(previous, LoadingState.loading);
+    updateSafely();
     try {
-      detailPageInfo = await ehRequest.requestDetailPage(
-        galleryUrl: detailsPageState.galleryUrl.url,
-        thumbnailsPageIndex: state.nextPageIndexToLoadThumbnails,
-        parser: EHSpiderParser.detailPage2RangeAndThumbnails,
-      );
-    } on DioException catch (e) {
-      log.error('failToGetThumbnails'.tr, e.errorMsg);
-      snack('failToGetThumbnails'.tr, e.errorMsg ?? '', isShort: true);
-      state.loadingState = LoadingState.error;
-      updateSafely([loadingStateId]);
-      return;
-    } on EHSiteException catch (e) {
-      log.error('failToGetThumbnails'.tr, e.message);
-      snack('failToGetThumbnails'.tr, e.message, isShort: true);
-      state.loadingState = LoadingState.error;
-      updateSafely([loadingStateId]);
-      return;
+      var group = gallery.thumbnailGroup(index);
+      if (group == null) {
+        final info = await ehRequest.requestDetailPage(
+          galleryUrl: gallery.galleryUrl.url,
+          thumbnailsPageIndex: index,
+          cancelToken: token,
+          parser: EHSpiderParser.detailPage2RangeAndThumbnails,
+        );
+        if (token.isCancelled) {
+          return;
+        }
+        if (index >= info.pageCount) {
+          state.pageCount = info.pageCount;
+          _setStatus(previous, state.groups.isEmpty ? LoadingState.noData : LoadingState.noMore);
+          updateSafely();
+          return;
+        }
+        group = gallery.rememberThumbnailGroup(index, info);
+        state.pageCount = math.min(state.pageCount, info.pageCount);
+      }
+      if (group.images.isEmpty) {
+        _setStatus(previous, state.groups.isEmpty ? LoadingState.noData : LoadingState.noMore);
+      } else {
+        state.insertGroup(group, previous: previous);
+        _setStatus(previous, LoadingState.idle);
+        if (state.nextIndex >= state.pageCount) {
+          state.nextState = LoadingState.noMore;
+        }
+      }
+    } catch (error, stack) {
+      if (token.isCancelled) {
+        return;
+      }
+      log.error('failToGetThumbnails'.tr, error is DioException ? error.errorMsg : error, stack);
+      _setStatus(previous, LoadingState.error);
     }
-
-    state.thumbnails.addAll(detailPageInfo.thumbnails);
-    for (int i = detailPageInfo.imageNoFrom; i <= detailPageInfo.imageNoTo; i++) {
-      state.absoluteIndexOfThumbnails.add(i);
-    }
-    state.nextPageIndexToLoadThumbnails++;
-
-    state.loadingState = LoadingState.idle;
     updateSafely();
   }
 
-  Future<void> handleTapJumpButton() async {
-    int? pageIndex = await Get.dialog(
-      JumpPageDialog(
-        totalPageNo: detailsPageState.galleryDetails!.thumbnailsPageCount,
-        currentNo: state.nextPageIndexToLoadThumbnails,
-      ),
-    );
+  void _setStatus(bool previous, LoadingState status) {
+    if (previous) {
+      state.previousState = status;
+    } else {
+      state.nextState = status;
+    }
+  }
 
-    if (pageIndex != null && state.loadingState != LoadingState.loading) {
-      state.thumbnails.clear();
-      state.absoluteIndexOfThumbnails.clear();
-      state.initialPageIndex = pageIndex;
-      state.nextPageIndexToLoadThumbnails = pageIndex;
-      updateSafely();
-      loadMoreThumbnails();
+  void appendAfterScroll() {
+    if (state.nextState != LoadingState.idle) {
+      return;
+    }
+    final token = _window;
+    final index = state.nextIndex;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!token.isCancelled && state.nextState == LoadingState.idle) {
+        loadMoreThumbnails(index);
+      }
+    });
+  }
+
+  Future<void> handleTapJumpButton(int currentGroup) async {
+    final int? pageIndex = await Get.dialog<int>(JumpPageDialog(
+      totalPageNo: state.pageCount,
+      currentNo: currentGroup + 1,
+    ));
+    if (pageIndex == null || pageIndex < 0 || pageIndex >= state.pageCount || isClosed || _window.isCancelled) {
+      return;
+    }
+    if (pageIndex == state.initialPageIndex && state.groups.isEmpty && state.nextState == LoadingState.loading) {
+      return;
+    }
+    _window.cancel();
+    if (state.scrollController.hasClients) {
+      state.scrollController.jumpTo(0);
+    }
+    _window = CancelToken();
+    state.replaceWindow(pageIndex);
+    await loadMoreThumbnails();
+  }
+
+  @override
+  void scroll2Top() {
+    if (state.scrollController.hasClients) {
+      state.scrollController.animateTo(state.scrollController.position.minScrollExtent, duration: const Duration(milliseconds: 400), curve: Curves.ease);
     }
   }
 }

@@ -70,6 +70,24 @@ class GalleryDao {
         .write(gallery);
   }
 
+  static Future<int> updateStatusForTask(int gid, String taskId, int fromStatusIndex, int toStatusIndex) {
+    final db = appDb;
+    return db.customUpdate('''
+      UPDATE gallery_downloaded_v2 SET download_status_index = ?
+      WHERE gid = ? AND download_status_index = ? AND EXISTS (
+        SELECT 1 FROM gallery_queue_identity WHERE gid = ? AND task_id = ?
+      )
+    ''', variables: [
+      Variable<int>(toStatusIndex),
+      Variable<int>(gid),
+      Variable<int>(fromStatusIndex),
+      Variable<int>(gid),
+      Variable<String>(taskId),
+    ], updates: {
+      db.galleryDownloaded
+    });
+  }
+
   static Future<int> updateGalleryTags(int gid, String tags) {
     return (appDb.update(appDb.galleryDownloaded)..where((g) => g.gid.equals(gid))).write(
       GalleryDownloadedCompanion(

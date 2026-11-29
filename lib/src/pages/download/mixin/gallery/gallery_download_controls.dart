@@ -1,7 +1,10 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 
+import '../../../../model/gallery_read_progress.dart';
 import '../../../../service/gallery_download/gallery_download_service.dart';
 import '../../../../service/log.dart';
 import '../../../../widget/eh_download_dialog.dart';
@@ -50,36 +53,87 @@ class GalleryDownloadFilterBar extends StatelessWidget {
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-      child: Wrap(
-        spacing: 8,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.filter_list, size: 18),
-              const SizedBox(width: 6),
-              Text('status'.tr),
-            ],
-          ),
-          Semantics(
-            label: 'status'.tr,
-            child: DropdownButtonHideUnderline(
-              child: DropdownButton<DownloadStatus>(
+      child: LayoutBuilder(builder: (context, constraints) {
+        final halfWidth = (constraints.maxWidth - 12) / 2;
+        final fieldWidth = halfWidth >= MediaQuery.textScalerOf(context).scale(180)
+            ? math.min(halfWidth, 300.0)
+            : constraints.maxWidth;
+        return Wrap(
+          spacing: 12,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            SizedBox(
+              width: fieldWidth,
+              child: _filter<DownloadStatus>(
                 key: const ValueKey('download-status-filter'),
+                label: 'downloadTaskStatus'.tr,
                 value: logic.statusFilter,
-                onChanged: enabled ? logic.setStatusFilter : null,
-                items: [
-                  DropdownMenuItem(value: null, child: Text('allDownloadStatuses'.tr)),
-                  for (final status in [DownloadStatus.downloading, DownloadStatus.paused, DownloadStatus.downloaded])
-                    DropdownMenuItem(value: status, child: Text(status.name.tr)),
-                ],
+                onChanged: logic.setStatusFilter,
+                options: {
+                  null: 'allDownloadStatuses'.tr,
+                  for (final status in [DownloadStatus.downloading, DownloadStatus.paused, DownloadStatus.downloaded]) status: status.name.tr,
+                },
               ),
             ),
-          ),
-          if (empty) Semantics(liveRegion: true, child: Text(logic.statusFilter == null ? 'noData'.tr : 'noMatchingDownloads'.tr)),
-        ],
-      ),
+            SizedBox(
+              width: fieldWidth,
+              child: _filter<GalleryReadStatus>(
+                key: const ValueKey('download-read-status-filter'),
+                label: 'downloadReadingStatus'.tr,
+                value: logic.readStatusFilter,
+                onChanged: logic.setReadStatusFilter,
+                options: {
+                  null: 'allDownloadStatuses'.tr,
+                  GalleryReadStatus.noRecord: 'downloadNoReadingRecord'.tr,
+                  GalleryReadStatus.inProgress: 'downloadReadingInProgress'.tr,
+                  GalleryReadStatus.lastPage: 'downloadLastOnFinalPage'.tr,
+                },
+              ),
+            ),
+            if (empty) Semantics(liveRegion: true, child: Text(logic.hasActiveGalleryFilter ? 'noMatchingDownloads'.tr : 'noData'.tr)),
+          ],
+        );
+      }),
+    );
+  }
+
+  Widget _filter<T>({required Key key, required String label, required T? value, required ValueChanged<T?> onChanged, required Map<T?, String> options}) {
+    return DropdownButtonFormField<T>(
+      key: key,
+      initialValue: value,
+      isDense: false,
+      isExpanded: true,
+      itemHeight: null,
+      decoration: InputDecoration(labelText: label, border: const OutlineInputBorder(), isDense: true),
+      onChanged: enabled ? onChanged : null,
+      selectedItemBuilder: (_) => [for (final option in options.entries) option.key == value ? Text(option.value) : const SizedBox.shrink()],
+      items: [for (final option in options.entries) DropdownMenuItem(value: option.key, child: Text(option.value))],
+    );
+  }
+}
+
+class GalleryLastReadPage extends StatelessWidget {
+  const GalleryLastReadPage({super.key, required this.pageIndex, required this.pageCount, required this.color});
+
+  final int pageIndex;
+  final int pageCount;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    final page = pageIndex + 1;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(Icons.menu_book_outlined, size: 14, color: color),
+        const SizedBox(width: 4),
+        Text(
+          '$page/$pageCount',
+          semanticsLabel: 'downloadLastReadPage'.trParams({'page': '$page', 'total': '$pageCount'}),
+          style: TextStyle(fontSize: 12, color: color),
+        ),
+      ],
     );
   }
 }

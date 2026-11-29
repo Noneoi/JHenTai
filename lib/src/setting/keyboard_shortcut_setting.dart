@@ -122,6 +122,7 @@ class KeyboardShortcutSetting with JHLifeCircleBeanWithConfigStorage implements 
     ReadAction.toggleMenu: [ReadActionBinding.keyboard(LogicalKeyboardKey.space.keyId), null],
     ReadAction.toggleFirstPageAlone: [ReadActionBinding.keyboard(LogicalKeyboardKey.keyM.keyId), null],
     ReadAction.toggleFullScreen: [ReadActionBinding.keyboard(LogicalKeyboardKey.f11.keyId), null],
+    ReadAction.reloadCurrentOnlinePage: [null, null],
   };
 
   /// Two binding slots per action (keyboard key or mouse side button, or null).
@@ -232,91 +233,40 @@ class KeyboardShortcutSetting with JHLifeCircleBeanWithConfigStorage implements 
   // ---------------------------------------------------------------------------
 
   /// Keyboard handler map for [EHKeyboardListener].
-  Map<LogicalKeyboardKey, VoidCallback> buildHandlerMap({
-    required VoidCallback onToNext,
-    required VoidCallback onToPrev,
-    required VoidCallback onToLeft,
-    required VoidCallback onToRight,
-    required VoidCallback onBack,
-    required VoidCallback onToggleMenu,
-    required VoidCallback onToggleFirstPageAlone,
-    required VoidCallback onToggleFullScreen,
-  }) {
-    final Map<ReadAction, VoidCallback> callbacks = _buildCallbackMap(
-      onToNext: onToNext,
-      onToPrev: onToPrev,
-      onToLeft: onToLeft,
-      onToRight: onToRight,
-      onBack: onBack,
-      onToggleMenu: onToggleMenu,
-      onToggleFirstPageAlone: onToggleFirstPageAlone,
-      onToggleFullScreen: onToggleFullScreen,
-    );
-
+  Map<LogicalKeyboardKey, VoidCallback> buildHandlerMap(Map<ReadAction, VoidCallback> callbacks) {
     final Map<LogicalKeyboardKey, VoidCallback> result = {};
     for (final MapEntry<ReadAction, List<ReadActionBinding?>> entry in bindings.entries) {
       for (final ReadActionBinding? b in entry.value) {
-        if (b == null || !b.isKeyboard) continue;
+        if (b == null || !b.isKeyboard) {
+          continue;
+        }
         final LogicalKeyboardKey? key = b.logicalKey;
-        if (key != null) result[key] = callbacks[entry.key]!;
+        final handler = callbacks[entry.key];
+        if (key != null && handler != null) {
+          result[key] = handler;
+        }
       }
     }
     return result;
   }
 
   /// Mouse handler map for [EHMouseButtonListener].
-  Map<int, VoidCallback> buildMouseHandlerMap({
-    required VoidCallback onToNext,
-    required VoidCallback onToPrev,
-    required VoidCallback onToLeft,
-    required VoidCallback onToRight,
-    required VoidCallback onBack,
-    required VoidCallback onToggleMenu,
-    required VoidCallback onToggleFirstPageAlone,
-    required VoidCallback onToggleFullScreen,
-  }) {
-    final Map<ReadAction, VoidCallback> callbacks = _buildCallbackMap(
-      onToNext: onToNext,
-      onToPrev: onToPrev,
-      onToLeft: onToLeft,
-      onToRight: onToRight,
-      onBack: onBack,
-      onToggleMenu: onToggleMenu,
-      onToggleFirstPageAlone: onToggleFirstPageAlone,
-      onToggleFullScreen: onToggleFullScreen,
-    );
-
+  Map<int, VoidCallback> buildMouseHandlerMap(Map<ReadAction, VoidCallback> callbacks) {
     final Map<int, VoidCallback> result = {};
     for (final MapEntry<ReadAction, List<ReadActionBinding?>> entry in bindings.entries) {
       for (final ReadActionBinding? b in entry.value) {
-        if (b == null) continue;
+        if (b == null) {
+          continue;
+        }
         final int? button = b.mouseButton;
-        if (button != null) result[button] = callbacks[entry.key]!;
+        final handler = callbacks[entry.key];
+        if (button != null && handler != null) {
+          result[button] = handler;
+        }
       }
     }
     return result;
   }
 
-  Map<ReadAction, VoidCallback> _buildCallbackMap({
-    required VoidCallback onToNext,
-    required VoidCallback onToPrev,
-    required VoidCallback onToLeft,
-    required VoidCallback onToRight,
-    required VoidCallback onBack,
-    required VoidCallback onToggleMenu,
-    required VoidCallback onToggleFirstPageAlone,
-    required VoidCallback onToggleFullScreen,
-  }) {
-    return {
-      ReadAction.toNext: onToNext,
-      ReadAction.toPrev: onToPrev,
-      ReadAction.toLeft: onToLeft,
-      ReadAction.toRight: onToRight,
-      ReadAction.back: onBack,
-      ReadAction.toggleMenu: onToggleMenu,
-      ReadAction.toggleFirstPageAlone: onToggleFirstPageAlone,
-      ReadAction.toggleFullScreen: onToggleFullScreen,
-    };
-  }
 }
 

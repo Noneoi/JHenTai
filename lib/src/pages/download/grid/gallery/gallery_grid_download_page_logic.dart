@@ -6,6 +6,7 @@ import 'package:jhentai/src/extension/get_logic_extension.dart';
 import 'package:jhentai/src/mixin/scroll_to_top_logic_mixin.dart';
 import 'package:jhentai/src/mixin/scroll_to_top_state_mixin.dart';
 import 'package:jhentai/src/mixin/update_global_gallery_status_logic_mixin.dart';
+import 'package:jhentai/src/model/gallery_read_progress.dart';
 import 'package:jhentai/src/model/gallery_url.dart';
 import 'package:jhentai/src/pages/details/details_page_logic.dart';
 import 'package:jhentai/src/pages/download/mixin/basic/multi_select/multi_select_download_page_logic_mixin.dart';
@@ -55,6 +56,13 @@ class GalleryGridDownloadPageLogic extends GetxController
   }
 
   @override
+  void setReadStatusFilter(GalleryReadStatus? status) {
+    if (!state.inEditMode) {
+      super.setReadStatusFilter(status);
+    }
+  }
+
+  @override
   void enterGroup(String group) {
     if (!usesMacosDownloadSelection) {
       super.enterGroup(group);
@@ -86,8 +94,9 @@ class GalleryGridDownloadPageLogic extends GetxController
 
   @override
   void handleRemoveItem(GalleryDownloadInfo gallery, bool deleteImages, BuildContext context) async {
+    final isInScope = captureGalleryItemScope(gallery);
     bool confirmed = await confirmDestructiveAction(title: deleteImages ? 'deleteTaskAndImages'.tr + '?' : 'deleteTask'.tr + '?');
-    if (!confirmed) {
+    if (!confirmed || !isInScope() || !context.mounted) {
       return;
     }
 
@@ -101,7 +110,7 @@ class GalleryGridDownloadPageLogic extends GetxController
           content: 'deleteUpdatingDependentHint'.tr,
         ),
       );
-      if (result == null || !result) {
+      if (result != true || !isInScope()) {
         return;
       }
     }
@@ -119,7 +128,7 @@ class GalleryGridDownloadPageLogic extends GetxController
   @override
   void toggleEditMode() {
     if (!gridBasePageState.inEditMode) {
-      if (usesMacosDownloadSelection && !state.isAtRoot && statusFilter != null) {
+      if (usesMacosDownloadSelection && !state.isAtRoot && hasActiveGalleryFilter) {
         return;
       }
       exitSelectMode();
@@ -142,7 +151,7 @@ class GalleryGridDownloadPageLogic extends GetxController
 
   @override
   Future<void> saveGalleryOrderAfterDrag(int beforeIndex, int afterIndex) async {
-    if (usesMacosDownloadSelection && statusFilter != null) {
+    if (usesMacosDownloadSelection && hasActiveGalleryFilter) {
       return;
     }
     List<GalleryDownloadInfo> galleries = state.currentGalleryObjects.cast();

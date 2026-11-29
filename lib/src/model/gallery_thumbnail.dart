@@ -1,21 +1,29 @@
+import 'gallery_image_page_url.dart';
+
 class GalleryThumbnail {
   String href;
 
   /// when user use MPV, replace it with normal href
   /// https://e-hentai.org/mpv/3114482/05db553d1f/#page1
-  String replacedMPVHref(int pageNo) {
-    if (originImageHash == null) {
-      return href;
+  String replacedMPVHref(int pageNo, {String? galleryUrl}) {
+    if (href.startsWith('/') && galleryUrl != null) {
+      final gallery = Uri.parse(galleryUrl);
+      return pageUrl(pageNo, relativeToEH: gallery.host == 'e-hentai.org')?.url ?? gallery.resolve(href).toString();
     }
-    RegExpMatch? match = RegExp(r'(.+?)/mpv/(.+?)/').firstMatch(href);
-    if (match == null) {
-      return href;
+    return href.contains('/mpv/') ? pageUrl(pageNo)?.url ?? href : href;
+  }
+
+  GalleryImagePageUrl? pageUrl(int pageNo, {bool relativeToEH = true}) {
+    final direct = GalleryImagePageUrl.fromHref(href, relativeToEH: relativeToEH);
+    if (direct != null) {
+      return direct.pageNo == pageNo ? direct : null;
     }
-
-    String prefix = match.group(1)!;
-    String gid = match.group(2)!;
-
-    return '$prefix/s/${originImageHash!.substring(0, 10)}/$gid-$pageNo';
+    final mpv = GalleryImagePageUrl.mpvPage(href, relativeToEH: relativeToEH);
+    final token = GalleryImagePageUrl.tokenFromHash(originImageHash);
+    if (mpv == null || mpv.pageNo != pageNo || token == null) {
+      return null;
+    }
+    return GalleryImagePageUrl(isEH: mpv.isEH, gid: mpv.gid, imageToken: token, pageNo: pageNo);
   }
 
   /// displayed when set cookie [datatags = 1]
