@@ -27,8 +27,25 @@ import '../../watched/watched_page_logic.dart';
 class MobileLayoutPageV2State with DoubleTapToRefreshStateMixin {
   late final List<TabBarIcon> icons;
 
-  int selectedDrawerTabIndex = 0;
-  int selectedNavigationIndex = 0;
+  final ranklistTabSelected = ValueNotifier(false);
+  int _selectedDrawerTabIndex = 0;
+  int _selectedNavigationIndex = 0;
+
+  int get selectedDrawerTabIndex => _selectedDrawerTabIndex;
+  set selectedDrawerTabIndex(int index) {
+    _selectedDrawerTabIndex = index;
+    _updateRanklistSelection();
+  }
+
+  int get selectedNavigationIndex => _selectedNavigationIndex;
+  set selectedNavigationIndex(int index) {
+    _selectedNavigationIndex = index;
+    _updateRanklistSelection();
+  }
+
+  void _updateRanklistSelection() {
+    ranklistTabSelected.value = selectedNavigationIndex == 0 && icons[selectedDrawerTabIndex].routeName == Routes.ranklist;
+  }
 
   ScrollController scrollController = ScrollController();
 
@@ -76,7 +93,7 @@ class MobileLayoutPageV2State with DoubleTapToRefreshStateMixin {
         page: () => RanklistPage(
           showMenuButton: true,
           showTitle: true,
-          isActive: selectedNavigationIndex == 0 && icons[selectedDrawerTabIndex].routeName == Routes.ranklist,
+          tabSelected: ranklistTabSelected,
         ),
         scrollController: () => Get.find<RanklistPageLogic>().scroll2TopState.scrollController,
         shouldRender: false,

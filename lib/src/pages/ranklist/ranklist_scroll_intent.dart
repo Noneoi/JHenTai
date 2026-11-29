@@ -1,13 +1,14 @@
 import 'dart:async';
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../../widget/loading_state_indicator.dart';
 import 'ranklist_page_logic.dart';
 import 'ranklist_page_state.dart';
 
-/// A drag (including its fling) or one burst of wheel events can request one more screen.
+/// One drag, wheel burst or key press can request one more screen.
 class RanklistScrollIntent extends StatefulWidget {
   const RanklistScrollIntent({super.key, required this.logic, required this.owner, required this.child});
 
@@ -19,17 +20,20 @@ class RanklistScrollIntent extends StatefulWidget {
   State<RanklistScrollIntent> createState() => _RanklistScrollIntentState();
 }
 
+enum _ScrollInput { drag, wheel, keyboard }
+
 class _RanklistScrollIntentState extends State<RanklistScrollIntent> {
   Timer? _wheelIdle;
-  bool _dragging = false;
-  bool _wheelDown = false;
+  _ScrollInput? _input;
   int _gesture = 0;
   int? _revision;
+
+  bool get _needsIntent => widget.logic.state.filters.isNotEmpty || widget.logic.automaticLoadPaused;
 
   void _beginGesture() {
     final state = widget.logic.state;
     _gesture++;
-    if (state.filters.isEmpty && widget.logic.automaticLoadPausedByRules) {
+    if (state.filters.isEmpty && widget.logic.automaticLoadPaused) {
       _revision = state.filterRevision;
       return;
     }
@@ -66,25 +70,51 @@ class _RanklistScrollIntentState extends State<RanklistScrollIntent> {
   }
 
   void _onPointerSignal(PointerSignalEvent event) {
-    if (event is! PointerScrollEvent || event.scrollDelta.dy == 0 || (widget.logic.state.filters.isEmpty && !widget.logic.automaticLoadPausedByRules)) {
+    if (event is! PointerScrollEvent || event.scrollDelta.dy == 0 || !_needsIntent) {
       return;
     }
     if (_wheelIdle == null) {
       _beginGesture();
     }
-    _dragging = false;
-    _wheelDown = event.scrollDelta.dy > 0;
+    _input = event.scrollDelta.dy > 0 ? _ScrollInput.wheel : null;
     _wheelIdle?.cancel();
     // The desktop wheel controller animates for 200 ms after its last event.
     _wheelIdle = Timer(const Duration(milliseconds: 250), () {
       _wheelIdle = null;
-      _wheelDown = false;
+      _input = null;
       _revision = null;
     });
     final controller = widget.logic.state.scrollController;
-    if (_wheelDown && controller.hasClients) {
+    if (_input == _ScrollInput.wheel && controller.positions.length == 1) {
       _atEnd(controller.position);
     }
+  }
+
+  KeyEventResult _onKeyEvent(FocusNode node, KeyEvent event) {
+    const down = SingleActivator(LogicalKeyboardKey.pageDown);
+    const lineDown = SingleActivator(LogicalKeyboardKey.arrowDown, meta: true);
+    final keyboard = HardwareKeyboard.instance;
+    if (_needsIntent && (down.accepts(event, keyboard) || lineDown.accepts(event, keyboard))) {
+      final focus = FocusManager.instance.primaryFocus?.context;
+      final position = focus == null ? null : Scrollable.maybeOf(focus)?.position;
+      if (position != null && widget.logic.state.scrollController.positions.contains(position) && focus!.findAncestorStateOfType<EditableTextState>() == null) {
+        _wheelIdle?.cancel();
+        _wheelIdle = null;
+        if (event is KeyDownEvent) {
+          _beginGesture();
+        }
+        _input = _ScrollInput.keyboard;
+        _atEnd(position);
+        // A focused control may consume the key without moving the list.
+        scheduleMicrotask(() {
+          if (mounted && _input == _ScrollInput.keyboard && !position.isScrollingNotifier.value) {
+            _input = null;
+          }
+        });
+      }
+    }
+    // Let Flutter's ScrollAction perform the usual keyboard movement.
+    return KeyEventResult.ignored;
   }
 
   bool _onScroll(ScrollNotification notification) {
@@ -94,13 +124,15 @@ class _RanklistScrollIntentState extends State<RanklistScrollIntent> {
     if (notification is ScrollStartNotification && notification.dragDetails != null) {
       _wheelIdle?.cancel();
       _wheelIdle = null;
-      _wheelDown = false;
-      _dragging = true;
+      _input = _ScrollInput.drag;
       _beginGesture();
-    } else if (notification is ScrollEndNotification && _dragging) {
-      _dragging = false;
-      _revision = null;
-    } else if (_dragging || _wheelDown) {
+    } else if (notification is ScrollEndNotification && _input != _ScrollInput.wheel) {
+      if (_input == _ScrollInput.drag) {
+        _revision = null;
+      }
+      // A held scroll key may move the same gesture again after the animation ends.
+      _input = null;
+    } else if (_input != null) {
       final delta = switch (notification) {
         ScrollUpdateNotification() => notification.scrollDelta ?? 0,
         OverscrollNotification() => notification.overscroll,
@@ -120,8 +152,12 @@ class _RanklistScrollIntentState extends State<RanklistScrollIntent> {
   }
 
   @override
-  Widget build(BuildContext context) => Listener(
-        onPointerSignal: _onPointerSignal,
-        child: NotificationListener<ScrollNotification>(onNotification: _onScroll, child: widget.child),
+  Widget build(BuildContext context) => Focus(
+        canRequestFocus: false,
+        onKeyEvent: _onKeyEvent,
+        child: Listener(
+          onPointerSignal: _onPointerSignal,
+          child: NotificationListener<ScrollNotification>(onNotification: _onScroll, child: widget.child),
+        ),
       );
 }

@@ -26,7 +26,13 @@ import '../../watched/watched_page_logic.dart';
 class DesktopLayoutPageState with DoubleTapToRefreshStateMixin {
   late final List<TabBarIcon> icons;
 
-  int selectedTabIndex = 0;
+  final ranklistTabSelected = ValueNotifier(false);
+  int _selectedTabIndex = 0;
+  int get selectedTabIndex => _selectedTabIndex;
+  set selectedTabIndex(int index) {
+    _selectedTabIndex = index;
+    ranklistTabSelected.value = icons[index].routeName == Routes.ranklist;
+  }
 
   /// selectedTabIndex in [shouldRender] icons
   int get selectedTabOrder => icons.where((icon) => icon.shouldRender).toList().indexWhere((icon) => icon.name == icons[selectedTabIndex].name);
@@ -69,7 +75,7 @@ class DesktopLayoutPageState with DoubleTapToRefreshStateMixin {
         routeName: Routes.ranklist,
         selectedIcon: const Icon(Icons.bar_chart_rounded, shadows: [Shadow(blurRadius: 2)]),
         unselectedIcon: const Icon(Icons.bar_chart_outlined),
-        page: () => RanklistPage(isActive: icons[selectedTabIndex].routeName == Routes.ranklist),
+        page: () => RanklistPage(tabSelected: ranklistTabSelected),
         scrollController: () => Get.find<RanklistPageLogic>().state.scrollController,
         shouldRender: false,
       ),

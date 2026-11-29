@@ -45,7 +45,7 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
   Completer<void>? _blockRulesReady;
   StreamSubscription<GalleryBlockFilter>? _blockRuleUpdates;
   GalleryBlockFilter? _galleryBlockFilter;
-  bool _automaticLoadPausedByRules = false;
+  bool _automaticLoadPaused = false;
 
   CancelToken? _scan;
   int? _matchesBeforeFill;
@@ -65,7 +65,7 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
   DateTime? get ranklistCooldownUntil => ehRequest.ranklistCooldownUntil;
   DateTime get ranklistNow => DateTime.now();
 
-  bool get automaticLoadPausedByRules => _automaticLoadPausedByRules;
+  bool get automaticLoadPaused => _automaticLoadPaused;
 
   @override
   bool get useSearchConfig => false;
@@ -236,7 +236,7 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
     if ((owner != null && !identical(owner, _visibleOwner)) ||
         (revision != null && revision != state.filterRevision) ||
         state.filters.isNotEmpty ||
-        _automaticLoadPausedByRules ||
+        _automaticLoadPaused ||
         state.loadingState != LoadingState.idle) {
       return;
     }
@@ -248,8 +248,8 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
   }
 
   Future<void> resumeUnfilteredRanklist(Object owner, int revision) async {
-    if (_automaticLoadPausedByRules && identical(owner, _visibleOwner) && state.filterRevision == revision && _canBrowse) {
-      _automaticLoadPausedByRules = false;
+    if (_automaticLoadPaused && identical(owner, _visibleOwner) && state.filterRevision == revision && _canBrowse) {
+      _automaticLoadPaused = false;
       await handleAutomaticLoadMore(owner: owner, revision: revision);
     }
   }
@@ -363,6 +363,10 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
 
   void _suspendBrowsing() {
     _viewportDemandPending = false;
+    // Rebuilding the last cached card on return must not enqueue another page.
+    if (_browsingPages.isNotEmpty) {
+      _automaticLoadPaused = true;
+    }
     state.filterRevision++;
     _cancelScan();
     final request = _navigation;
@@ -393,7 +397,7 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
     _cache = RanklistPageCache();
     _browsingPages.clear();
     _showAllCachedPages = false;
-    _automaticLoadPausedByRules = false;
+    _automaticLoadPaused = false;
     _failedJump = null;
     state.loadingState = LoadingState.idle;
     state.refreshState = LoadingState.idle;
@@ -455,7 +459,7 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
       _settleLoadingState();
       _settleFilterStatus();
       if (explicit && state.filterRevision == revision) {
-        _automaticLoadPausedByRules = false;
+        _automaticLoadPaused = false;
       }
       if ((refresh || action == _RanklistNavigation.initial) && explicit && state.filterRevision == revision) {
         _viewportDemandPending = state.filters.isNotEmpty;
@@ -636,7 +640,7 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
       return;
     }
     // A smaller projection can bring the last row into view without a scroll.
-    _automaticLoadPausedByRules = true;
+    _automaticLoadPaused = true;
     _viewportDemandPending = false;
     state.filterRevision++;
     _cancelScan();

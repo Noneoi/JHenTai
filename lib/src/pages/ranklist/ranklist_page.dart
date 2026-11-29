@@ -17,11 +17,12 @@ import 'ranklist_scroll_intent.dart';
 import 'ranklist_filter_bar.dart';
 
 class RanklistPage extends BasePage<RanklistPageLogic, RanklistPageState> {
-  final bool isActive;
+  /// Null when the ranking is a route of its own.
+  final ValueListenable<bool>? tabSelected;
 
   const RanklistPage({
     Key? key,
-    this.isActive = true,
+    this.tabSelected,
     bool showMenuButton = false,
     bool showTitle = false,
     bool showScroll2TopButton = true,
@@ -134,6 +135,12 @@ class _MacRanklistState extends State<_MacRanklist> {
   RanklistPageState get state => logic.state;
 
   @override
+  void initState() {
+    super.initState();
+    widget.page.tabSelected?.addListener(_syncVisibility);
+  }
+
+  @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     final route = ModalRoute.of(context);
@@ -152,11 +159,16 @@ class _MacRanklistState extends State<_MacRanklist> {
   @override
   void didUpdateWidget(_MacRanklist oldWidget) {
     super.didUpdateWidget(oldWidget);
-    _syncVisibility();
+    if (oldWidget.page.tabSelected != widget.page.tabSelected) {
+      oldWidget.page.tabSelected?.removeListener(_syncVisibility);
+      widget.page.tabSelected?.addListener(_syncVisibility);
+      _syncVisibility();
+    }
   }
 
   void _syncVisibility() {
-    final visible = widget.page.isActive && _pageVisible;
+    // A queued send can be due before Flutter rebuilds the newly selected tab.
+    final visible = (widget.page.tabSelected?.value ?? true) && _pageVisible;
     if (_visible == visible) {
       return;
     }
@@ -175,6 +187,7 @@ class _MacRanklistState extends State<_MacRanklist> {
 
   @override
   void dispose() {
+    widget.page.tabSelected?.removeListener(_syncVisibility);
     _unwatchRoute?.call();
     logic.setRanklistVisibility(_owner, visible: false);
     super.dispose();
@@ -197,7 +210,7 @@ class _MacRanklistState extends State<_MacRanklist> {
             global: false,
             id: logic.scanProgressId,
             builder: (_) => TickerMode(
-              enabled: page.isActive,
+              enabled: page.tabSelected?.value ?? true,
               child: RanklistScanStatus(logic: logic, owner: _owner, maxHeight: constraints.maxHeight * 0.45),
             ),
           ),

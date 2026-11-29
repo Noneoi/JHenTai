@@ -82,7 +82,9 @@ void main() {
       await pumpRankFrames(tester);
       expect(logic.requests, [(RanklistType.day, 0)]);
 
-      final point = tester.getCenter(find.byType(CustomScrollView).first);
+      final cardTitle = rankLabel(1).hitTestable();
+      expect(cardTitle, findsOneWidget);
+      final point = tester.getCenter(cardTitle);
       Future<void> scrollWheel() async {
         await tester.sendEventToBinding(PointerScrollEvent(position: point, scrollDelta: const Offset(0, 1600), kind: PointerDeviceKind.mouse));
         await tester.pump(const Duration(milliseconds: 40));
@@ -107,6 +109,48 @@ void main() {
       expect(logic.requests.map((r) => r.$2), [0, 1, 2, 3, 4, 5, 6]);
     }, variant: macOS);
   }
+
+  testWidgets('Page Down in the result list can start one round per key press', (tester) async {
+    final logic =
+        await pumpRanklistFixture(tester, fixture: FixtureRanklistLogic(pageCount: 12, rowsOnPage: (_, page) => _rows(page, matches: page == 0 ? 5 : 0)));
+    await submitRankFilter(tester, 'Atlas');
+    expect(logic.requests.map((r) => r.$2), [0]);
+    final position = logic.state.scrollController.position;
+    position.jumpTo(position.maxScrollExtent);
+    await pumpRankFrames(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
+    await pumpRankFrames(tester);
+    expect(logic.requests.map((r) => r.$2), [0], reason: 'The filter editor still has keyboard focus');
+    position.jumpTo(0);
+    await pumpRankFrames(tester);
+    final gear = tester.widget<IconButton>(find.widgetWithIcon(IconButton, Icons.settings_outlined));
+    bool gearFocused() => FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<IconButton>() == gear;
+    for (var i = 0; i < 20 && !gearFocused(); i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+    }
+    expect(gearFocused(), isTrue);
+    expect(position.extentAfter, greaterThan(1));
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.pageDown);
+    await pumpRankFrames(tester);
+    expect(position.extentAfter, greaterThan(1));
+    expect(logic.requests.map((r) => r.$2), [0]);
+    await tester.sendKeyRepeatEvent(LogicalKeyboardKey.pageDown);
+    await pumpRankFrames(tester);
+    expect(logic.requests.map((r) => r.$2), [0, 1, 2, 3]);
+    for (var i = 0; i < 4; i++) {
+      await tester.sendKeyRepeatEvent(LogicalKeyboardKey.pageDown);
+      await pumpRankFrames(tester);
+    }
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.pageDown);
+    expect(position.extentBefore, greaterThan(0));
+    expect(position.extentAfter, lessThanOrEqualTo(1));
+    expect(logic.requests.map((r) => r.$2), [0, 1, 2, 3]);
+    await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
+    await pumpRankFrames(tester);
+    expect(logic.requests.map((r) => r.$2), [0, 1, 2, 3, 4, 5, 6]);
+    await tester.pumpAndSettle();
+  }, variant: macOS);
 
   testWidgets('a second screen stops as soon as its additional local matches fill it', (tester) async {
     final logic = await pumpRanklistFixture(tester,
@@ -307,13 +351,13 @@ void main() {
       } else if (departure == 'narrow drawer') {
         mobileLogic.handleTapTabBarButtonByRouteName(Routes.dashboard);
       } else if (departure == 'narrow bottom bar') {
-        await tapRankControl(tester, find.byIcon(Icons.settings));
+        await tester.tap(find.descendant(of: find.byType(NavigationBar), matching: find.byIcon(Icons.settings)).hitTestable());
       } else {
         final nav = departure == 'left route' ? Get.nestedKey(left)!.currentState! : Get.key.currentState!;
         nav.push<void>(MaterialPageRoute(builder: (_) => const Scaffold(body: Text('Covering page'))));
       }
-      await pumpRankFrames(tester);
       expect(pending!.isCancelled, isTrue);
+      await pumpRankFrames(tester);
       expect(logic.state.filterStatus, RanklistFilterStatus.paused);
       held.complete();
       if (departure == 'desktop tab') {
