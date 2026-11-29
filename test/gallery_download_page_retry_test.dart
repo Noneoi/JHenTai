@@ -113,6 +113,7 @@ void main() {
     expect(await newStage.readAsBytes(), [9]);
     expect(await oldStage.readAsBytes(), [1, 2, 3]);
     expect(FileUtil.isJHenTaiFile(newStage), isFalse);
+    expect(FileUtil.isJHenTaiFile(File(path.join(newStage.parent.path, '._${path.basename(newStage.path)}'))), isFalse);
     expect(FileUtil.isJHenTaiFile(target), isTrue);
     expect((await GalleryImageDao.selectImagesByGalleryId(10)).last.downloadStatusIndex, DownloadStatus.downloading.index);
     expect(fixture.service.galleryDownloadInfos[10]!.downloadProgress.curCount, 1);

@@ -23,7 +23,7 @@ class FileUtil {
 
   static bool isJHenTaiFile(File file) {
     final name = basename(file.path);
-    if (name.startsWith(galleryDownloadStagingPrefix) && name.endsWith('.part')) {
+    if (name.endsWith('.part') && (name.startsWith(galleryDownloadStagingPrefix) || name.startsWith('._$galleryDownloadStagingPrefix'))) {
       return false;
     }
     return name == '.nomedia' || _galleryPathPattern.hasMatch(file.parent.path) || _archivePathPattern.hasMatch(file.parent.path);
