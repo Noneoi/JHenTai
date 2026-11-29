@@ -648,6 +648,10 @@ class ru_RU {
       /// download page
       'local': 'Локально',
       'reDownload': 'Перекачать',
+      'retryDownloadPage': 'Повторить загрузку',
+      'downloadPageRetrying': 'Повторная попытка…',
+      'downloadPageRetryQueued': 'Страница @page в очереди на повторную загрузку',
+      'downloadPageUnavailable': 'Загрузка страницы недоступна',
       'galleryItemActions': 'Действия для «@title»',
       'galleryRepairMenu': 'Проверить и восстановить страницы…',
       'galleryRepairTitle': 'Проверка файлов страниц',

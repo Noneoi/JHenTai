@@ -74,6 +74,7 @@ void main() {
         Get.toNamed<void>('/read',
             arguments: ReadPageInfo(
               mode: mode,
+              downloadGallery: mode == ReadMode.downloaded ? galleryDownloadService.galleryDownloadInfos[gid] : null,
               gid: gid,
               token: '0123456789',
               galleryTitle: 'Reader fixture',

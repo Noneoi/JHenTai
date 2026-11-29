@@ -1,5 +1,3 @@
-import 'dart:math';
-
 import 'package:extended_image/extended_image.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
@@ -18,6 +16,7 @@ import '../../../../widget/loading_state_indicator.dart';
 import '../../read_page_logic.dart';
 import '../../read_page_state.dart';
 import 'base_layout_logic.dart';
+import 'download_page_placeholder.dart';
 import 'reader_viewport.dart';
 
 class ScrollOffsetToScrollController extends ScrollController {
@@ -265,23 +264,18 @@ abstract class BaseLayout extends StatelessWidget {
     return GetBuilder<GalleryDownloadService>(
       id: '${galleryDownloadService.downloadImageId}::${readPageState.readPageInfo.gid}::$index',
       builder: (_) {
-        /// step 1: wait for parsing image's href for this image. But if image's url has been parsed,
-        /// we don't need to wait parsing thumbnail.
-        if (readPageState.thumbnails[index] == null && readPageState.images[index] == null) {
-          return _buildWaitParsingHrefsIndicator(context, index);
+        if (readPageState.readPageInfo.mode == ReadMode.downloaded &&
+            (readPageState.currentDownload == null || readPageState.images[index]?.downloadStatus != DownloadStatus.downloaded)) {
+          return SizedBox.fromSize(
+            size: logic.getPlaceHolderSize(index),
+            child: DownloadPagePlaceholder(reader: readPageState, index: index),
+          );
         }
 
-        /// step 2: wait for parsing image's url.
-        if (readPageState.images[index] == null) {
-          return _buildWaitParsingUrlIndicator(context, index);
-        }
-
-        /// step 3: check if we are using super resolution
         if (logic.readPageState.useSuperResolution) {
           return _buildLocalSuperResolutionImage(context, index);
         }
 
-        /// step 4: wait for downloading or display it
         return _buildLocalImage(context, index);
       },
     );
@@ -319,45 +313,6 @@ abstract class BaseLayout extends StatelessWidget {
     );
   }
 
-  /// wait for [GalleryDownloadService] to parse image href in local mode
-  Widget _buildWaitParsingHrefsIndicator(BuildContext context, int index) {
-    DownloadStatus downloadStatus = galleryDownloadService.galleryDownloadInfos[readPageState.readPageInfo.gid]!.downloadProgress.downloadStatus;
-    Size placeHolderSize = logic.getPlaceHolderSize(index);
-
-    return SizedBox(
-      height: placeHolderSize.height,
-      width: placeHolderSize.width,
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          if (downloadStatus == DownloadStatus.downloading) const CircularProgressIndicator(),
-          if (downloadStatus == DownloadStatus.paused) const Icon(Icons.pause_circle_outline, color: UIConfig.readPageButtonColor),
-          Text(downloadStatus == DownloadStatus.downloading ? 'parsingPage'.tr : 'paused'.tr).marginOnly(top: 8),
-          Text((index + 1).toString()).marginOnly(top: 4),
-        ],
-      ),
-    );
-  }
-
-  /// wait for [GalleryDownloadService] to parse image url in local mode
-  Widget _buildWaitParsingUrlIndicator(BuildContext context, int index) {
-    DownloadStatus downloadStatus = galleryDownloadService.galleryDownloadInfos[readPageState.readPageInfo.gid]!.downloadProgress.downloadStatus;
-    Size placeHolderSize = logic.getPlaceHolderSize(index);
-    return SizedBox(
-      height: placeHolderSize.height,
-      width: placeHolderSize.width,
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          if (downloadStatus == DownloadStatus.downloading) const CircularProgressIndicator(),
-          if (downloadStatus == DownloadStatus.paused) const Icon(Icons.pause_circle_outline, color: UIConfig.readPageButtonColor),
-          Text(downloadStatus == DownloadStatus.downloading ? 'parsingURL'.tr : 'paused'.tr).marginOnly(top: 8),
-          Text((index + 1).toString()).marginOnly(top: 4),
-        ],
-      ),
-    );
-  }
-
   Widget _buildLocalImage(BuildContext context, int index) {
     return GestureDetector(
       onLongPressStart: (details) => logic.showLocalImageContextMenu(index, context, position: details.globalPosition),
@@ -367,8 +322,6 @@ abstract class BaseLayout extends StatelessWidget {
         containerWidth: logic.readPageState.imageContainerSizes[index]?.width ?? logic.getPlaceHolderSize(index).width,
         containerHeight: logic.readPageState.imageContainerSizes[index]?.height ?? logic.getPlaceHolderSize(index).height,
         clearMemoryCacheWhenDispose: true,
-        downloadingWidgetBuilder: () => _downloadingWidgetBuilder(index),
-        pausedWidgetBuilder: () => _pausedWidgetBuilder(index),
         loadingWidgetBuilder: () => _loadingWidgetBuilder(context, index),
         failedWidgetBuilder: (state) => _failedWidgetBuilderForLocalMode(index, state),
         completedWidgetBuilder: (state) => _onImageDecoded(index, state),
@@ -376,39 +329,6 @@ abstract class BaseLayout extends StatelessWidget {
         animateOnlyWhenVisible: true,
         maxBytes: readSetting.enableMaxImageKilobyte.isTrue ? readSetting.maxImageKilobyte.toInt() * 1024 : null,
       ),
-    );
-  }
-
-  /// downloading for local mode
-  Widget _downloadingWidgetBuilder(int index) {
-    return GetBuilder<GalleryDownloadService>(
-      id: '${galleryDownloadService.galleryDownloadSpeedComputerId}::${readPageState.readPageInfo.gid}',
-      builder: (_) {
-        GalleryDownloadSpeedComputer speedComputer = galleryDownloadService.galleryDownloadInfos[readPageState.readPageInfo.gid]!.speedComputer;
-        int downloadedBytes = speedComputer.imageDownloadedBytes[index];
-        int totalBytes = speedComputer.imageTotalBytes[index];
-
-        return Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            CircularProgressIndicator(value: max(downloadedBytes / totalBytes, 0.01)),
-            Text('downloading'.tr).marginOnly(top: 8),
-            Text((index + 1).toString()),
-          ],
-        );
-      },
-    );
-  }
-
-  /// paused for local mode
-  Widget _pausedWidgetBuilder(int index) {
-    return Column(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        const Icon(Icons.pause_circle_outline, color: UIConfig.readPageButtonColor),
-        Text('paused'.tr).marginOnly(top: 8),
-        Text((index + 1).toString()),
-      ],
     );
   }
 

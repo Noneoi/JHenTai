@@ -31,33 +31,22 @@ class ReadPageState with ScrollStatusListerState {
     focusNode.dispose();
   }
 
+  GalleryDownloadInfo? get downloadGallery => readPageInfo.mode == ReadMode.downloaded ? readPageInfo.downloadGallery : null;
+
+  /// Deleting and adding the same GID creates a different download task.
+  GalleryDownloadInfo? get currentDownload {
+    final gallery = downloadGallery;
+    return gallery != null && identical(galleryDownloadService.galleryDownloadInfos[readPageInfo.gid], gallery) ? gallery : null;
+  }
+
   /// property used for parsing and loading
   int thumbnailsCountPerPage = SiteSetting.thumbnailsCountPerPage.value;
   late List<GalleryThumbnail?> thumbnails;
 
-  /// Backing field for [images] in modes that own their list (online /
-  /// archive / local). Downloaded mode reads directly from the service's
-  /// resident [GalleryDownloadInfo.images] via the [images] getter, so
-  /// mutations (parse / download / evict) flow through without snapshot
-  /// re-sync.
-  late List<GalleryImage?> _images;
+  late List<GalleryImage?> _images = List.filled(readPageInfo.pageCount, null);
 
-  /// Image access for the read page.
-  ///
-  /// - Downloaded mode: returns the live [GalleryDownloadInfo.images] list
-  ///   from the download service (or a null-padded fallback when the gallery
-  ///   was evicted / not yet loaded). This is the single source of truth —
-  ///   parse / download / status updates mutate that list in place, so the
-  ///   read page picks them up via GetX update IDs without re-snapshotting.
-  /// - Online / archive / local modes: return [_images], which the read
-  ///   page logic owns and mutates directly.
-  List<GalleryImage?> get images {
-    if (readPageInfo.mode == ReadMode.downloaded) {
-      final GalleryDownloadInfo? info = galleryDownloadService.galleryDownloadInfos[readPageInfo.gid!];
-      return info?.images ?? List<GalleryImage?>.filled(readPageInfo.pageCount, null, growable: true);
-    }
-    return _images;
-  }
+  /// A download reader observes the same task for its whole lifetime.
+  List<GalleryImage?> get images => downloadGallery?.images ?? _images;
 
   /// Write access for online mode (parse / reload). Downloaded mode is
   /// read-only from the read page's perspective — mutations go through
@@ -96,17 +85,6 @@ class ReadPageState with ScrollStatusListerState {
       readPageInfo.currentImageIndex = readPageInfo.currentImageIndex.clamp(0, lastIndex);
     }
     thumbnails = List.generate(readPageInfo.pageCount, (_) => null, growable: true);
-
-    if (readPageInfo.mode == ReadMode.online) {
-      _images = List.generate(readPageInfo.pageCount, (_) => null);
-    }
-
-    if (readPageInfo.mode == ReadMode.downloaded) {
-      /// Caller ([ReadPageLogic.init]) must have called `ensureImagesLoaded()`
-      /// first so the service's [GalleryDownloadInfo.images] is resident.
-      /// The [images] getter reads that list directly — no snapshot.
-      _images = List.generate(readPageInfo.pageCount, (_) => null);
-    }
 
     if (readPageInfo.mode == ReadMode.archive || readPageInfo.mode == ReadMode.local) {
       _images = readPageInfo.images!.cast<GalleryImage?>();

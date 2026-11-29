@@ -28,14 +28,12 @@ Future<ReadPageInfo> buildDownloadedGalleryReadPageInfo(GalleryDownloadInfo gall
     }
   }
 
-  /// Ensure the gallery's image list is resident before entering read
-  /// page — ReadPageState's constructor reads [imageAtSync] synchronously
-  /// to build the initial snapshot. If images has been evicted (gallery
-  /// was fully downloaded), this reloads from DB.
+  // Make this task's image list resident before the reader takes its own retain.
   await gallery.ensureImagesLoaded();
 
   return ReadPageInfo(
     mode: ReadMode.downloaded,
+    downloadGallery: gallery,
     gid: gallery.gid,
     token: gallery.token,
     galleryTitle: gallery.title,

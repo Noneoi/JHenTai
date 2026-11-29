@@ -292,7 +292,7 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
 
   /// Mobile bottom action sheet for downloaded-mode images.
   void showDownloadedMobileBottomMenu(int index, BuildContext context) {
-    if (galleryDownloadService.galleryDownloadInfos[readPageState.readPageInfo.gid]?.imageAtSync(index)?.downloadStatus != DownloadStatus.downloaded) {
+    if (readPageState.currentDownload?.imageAtSync(index)?.downloadStatus != DownloadStatus.downloaded) {
       return;
     }
 
@@ -333,7 +333,7 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
             child: ehActionSheetText('reDownload'.tr),
             onPressed: () {
               backRoute();
-              galleryDownloadService.reDownloadImage(readPageState.readPageInfo.gid!, index);
+              _reDownloadCompletedPage(index);
             },
           ),
         ],
@@ -386,7 +386,7 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
     required BuildContext context,
     required Offset position,
   }) async {
-    if (galleryDownloadService.galleryDownloadInfos[readPageState.readPageInfo.gid]?.imageAtSync(index)?.downloadStatus != DownloadStatus.downloaded) {
+    if (readPageState.currentDownload?.imageAtSync(index)?.downloadStatus != DownloadStatus.downloaded) {
       return;
     }
 
@@ -418,11 +418,18 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
         await saveImageAs(index);
         break;
       case 'redownload':
-        galleryDownloadService.reDownloadImage(readPageState.readPageInfo.gid!, index);
+        _reDownloadCompletedPage(index);
         break;
       case 'open_read_setting':
         readPageLogic.openReadSetting(context);
         break;
+    }
+  }
+
+  void _reDownloadCompletedPage(int index) {
+    final gallery = readPageState.currentDownload;
+    if (gallery != null && gallery.imageAtSync(index)?.downloadStatus == DownloadStatus.downloaded) {
+      galleryDownloadService.reDownloadImage(gallery.gid, index);
     }
   }
 

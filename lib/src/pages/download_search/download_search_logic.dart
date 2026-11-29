@@ -246,19 +246,19 @@ class DownloadSearchLogic extends GetxController with UpdateGlobalGalleryStatusL
   }
 
   Future<void> goToGalleryReadPage(GallerySearchVO gallery) async {
-    if (!galleryDownloadService.containGallery(gallery.gid)) {
+    final download = galleryDownloadService.galleryDownloadInfos[gallery.gid];
+    if (download == null) {
       return;
     }
 
     if (readSetting.useThirdPartyViewer.isTrue && readSetting.thirdPartyViewerPath.value != null) {
-      GalleryDownloadInfo galleryData = galleryDownloadService.galleryDownloadInfos[gallery.gid]!;
-      openThirdPartyViewer(DownloadPathResolver.computeGalleryDownloadAbsolutePath(galleryData.toGalleryDownloadedData()));
+      openThirdPartyViewer(DownloadPathResolver.computeGalleryDownloadAbsolutePath(download.toGalleryDownloadedData()));
     } else {
       String? string = await localConfigService.read(configKey: ConfigEnum.readIndexRecord, subConfigKey: gallery.gid.toString());
       int readIndexRecord = (string == null ? 0 : (int.tryParse(string) ?? 0));
 
       /// Ensure image list is resident before entering read page.
-      await galleryDownloadService.galleryDownloadInfos[gallery.gid]!.ensureImagesLoaded();
+      await download.ensureImagesLoaded();
 
       ReadDirection? readDirection = isWebtoonGalleryFromTagDataList(gallery.tags) ? ReadDirection.top2bottomList : null;
 
@@ -266,13 +266,14 @@ class DownloadSearchLogic extends GetxController with UpdateGlobalGalleryStatusL
         Routes.read,
         arguments: ReadPageInfo(
           mode: ReadMode.downloaded,
+          downloadGallery: download,
           gid: gallery.gid,
           token: gallery.token,
           galleryTitle: gallery.title,
           galleryUrl: gallery.galleryUrl,
           initialIndex: readIndexRecord,
           readProgressRecordStorageKey: gallery.gid.toString(),
-          pageCount: gallery.pageCount,
+          pageCount: download.pageCount,
           useSuperResolution: superResolutionService.get(gallery.gid, SuperResolutionType.gallery) != null,
           readDirection: readDirection,
           adjacentGalleryFinder: (bool next) => findAdjacentDownloadedGallery(gallery.gid, next),

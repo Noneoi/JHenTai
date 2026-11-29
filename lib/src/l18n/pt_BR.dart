@@ -643,6 +643,10 @@ class pt_BR {
       /// download page
       'local': 'Local',
       'reDownload': 'Baixar novamente',
+      'retryDownloadPage': 'Tentar esta página de novo',
+      'downloadPageRetrying': 'Tentando de novo…',
+      'downloadPageRetryQueued': 'Página @page na fila para nova tentativa',
+      'downloadPageUnavailable': 'Download da página indisponível',
       'galleryItemActions': 'Ações para @title',
       'galleryRepairMenu': 'Verificar e reparar páginas…',
       'galleryRepairTitle': 'Verificar arquivos das páginas',

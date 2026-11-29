@@ -642,6 +642,10 @@ class en_US {
       /// download page
       'local': 'Local',
       'reDownload': 'Re-Download',
+      'retryDownloadPage': 'Retry this page',
+      'downloadPageRetrying': 'Retrying…',
+      'downloadPageRetryQueued': 'Page @page queued for retry',
+      'downloadPageUnavailable': 'Page download unavailable',
       'galleryItemActions': 'Actions for @title',
       'galleryRepairMenu': 'Check and repair pages…',
       'galleryRepairTitle': 'Check page files',

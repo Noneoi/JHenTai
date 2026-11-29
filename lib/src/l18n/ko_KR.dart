@@ -642,6 +642,10 @@ class ko_KR {
       /// download page
       'local': '로컬',
       'reDownload': '다시 다운로드',
+      'retryDownloadPage': '이 페이지 재시도',
+      'downloadPageRetrying': '재시도 중…',
+      'downloadPageRetryQueued': '@page페이지를 재시도 대기열에 추가했습니다',
+      'downloadPageUnavailable': '이 페이지를 다운로드할 수 없습니다',
       'galleryItemActions': '@title 메뉴',
       'galleryRepairMenu': '페이지 확인 및 복구…',
       'galleryRepairTitle': '로컬 페이지 파일 확인',

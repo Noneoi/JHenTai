@@ -71,6 +71,7 @@ void main() {
           _FixtureReader(
               readPageInfo: ReadPageInfo(
             mode: mode,
+            downloadGallery: mode == ReadMode.downloaded ? galleryDownloadService.galleryDownloadInfos[77] : null,
             gid: 77,
             token: 'abc',
             galleryTitle: 'Synthetic pages',
@@ -173,6 +174,9 @@ class _ResidentPages extends Fake implements GalleryDownloadInfo {
 
   @override
   final List<GalleryImage?> images;
+
+  @override
+  void retainImages({required String owner}) {}
 
   @override
   GalleryImage? imageAtSync(int serialNo) => images[serialNo];

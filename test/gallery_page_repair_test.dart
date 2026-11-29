@@ -196,6 +196,7 @@ void main() {
     expect(image?.originalImageUrl, '${network.origin}/fullimg.php?page=1');
     final reader = ReadPageState(ReadPageInfo(
       mode: ReadMode.downloaded,
+      downloadGallery: restored,
       gid: _gid,
       galleryTitle: row.title,
       initialIndex: 1,

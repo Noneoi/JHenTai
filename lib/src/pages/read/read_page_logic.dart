@@ -38,7 +38,6 @@ import '../../network/eh_request.dart';
 import '../../routes/routes.dart';
 import '../../service/local_config_service.dart';
 import '../../service/log.dart';
-import '../../service/gallery_download/gallery_images_retainer.dart';
 import '../../service/read_progress_service.dart';
 import '../../setting/preference_setting.dart';
 import '../../setting/read_setting.dart';
@@ -53,7 +52,7 @@ import '../setting/read/setting_read_page.dart';
 import '../setting/read/tap_zone/setting_tap_zone_page.dart';
 import '../setting/keyboard_shortcuts/setting_keyboard_shortcuts_page.dart';
 
-class ReadPageLogic extends GetxController with WidgetsBindingObserver, GalleryImagesRetainer {
+class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   final String pageId = 'pageId';
   final String layoutId = 'layoutId';
   final String onlineImageId = 'onlineImageId';
@@ -136,20 +135,17 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver, GalleryI
 
   bool inited = false;
   Completer<void> delayInitCompleter = Completer<void>();
+  late final _retainedDownload = state.currentDownload;
+
+  @override
+  void onInit() {
+    super.onInit();
+    _retainedDownload?.retainImages(owner: runtimeType.toString());
+  }
 
   @override
   void onReady() {
     super.onReady();
-
-    /// Retain the gallery's image list for the lifetime of the read page.
-    /// The caller (goToReadPage) already ensured [ensureImagesLoaded] so the
-    /// list is resident when [ReadPageState] was constructed; this retain
-    /// keeps it resident even if the download completes mid-read (eviction
-    /// is deferred to our onClose). Online / archive / local modes have no
-    /// service-side list to retain — skip.
-    if (state.readPageInfo.mode == ReadMode.downloaded && state.readPageInfo.gid != null) {
-      retainGalleryImages(state.readPageInfo.gid!);
-    }
 
     WidgetsBinding.instance.addObserver(this);
 
@@ -294,6 +290,7 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver, GalleryI
 
   @override
   void onClose() {
+    _retainedDownload?.releaseImages(owner: runtimeType.toString());
     super.onClose();
 
     WidgetsBinding.instance.removeObserver(this);
@@ -339,10 +336,6 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver, GalleryI
 
       WakelockPlus.disable();
     }
-
-    /// Gallery image retain released by [GalleryImagesRetainer.onClose]
-    /// (super.onClose below). If the gallery is fully downloaded and no
-    /// other consumer holds a retain, the list is evicted there.
 
     Get.delete<VerticalListLayoutLogic>(force: true);
     Get.delete<HorizontalListLayoutLogic>(force: true);

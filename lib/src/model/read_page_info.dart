@@ -1,5 +1,6 @@
 import 'gallery_image.dart';
 
+import '../service/gallery_download/gallery_download_service.dart' show GalleryDownloadInfo;
 import '../setting/read_setting.dart';
 
 enum ReadMode { downloaded, online, archive, local }
@@ -22,6 +23,9 @@ class ReadPageInfo {
 
   /// null for local gallery
   int? gid;
+
+  /// The download task selected by the caller before navigating to the reader.
+  final GalleryDownloadInfo? downloadGallery;
 
   /// null for local gallery
   String? token;
@@ -55,6 +59,7 @@ class ReadPageInfo {
   ReadPageInfo({
     required this.mode,
     this.gid,
+    this.downloadGallery,
     this.token,
     required this.galleryTitle,
     this.galleryUrl,
