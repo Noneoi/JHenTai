@@ -11,18 +11,17 @@ class _StagedGalleryImage {
   final io.File _file;
   final _RepairDirectory? _album;
   final int? _fd;
-  final _RepairFileId? _identity;
   final _RepairFile? _previous;
   final String _name;
   bool _published = false;
 
-  _StagedGalleryImage._(this.root, this.destination, this._name, this._file, this._album, this._fd, this._identity, this._previous);
+  _StagedGalleryImage._(this.root, this.destination, this._name, this._file, this._album, this._fd, this._previous);
 
   static _StagedGalleryImage open(String root, String destination) {
     final name = '${FileUtil.galleryDownloadStagingPrefix}$_session-${_sequence++}.part';
     if (!io.Platform.isMacOS) {
       final file = io.File(path.join(root, name))..createSync(exclusive: true);
-      return _StagedGalleryImage._(root, destination, name, file, null, null, null, null);
+      return _StagedGalleryImage._(root, destination, name, file, null, null, null);
     }
 
     _requireMountedDownloadVolume(root);
@@ -34,10 +33,9 @@ class _StagedGalleryImage {
       if (fd < 0) {
         throw _repairPosix.failure('create temporary gallery image');
       }
-      final identity = _repairPosix.file(fd, regular: true).id;
       // Dio opens a duplicate of our reserved descriptor and can keep its
       // existing asynchronous writer. No pathname under the album is reopened.
-      return _StagedGalleryImage._(root, destination, name, io.File('/dev/fd/$fd'), album, fd, identity, previous);
+      return _StagedGalleryImage._(root, destination, name, io.File('/dev/fd/$fd'), album, fd, previous);
     } catch (_) {
       if (fd >= 0) {
         _repairPosix.close(fd);
@@ -98,6 +96,13 @@ class _StagedGalleryImage {
     }
   }
 
+  bool _ownsEntry(_RepairDirectory album) {
+    final entry = _repairPosix.fileAt(album._fd, _name);
+    // exFAT can assign a different inode when the first bytes are written.
+    // Compare the current entry against the still-open descriptor.
+    return entry != null && entry.id == _repairPosix.file(_fd!, regular: true).id;
+  }
+
   bool publish() {
     final album = _album;
     if (album == null) {
@@ -106,7 +111,7 @@ class _StagedGalleryImage {
     } else {
       final name = path.basename(destination);
       try {
-        if (!isInCurrentAlbum || _repairPosix.fileAt(album._fd, _name)?.id != _identity || _repairPosix.fileAt(album._fd, name) != _previous) {
+        if (!isInCurrentAlbum || !_ownsEntry(album) || _repairPosix.fileAt(album._fd, name) != _previous) {
           return false;
         }
         // An exclusive rename also covers a new page appearing between the
@@ -143,7 +148,7 @@ class _StagedGalleryImage {
           if (_file.existsSync()) {
             _file.deleteSync();
           }
-        } else if (_repairPosix.fileAt(album._fd, _name)?.id == _identity) {
+        } else if (_ownsEntry(album)) {
           album._remove(_name);
         }
       }
