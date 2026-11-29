@@ -511,7 +511,7 @@ class GalleryListDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
           return Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.done, size: 26, color: UIConfig.resumePauseButtonColor(context)),
+              Icon(Icons.done, size: 26, color: UIConfig.resumePauseButtonColor(context), semanticLabel: 'downloaded'.tr),
               buildGalleryMenuButton(gallery),
             ],
           );
@@ -534,6 +534,7 @@ class GalleryListDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
                     : Icons.done,
             size: 26,
             color: UIConfig.resumePauseButtonColor(context),
+            semanticLabel: downloadStatus == DownloadStatus.downloaded ? 'downloaded'.tr : null,
           ),
         );
       },
@@ -545,6 +546,16 @@ class GalleryListDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
       id: '${logic.downloadService.galleryDownloadProgressId}::${gallery.gid}',
       builder: (_) {
         GalleryDownloadProgress downloadProgress = logic.downloadService.galleryDownloadInfos[gallery.gid]!.downloadProgress;
+        if (usesMacosDownloadSelection && downloadProgress.downloadStatus == DownloadStatus.downloaded) {
+          final pageIndex = logic.galleryReadProgress(gallery)?.pageIndex;
+          if (pageIndex == null) {
+            return const SizedBox.shrink();
+          }
+          return Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: GalleryLastReadPage(pageIndex: pageIndex, pageCount: gallery.pageCount, color: UIConfig.downloadPageCardTextColor(context)),
+          );
+        }
         GalleryDownloadSpeedComputer speedComputer = logic.downloadService.galleryDownloadInfos[gallery.gid]!.speedComputer;
         return Column(
           children: [

@@ -63,11 +63,11 @@ class GalleryGridDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
       children: [
         GetBuilder<GalleryGridDownloadPageLogic>(
           id: logic.bodyId,
-          builder: (_) => GalleryDownloadFilterBar(
-            logic: logic,
-            enabled: !state.inEditMode,
-            empty: state.isAtRoot ? logic.filteredGalleries.isEmpty : state.currentGalleryObjects.isEmpty,
-          ),
+          builder: (_) {
+            final group = state.isAtRoot ? null : state.currentGroup;
+            final hasMatches = logic.downloadService.galleries.any((gallery) => (group == null || gallery.group == group) && state.matchesFilters(gallery));
+            return GalleryDownloadFilterBar(logic: logic, enabled: !state.inEditMode, empty: !hasMatches);
+          },
         ),
         Expanded(child: grid),
       ],
@@ -88,7 +88,7 @@ class GalleryGridDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
         builder: (_) => IconButton(
           icon: const Icon(Icons.sort),
           selectedIcon: const Icon(Icons.save),
-          onPressed: usesMacosDownloadSelection && !state.isAtRoot && logic.statusFilter != null ? null : logic.toggleEditMode,
+          onPressed: usesMacosDownloadSelection && !state.isAtRoot && logic.hasActiveGalleryFilter ? null : logic.toggleEditMode,
           isSelected: state.inEditMode,
         ),
       ),
@@ -188,7 +188,9 @@ class GalleryGridDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
       return super.getChildren(context);
     }
 
-    final byGroup = logic.downloadService.galleries.where(state.matchesStatus).groupListsBy((gallery) => gallery.group);
+    final galleries = logic.downloadService.galleries;
+    final matches = logic.hasActiveGalleryFilter ? galleries.where(state.matchesFilters) : galleries;
+    final byGroup = matches.groupListsBy((gallery) => gallery.group);
     return state.allRootGroups.map((groupName) {
       final tile = _buildGroup(context, groupName, state.inEditMode, byGroup[groupName] ?? const []);
       return DraggableGridItem(child: buildGridFocusTarget(tile, tile.onTap), isDraggable: state.inEditMode);
@@ -256,18 +258,31 @@ class GalleryGridDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
           id: '${logic.downloadService.galleryDownloadSuccessId}::${gallery.gid}',
           builder: (_) {
             if (logic.downloadService.galleryDownloadInfos[gallery.gid]?.downloadProgress.downloadStatus == DownloadStatus.downloaded) {
-              if (state.selectedGids.contains(gallery.gid)) {
-                return Stack(
-                  children: [_buildCover(gallery), _buildSelectedIcon()],
-                );
-              }
-              if (!inEditMode && !state.inMultiSelectMode && logic.canCheckPageFiles(gallery)) {
+              if (usesMacosDownloadSelection) {
                 return Stack(
                   fit: StackFit.expand,
                   children: [
                     _buildCover(gallery),
-                    PositionedDirectional(top: 4, end: 4, child: buildGalleryMenuButton(gallery)),
+                    PositionedDirectional(
+                      top: 4,
+                      start: 4,
+                      end: 4,
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Flexible(child: FittedBox(fit: BoxFit.scaleDown, child: _completedBadge(context, gallery))),
+                          if (!inEditMode && !state.inMultiSelectMode && logic.canCheckPageFiles(gallery)) buildGalleryMenuButton(gallery),
+                        ],
+                      ),
+                    ),
+                    if (state.selectedGids.contains(gallery.gid)) _buildSelectedIcon(),
                   ],
+                );
+              }
+              if (state.selectedGids.contains(gallery.gid)) {
+                return Stack(
+                  children: [_buildCover(gallery), _buildSelectedIcon()],
                 );
               }
               return _buildCover(gallery);
@@ -305,6 +320,25 @@ class GalleryGridDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
       onLongPress: inEditMode ? null : (position) => logic.handleLongPressOrSecondaryTapItem(gallery, context, position: position),
       onSecondTap: inEditMode ? null : (position) => logic.handleLongPressOrSecondaryTapItem(gallery, context, position: position),
       onTertiaryTap: inEditMode ? null : () => logic.handleTapTitle(gallery),
+    );
+  }
+
+  Widget _completedBadge(BuildContext context, GalleryDownloadInfo gallery) {
+    final colors = Theme.of(context).colorScheme;
+    final pageIndex = logic.galleryReadProgress(gallery)?.pageIndex;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+      decoration: BoxDecoration(color: colors.surface, borderRadius: BorderRadius.circular(6)),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.done, size: 16, color: colors.onSurface, semanticLabel: 'downloaded'.tr),
+          if (pageIndex != null) ...[
+            const SizedBox(width: 4),
+            GalleryLastReadPage(pageIndex: pageIndex, pageCount: gallery.pageCount, color: colors.onSurface),
+          ],
+        ],
+      ),
     );
   }
 
