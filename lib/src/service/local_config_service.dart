@@ -99,14 +99,17 @@ class LocalConfigService with JHLifeCircleBeanErrorCatch implements JHLifeCircle
 
   /// Read only the requested keys. The composite primary key also covers legacy rows.
   Future<Map<String, String>> readValues(AppDb db, ConfigEnum configKey, Iterable<String> subConfigKeys) async {
-    final table = db.localConfig;
     final values = <String, String>{};
     for (final keys in subConfigKeys.slices(500)) {
-      final query = db.selectOnly(table)
-        ..addColumns([table.subConfigKey, table.value])
-        ..where(table.configKey.equals(configKey.key) & table.subConfigKey.isIn(keys));
-      for (final row in await query.get()) {
-        values[row.read(table.subConfigKey)!] = row.read(table.value)!;
+      final placeholders = List.filled(keys.length, '?').join(', ');
+      final rows = await db.customSelect(
+        'SELECT sub_config_key, value FROM local_config WHERE config_key = ? AND sub_config_key IN ($placeholders)',
+        variables: [Variable(configKey.key), for (final key in keys) Variable(key)],
+      ).get();
+      for (final row in rows) {
+        final value = row.data['value'];
+        // A malformed value still belongs to an existing row.
+        values[row.data['sub_config_key'] as String] = value is String ? value : '';
       }
     }
     return values;
