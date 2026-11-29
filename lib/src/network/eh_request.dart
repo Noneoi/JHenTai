@@ -21,6 +21,7 @@ import 'package:jhentai/src/service/isolate_service.dart';
 import 'package:jhentai/src/service/path_service.dart';
 import 'package:jhentai/src/setting/eh_setting.dart';
 import 'package:jhentai/src/setting/preference_setting.dart';
+import 'package:jhentai/src/setting/ranklist_setting.dart';
 import 'package:jhentai/src/setting/user_setting.dart';
 import 'package:jhentai/src/service/log.dart';
 import 'package:jhentai/src/utils/eh_spider_parser.dart';
@@ -34,10 +35,21 @@ import '../service/local_config_service.dart';
 import '../setting/network_setting.dart';
 import 'eh_cache_manager.dart';
 import 'eh_cookie_manager.dart';
+import 'ranklist_cooldown_store.dart';
+import 'ranklist_http_adapter.dart';
+import 'ranklist_request_gate.dart';
 
 EHRequest ehRequest = EHRequest();
 
 class EHRequest with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
+  final _ranklistGate = RanklistRequestGate(timing: ranklistSetting.timing, cooldownStore: const RanklistCooldownStore());
+
+  final ranklistAccountRevision = 0.obs;
+
+  DateTime? get ranklistCooldownUntil => RanklistSetting.isSupported ? _ranklistGate.cooldownUntil : null;
+
+  Future<void> finishRanklistCooldownWrites() => _ranklistGate.finishCooldownWrites();
+
   late final Dio _dio;
   late final EHCookieManager _cookieManager;
   late final EHCacheManager _cacheManager;
@@ -49,7 +61,8 @@ class EHRequest with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
   static const String domainFrontingExtraKey = 'JHDF';
 
   @override
-  List<JHLifeCircleBean> get initDependencies => super.initDependencies..addAll([networkSetting, ehSetting]);
+  List<JHLifeCircleBean> get initDependencies =>
+      super.initDependencies..addAll([networkSetting, ehSetting, if (RanklistSetting.isSupported) ranklistSetting]);
 
   @override
   Future<void> doInitBean() async {
@@ -60,6 +73,10 @@ class EHRequest with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
 
     systemProxyAddress = await getSystemProxyAddress();
     await _initProxy();
+    if (RanklistSetting.isSupported) {
+      await _ranklistGate.restoreCooldown();
+      _dio.httpClientAdapter = RanklistHttpAdapter(onResponseHeaders: _ranklistGate.observeResponseHeaders);
+    }
 
     await _initCookieManager();
 
@@ -96,7 +113,7 @@ class EHRequest with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
   }
 
   Future<void> _initCookieManager() async {
-    _cookieManager = EHCookieManager(localConfigService);
+    _cookieManager = EHCookieManager(localConfigService, onAccountChanged: () => ranklistAccountRevision.value++);
     await _cookieManager.initCookies();
     _dio.interceptors.add(_cookieManager);
   }
@@ -404,28 +421,54 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
     return _parseResponse(response, parser);
   }
 
-  Future<T> requestRanklistPage<T>({required RanklistType ranklistType, required int pageNo, required HtmlParser<T> parser}) async {
-    int tl;
-
-    switch (ranklistType) {
-      case RanklistType.day:
-        tl = 15;
-        break;
-      case RanklistType.month:
-        tl = 13;
-        break;
-      case RanklistType.year:
-        tl = 12;
-        break;
-      case RanklistType.allTime:
-        tl = 11;
-        break;
-      default:
-        tl = 15;
+  Future<T> requestRanklistPage<T>({
+    required RanklistType ranklistType,
+    required int pageNo,
+    required HtmlParser<T> parser,
+    CancelToken? cancelToken,
+    bool allowAfterCooldown = false,
+    void Function(bool waiting, DateTime? until)? onWaitChanged,
+    bool Function()? canStart,
+  }) async {
+    final parameters = {'tl': ranklistType.siteParameter, 'p': pageNo};
+    if (!RanklistSetting.isSupported) {
+      final response = await _getWithErrorHandler(EHConsts.ERanklist, queryParameters: parameters, cancelToken: cancelToken);
+      return _parseResponse(response, parser);
     }
 
-    Response response = await _getWithErrorHandler('${EHConsts.ERanklist}?tl=$tl&p=$pageNo');
-    return _parseResponse(response, parser);
+    final token = cancelToken ?? CancelToken();
+    final account = ranklistAccountRevision.value;
+    final Response<String> response;
+    try {
+      response = await _ranklistGate.request<String>(
+        cancelToken: token,
+        allowAfterCooldown: allowAfterCooldown,
+        onWaitChanged: onWaitChanged,
+        canStart: () => account == ranklistAccountRevision.value && (canStart?.call() ?? true),
+        send: () => _dio.get<String>(
+          EHConsts.ERanklist,
+          queryParameters: parameters,
+          cancelToken: token,
+          options: Options(responseType: ResponseType.plain, followRedirects: false, extra: {RanklistHttpAdapter.requestExtraKey: true}),
+        ),
+      );
+    } on DioException catch (error) {
+      throw _convertExceptionIfGalleryDeleted(error);
+    }
+    void checkAccount() {
+      if (account != ranklistAccountRevision.value && !token.isCancelled) {
+        token.cancel();
+      }
+      if (token.isCancelled) {
+        throw token.cancelError!;
+      }
+    }
+
+    checkAccount();
+    _emitEHExceptionIfFailed(response, checkFatalError: false);
+    final result = await _parseResponse(response, parser);
+    checkAccount();
+    return result;
   }
 
   Future<T> requestSubmitRating<T>(int gid, String token, int apiuid, String apikey, int rating, HtmlParser<T> parser) async {
@@ -1040,7 +1083,7 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
     return e;
   }
 
-  void _emitEHExceptionIfFailed(Response response) {
+  void _emitEHExceptionIfFailed(Response response, {bool checkFatalError = true}) {
     if (!networkSetting.allHostAndIPs.contains(response.requestOptions.uri.host)) {
       return;
     }
@@ -1063,7 +1106,7 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
         throw EHSiteException(type: EHSiteExceptionType.exceedLimit, message: 'exceedImageLimits'.tr);
       }
 
-      if (data.contains('Page load has been aborted due to a fatal error')) {
+      if (checkFatalError && data.contains('Page load has been aborted due to a fatal error')) {
         throw EHSiteException(type: EHSiteExceptionType.ehServerError, message: 'ehServerError'.tr, shouldPauseAllDownloadTasks: false);
       }
     }

@@ -137,7 +137,7 @@ class DesktopLayoutPage extends StatelessWidget {
   Widget _leftColumn() {
     return Navigator(
       key: Get.nestedKey(left),
-      observers: [GetObserver(null, leftRouting)],
+      observers: [GetObserver(null, leftRouting), RouteDepartureObserver()],
       onGenerateInitialRoutes: (_, __) => [
         GetPageRoute(
           settings: const RouteSettings(name: Routes.desktopHome),

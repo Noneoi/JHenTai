@@ -1,3 +1,5 @@
+import 'package:drift/drift.dart';
+
 import '../database.dart';
 
 class BlockRuleDao {
@@ -6,8 +8,12 @@ class BlockRuleDao {
   }
 
   static Future<List<BlockRuleData>> selectBlockRulesByTarget(int target) {
-    return (appDb.select(appDb.blockRule)..where((r) => r.target.equals(target))).get();
+    return _blockRulesByTarget(target).get();
   }
+
+  static Stream<List<BlockRuleData>> watchBlockRulesByTarget(int target) => _blockRulesByTarget(target).watch();
+
+  static Selectable<BlockRuleData> _blockRulesByTarget(int target) => appDb.select(appDb.blockRule)..where((r) => r.target.equals(target));
 
   static Future<int> insertBlockRule(BlockRuleCompanion rule) {
     return appDb.into(appDb.blockRule).insert(rule);

@@ -16,6 +16,7 @@ enum ConfigEnum {
   networkSetting('networkSetting'),
   performanceSetting('performanceSetting'),
   preferenceSetting('preferenceSetting'),
+  ranklistSetting('ranklistSetting'),
   readSetting('readSetting'),
   securitySetting('securitySetting'),
   siteSetting('siteSetting'),
@@ -43,6 +44,7 @@ enum ConfigEnum {
   searchHistory('searchHistory'),
   myTagsSetting('MyTagsSetting'),
   builtInBlockedUser('builtInBlockedUser'),
+  ranklistCooldown('ranklistCooldown'),
 
   /// page config
   downloadPageBodyType('downloadPageGalleryType'),

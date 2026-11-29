@@ -82,7 +82,7 @@ abstract class OldBasePageLogic extends BasePageLogic {
       }
       (galleriesAndPageInfo, galleries) = result;
     } catch (error) {
-      _notifyIndexedFailure('refreshGalleryFailed'.tr, error);
+      notifyIndexedFailure('refreshGalleryFailed'.tr, error);
       state.refreshState = LoadingState.error;
       updateSafely([refreshStateId]);
       return;
@@ -134,7 +134,7 @@ abstract class OldBasePageLogic extends BasePageLogic {
       }
       (galleriesAndPageInfo, galleries) = result;
     } catch (error) {
-      _notifyIndexedFailure('getGalleriesFailed'.tr, error);
+      notifyIndexedFailure('getGalleriesFailed'.tr, error);
       state.loadingState = prevState;
       updateSafely([loadingStateId]);
       return;
@@ -177,7 +177,7 @@ abstract class OldBasePageLogic extends BasePageLogic {
       }
       (galleriesAndPageInfo, galleries) = result;
     } catch (error) {
-      _notifyIndexedFailure('getGalleriesFailed'.tr, error);
+      notifyIndexedFailure('getGalleriesFailed'.tr, error);
       state.loadingState = LoadingState.error;
       updateSafely([loadingStateId]);
       return;
@@ -228,7 +228,7 @@ abstract class OldBasePageLogic extends BasePageLogic {
       }
       (galleriesAndPageInfo, galleries) = result;
     } catch (error) {
-      _notifyIndexedFailure('refreshGalleryFailed'.tr, error);
+      notifyIndexedFailure('refreshGalleryFailed'.tr, error);
       state.loadingState = LoadingState.error;
       updateSafely([loadingStateId]);
       return;
@@ -275,7 +275,8 @@ abstract class OldBasePageLogic extends BasePageLogic {
     return (page, galleries);
   }
 
-  void _notifyIndexedFailure(String title, Object error) {
+  @protected
+  void notifyIndexedFailure(String title, Object error) {
     if (!acceptsGalleryPage) {
       return;
     }
