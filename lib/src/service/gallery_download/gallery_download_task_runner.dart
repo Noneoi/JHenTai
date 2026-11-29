@@ -396,7 +396,7 @@ class _GalleryDownloadTaskRunner {
             );
           },
           maxAttempts: _maxRetryTimes,
-          // A 403 or a transfer without any bytes is a sign to re-parse the URL.
+          // A 403 or a failed transfer without any bytes should re-parse the URL.
           retryIf: (e) =>
               _isCurrent(attempt) &&
               _canRetryRequest(e) &&
@@ -421,6 +421,12 @@ class _GalleryDownloadTaskRunner {
       }
 
       if (!_isCurrent(attempt)) {
+        return null;
+      }
+      // Dio can finish normally with no bytes. Leave the page open for retry.
+      if (!staged.hasContents) {
+        speed.resetProgress(serialNo);
+        log.download('Download ${gallery.title} image: $serialNo has no staged bytes. URL: $downloadUrl');
         return null;
       }
       final htmlResponse = response.headers[Headers.contentTypeHeader]?.any((type) => type.toLowerCase().startsWith('text/html')) ?? false;
@@ -511,6 +517,9 @@ class _GalleryDownloadTaskRunner {
           rethrow;
         }
         log.error('Copy gallery image failed', error, stack);
+        return !_isCurrent(attempt) || !staged.isInCurrentAlbum;
+      }
+      if (!staged.hasContents) {
         return !_isCurrent(attempt) || !staged.isInCurrentAlbum;
       }
       await _commitImage(attempt, image, staged, insert: insert, onStored: onStored);

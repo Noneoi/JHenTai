@@ -43,10 +43,16 @@ class ReaderImageServer {
         const endOfHeader = '\r\n\r\n';
         var end = pending.indexOf(endOfHeader);
         while (end >= 0) {
-          final target = pending.substring(0, pending.indexOf('\r\n')).split(' ')[1];
+          final lines = pending.substring(0, end).split('\r\n');
+          final target = lines.first.split(' ')[1];
+          final headers = <String, String>{};
+          for (final line in lines.skip(1)) {
+            final colon = line.indexOf(':');
+            headers[line.substring(0, colon).toLowerCase()] = line.substring(colon + 1).trim();
+          }
           pending = pending.substring(end + endOfHeader.length);
           end = pending.indexOf(endOfHeader);
-          final request = ReaderImageRequest(target, socket, closed.future);
+          final request = ReaderImageRequest(target, socket, closed.future, headers);
           requests.add(request);
           _requests.add(request);
         }
@@ -74,11 +80,12 @@ class ReaderImageServer {
 }
 
 class ReaderImageRequest {
-  const ReaderImageRequest(this.target, this.socket, this.peerClosed);
+  const ReaderImageRequest(this.target, this.socket, this.peerClosed, this.requestHeaders);
 
   final String target;
   final Socket socket;
   final Future<void> peerClosed;
+  final Map<String, String> requestHeaders;
 
   void headers(int length, {String status = '200 OK', String extra = ''}) {
     socket.add(ascii.encode('HTTP/1.1 $status\r\nContent-Length: $length\r\nContent-Type: image/png\r\n$extra\r\n'));

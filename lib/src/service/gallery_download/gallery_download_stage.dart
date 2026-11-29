@@ -59,6 +59,22 @@ class _StagedGalleryImage {
 
   String get downloadPath => _file.path;
 
+  bool get hasContents {
+    final fd = _fd;
+    if (fd == null) {
+      final stat = _file.statSync();
+      return stat.type == io.FileSystemEntityType.file && stat.size > 0;
+    }
+    try {
+      return _repairPosix.file(fd, regular: true).size > 0;
+    } on _RepairDiskFailure catch (error) {
+      if (error.unavailable) {
+        return false;
+      }
+      rethrow;
+    }
+  }
+
   bool get isInCurrentAlbum {
     final album = _album;
     try {
@@ -96,22 +112,29 @@ class _StagedGalleryImage {
     }
   }
 
-  bool _ownsEntry(_RepairDirectory album) {
+  _RepairFile? _ownedEntry(_RepairDirectory album) {
     final entry = _repairPosix.fileAt(album._fd, _name);
+    if (entry == null) {
+      return null;
+    }
     // exFAT can assign a different inode when the first bytes are written.
     // Compare the current entry against the still-open descriptor.
-    return entry != null && entry.id == _repairPosix.file(_fd!, regular: true).id;
+    final candidate = _repairPosix.file(_fd!, regular: true);
+    return entry.id == candidate.id ? candidate : null;
   }
 
   bool publish() {
     final album = _album;
     if (album == null) {
+      if (!hasContents) {
+        return false;
+      }
       io.File(destination).parent.createSync(recursive: true);
       _file.renameSync(destination);
     } else {
       final name = path.basename(destination);
       try {
-        if (!isInCurrentAlbum || !_ownsEntry(album) || _repairPosix.fileAt(album._fd, name) != _previous) {
+        if (!isInCurrentAlbum || (_ownedEntry(album)?.size ?? 0) == 0 || _repairPosix.fileAt(album._fd, name) != _previous) {
           return false;
         }
         // An exclusive rename also covers a new page appearing between the
@@ -148,7 +171,7 @@ class _StagedGalleryImage {
           if (_file.existsSync()) {
             _file.deleteSync();
           }
-        } else if (_ownsEntry(album)) {
+        } else if (_ownedEntry(album) != null) {
           album._remove(_name);
         }
       }

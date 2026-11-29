@@ -48,31 +48,54 @@ class _OnlineReaderImageRequest {
 
   Future<HttpClientResponse> _open(Uri uri) {
     _opening.throwIfCancellationRequested();
-    final response = _getResponse(uri, provider.headers, _opening);
+    final response = _getResponse(uri);
     return CancellationTokenSource.register(_opening, response).onError<OperationCanceledError>(
       (error, stack) {
-        // While close() waits for headers, dart:io can move a redirect or an
-        // authentication exchange to a different connection. Keep that
-        // machinery on the shared client and discard a late response.
+        // An already started exchange can still be opening a socket or
+        // completing authentication on the shared client.
         response.then(_discardResponse).ignore();
         Error.throwWithStackTrace(error, stack);
       },
     );
   }
 
-  static Future<HttpClientResponse> _getResponse(Uri uri, Map<String, String>? headers, CancellationToken opening) async {
+  Future<HttpClientResponse> _getResponse(Uri uri) async {
     final HttpClient client = ExtendedNetworkImageProvider.httpClient;
     final request = await client.getUrl(uri);
-    if (opening.isCanceled) {
+    if (_opening.isCanceled) {
       // A shared client's getUrl exposes the request only once it is opened.
       // Abort a late handle before writing request headers.
       request.done.ignore();
-      request.abort(opening.cancelError);
-      throw opening.cancelError!;
+      request.abort(_opening.cancelError);
+      throw _opening.cancelError!;
     }
 
-    headers?.forEach(request.headers.add);
-    return request.close();
+    // The SDK inherits followRedirects on each hop. Follow one at a time so a
+    // late response cannot start another request after the last owner leaves.
+    request.followRedirects = false;
+    provider.headers?.forEach(request.headers.add);
+    var response = await request.close();
+    var redirects = 0;
+    while (!_opening.isCanceled && response.isRedirect) {
+      await _drainRedirect(response);
+      _opening.throwIfCancellationRequested();
+      if (redirects >= request.maxRedirects) {
+        throw RedirectException('Redirect limit exceeded', response.redirects);
+      }
+      redirects++;
+      // The SDK resolves Location and applies its own header and proxy rules.
+      response = await response.redirect();
+    }
+    return response;
+  }
+
+  Future<void> _drainRedirect(HttpClientResponse response) async {
+    final body = _body = _OnlineReaderImageResponse(response, collect: false, onProgress: onProgress);
+    try {
+      await body.bytes;
+    } finally {
+      _body = null;
+    }
   }
 
   Future<Uint8List> _read(HttpClientResponse response, Uri uri) async {
@@ -140,7 +163,7 @@ class _OnlineReaderImageResponse {
   Future<Uint8List> get bytes => _result.future;
 
   void setIdleTimeout(Duration? timeout) {
-    if (_closed || timeout == _timeout) {
+    if (!collect || _closed || timeout == _timeout) {
       return;
     }
     _timeout = timeout;

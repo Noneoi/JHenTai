@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 
 import 'package:extended_image/extended_image.dart';
 import 'package:flutter/painting.dart';
+import 'package:flutter_socks_proxy/socks_proxy.dart' show createProxyHttpClient;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jhentai/src/network/online_reader_image.dart';
 import 'package:path/path.dart' as path;
@@ -84,7 +85,7 @@ void main() {
     expect(server.targets, ['/headers.png']);
   });
 
-  test('suspending a prefetch during redirected headers discards the late body', () async {
+  test('suspending a prefetch during redirected headers stops the next hop and keeps the original connection reusable', () async {
     final redirectTarget = await ReaderImageServer.start();
     addTearDown(redirectTarget.close);
     final url = server.url('/leave-redirect.png');
@@ -98,7 +99,7 @@ void main() {
     final redirected = await redirectTarget.next();
     owner.cancelUnfinished();
     await expectedCancellation;
-    redirected.headers(_png.length);
+    redirected.headers(_png.length, status: '307 Temporary Redirect', extra: 'Location: /unexpected.png\r\n');
     await redirected.write(_png.sublist(0, 10));
     await redirected.peerClosed.timeout(_wait);
     expect(image.progress, isEmpty);
@@ -111,6 +112,23 @@ void main() {
     await unrelated.finished;
     expect(server.targets, ['/leave-redirect.png', '/next.png']);
     expect(redirectTarget.targets, ['/late.png']);
+  });
+
+  test('suspending during a redirect body closes that connection without following Location', () async {
+    final url = server.url('/redirect-body.png');
+    final owner = location();
+    final image = _ResolvedImage(provider(url, owner));
+    final expectedCancellation = expectLater(image.finished, throwsA(isA<OperationCanceledError>()));
+    final first = await server.next();
+    first.headers(10, status: '302 Found', extra: 'Location: /unexpected.png\r\n');
+    await first.write([1]);
+    await Future<void>.delayed(_idle * 2);
+    owner.cancelUnfinished();
+    await first.peerClosed.timeout(_wait);
+    await expectedCancellation;
+    expect(image.progress, isEmpty);
+    expect(await cacheFile(url).exists(), isFalse);
+    expect(server.targets, ['/redirect-body.png']);
   });
 
   test('a connection error before headers still follows the existing opening retry policy', () async {
@@ -278,6 +296,27 @@ void main() {
     await request.write(_png.sublist(10));
     await Future.wait([firstImage.finished, secondImage.finished]);
     expect(server.targets, ['/shared.png']);
+  });
+
+  test('the remaining owner of a shared URL can finish a late redirect', () async {
+    final url = server.url('/shared-redirect.png');
+    final departing = location();
+    final firstImage = _ResolvedImage(provider(url, departing, maxBytes: 1024));
+    final first = await server.next();
+    final remaining = location();
+    final secondImage = _ResolvedImage(provider(url, remaining, maxBytes: 1024));
+    expect(secondImage.stream.completer, same(firstImage.stream.completer));
+    departing.cancel();
+
+    first.headers(0, status: '308 Permanent Redirect', extra: 'Location: /shared-body.png\r\n');
+    await first.flush();
+    final redirected = await server.next();
+    expect(redirected.socket, same(first.socket));
+    await redirected.complete(_otherPng);
+    await secondImage.finished;
+    expect(remaining.isCancelled, isFalse);
+    expect(await cacheFile(url).readAsBytes(), _otherPng);
+    expect(server.targets, ['/shared-redirect.png', '/shared-body.png']);
   });
 
   for (final maxBytes in <int?>[null, 1024]) {
@@ -468,15 +507,21 @@ void main() {
 
   test('redirects use the supplied proxy and compressed bytes report real progress', () async {
     const origin = 'http://reader-fixture.invalid';
-    client.findProxy = (_) => 'PROXY 127.0.0.1:${server.port}';
+    final proxyAuthorization = 'Basic ${base64Encode(utf8.encode('fixture:proxy'))}';
+    client.close(force: true);
+    client = createProxyHttpClient()..autoUncompress = false;
+    client.findProxy = (_) => 'PROXY fixture:proxy@127.0.0.1:${server.port}';
     final image = _ResolvedImage(provider('$origin/redirect.png', location()));
     final redirect = await server.next();
     expect(redirect.target, '$origin/redirect.png');
+    expect(redirect.requestHeaders['proxy-authorization'], proxyAuthorization);
     redirect.headers(0, status: '302 Found', extra: 'Location: /body.png?resolved\r\n');
     await redirect.flush();
 
     final body = await server.next();
     expect(body.target, '$origin/body.png?resolved');
+    expect(body.socket, same(redirect.socket));
+    expect(body.requestHeaders['proxy-authorization'], proxyAuthorization);
     final compressed = gzip.encode(_png);
     body.headers(compressed.length, extra: 'Content-Encoding: gzip\r\n');
     await body.write(compressed);
@@ -495,6 +540,88 @@ void main() {
     expect(server.targets, ['$origin/redirect.png', '$origin/body.png?resolved', '$origin/denied.png']);
     expect(await cacheFile('$origin/denied.png').exists(), isFalse);
   });
+
+  test('redirects preserve site and proxy authentication and strip sensitive headers across domains', () async {
+    const origin = 'http://reader-fixture.invalid';
+    const destination = 'http://cdn-fixture.invalid/image.png';
+    const proxyRealm = 'fixture-proxy';
+    const siteRealm = 'fixture-site';
+    final proxyAuthorization = 'Basic ${base64Encode(utf8.encode('fixture:proxy'))}';
+    final siteAuthorization = 'Basic ${base64Encode(utf8.encode('fixture:site'))}';
+    client.findProxy = (_) => 'PROXY 127.0.0.1:${server.port}';
+    client.authenticateProxy = (host, port, scheme, realm) async {
+      expect(realm, proxyRealm);
+      client.addProxyCredentials(host, port, proxyRealm, HttpClientBasicCredentials('fixture', 'proxy'));
+      return true;
+    };
+    client.authenticate = (uri, scheme, realm) async {
+      expect(realm, siteRealm);
+      client.addCredentials(uri, siteRealm, HttpClientBasicCredentials('fixture', 'site'));
+      return true;
+    };
+    final image = _ResolvedImage(OnlineReaderImageProvider(
+      '$origin/start.png',
+      load: location(),
+      headers: const {'Cookie': 'fixture=1', 'Cookie2': 'fixture=2', 'X-Reader': 'synthetic'},
+    ));
+    final first = await server.next();
+    first.headers(0, status: '302 Found', extra: 'Location: /challenge.png\r\n');
+    await first.flush();
+
+    final challenge = await server.next();
+    expect(challenge.target, '$origin/challenge.png');
+    expect(challenge.requestHeaders['proxy-authorization'], isNull);
+    challenge.headers(0, status: '407 Proxy Authentication Required', extra: 'Proxy-Authenticate: Basic realm="$proxyRealm"\r\n');
+    await challenge.flush();
+
+    final proxyAuthenticated = await server.next();
+    expect(proxyAuthenticated.requestHeaders['proxy-authorization'], proxyAuthorization);
+    proxyAuthenticated.headers(0, status: '401 Unauthorized', extra: 'WWW-Authenticate: Basic realm="$siteRealm"\r\n');
+    await proxyAuthenticated.flush();
+
+    final siteAuthenticated = await server.next();
+    expect(siteAuthenticated.requestHeaders['authorization'], siteAuthorization);
+    siteAuthenticated.headers(0, status: '303 See Other', extra: 'Location: /same-origin.png\r\n');
+    await siteAuthenticated.flush();
+
+    final sameOrigin = await server.next();
+    expect(sameOrigin.target, '$origin/same-origin.png');
+    expect(sameOrigin.requestHeaders['authorization'], siteAuthorization);
+    expect(sameOrigin.requestHeaders['cookie'], 'fixture=1');
+    expect(sameOrigin.requestHeaders['cookie2'], 'fixture=2');
+    sameOrigin.headers(0, status: '301 Moved Permanently', extra: 'Location: $destination\r\n');
+    await sameOrigin.flush();
+
+    final crossDomain = await server.next();
+    expect(crossDomain.target, destination);
+    expect(crossDomain.requestHeaders['proxy-authorization'], proxyAuthorization);
+    expect(crossDomain.requestHeaders['authorization'], isNull);
+    expect(crossDomain.requestHeaders['cookie'], isNull);
+    expect(crossDomain.requestHeaders['cookie2'], isNull);
+    expect(crossDomain.requestHeaders['x-reader'], 'synthetic');
+    await crossDomain.complete(_png);
+    await image.finished;
+  });
+
+  for (final loop in [false, true]) {
+    test(loop ? 'redirect loops stop on the repeated Location' : 'each opening attempt enforces the SDK redirect limit', () async {
+      final network = OnlineReaderImageProvider(server.url('/hop-0.png'), load: location(), printError: false);
+      final image = _ResolvedImage(network);
+      final failed = expectLater(image.finished, throwsStateError);
+      final lastHop = loop ? 1 : 5;
+      for (var attempt = 0; attempt <= network.retries; attempt++) {
+        for (var hop = 0; hop <= lastHop; hop++) {
+          final request = await server.next();
+          expect(request.target, '/hop-$hop.png');
+          final nextHop = loop ? 1 : hop + 1;
+          request.headers(0, status: '302 Found', extra: 'Location: /hop-$nextHop.png\r\n');
+          await request.flush();
+        }
+      }
+      await failed;
+      expect(server.requests, hasLength((network.retries + 1) * (lastHop + 1)));
+    });
+  }
 
   test('a finished read uses the same Flutter memory and extended_image disk caches', () async {
     final url = server.url('/cache.png');

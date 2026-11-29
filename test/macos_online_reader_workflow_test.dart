@@ -282,6 +282,62 @@ void main() {
     expect(site.calls, isEmpty);
   });
 
+  for (final state in ['visible', 'hidden', 'closed']) {
+    testReader('a redirect whose headers arrive while the reader is $state', (tester) async {
+      readSetting.readDirection.value = ReadDirection.left2rightSinglePage;
+      readSetting.preloadPageCount.value = 0;
+      const source = '/original.png';
+      const destination = '/redirected.png';
+      final url = server.url(source);
+      await mount(tester, (reader) => reader.state.images[0] = GalleryImage(url: url));
+      final reader = await open(tester, 0);
+      final initial = await getRequest(tester, source, 1);
+      expect(reader.isOnlinePageVisible(0), isTrue);
+
+      if (state == 'closed') {
+        await close(tester);
+        expect(Get.isRegistered<ReadPageLogic>(), isFalse);
+      } else if (state == 'hidden') {
+        binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        expect(reader.isOnlinePageVisible(0), isFalse);
+      }
+      try {
+        initial.headers(0, status: '302 Found', extra: 'Location: $destination\r\n');
+        await pumpOperation(tester, initial.flush());
+      } on SocketException {
+        if (state == 'visible') {
+          rethrow;
+        }
+      }
+
+      if (state == 'visible') {
+        final redirected = await getRequest(tester, destination, 1);
+        expect(redirected.socket, same(initial.socket));
+        await pumpOperation(tester, redirected.complete(_blue));
+        expect(await pixels(tester, 0), [42, 77, 209, 255]);
+        expect(cacheFile(url).readAsBytesSync(), _blue);
+        expect(server.targets, [source, destination]);
+      } else {
+        // Give the loopback server and widget host time to process the late
+        // header while the reader is still hidden or already destroyed.
+        for (int frame = 0; frame < 30 && server.targets.length == 1; frame++) {
+          await tester.pump(const Duration(milliseconds: 10));
+          await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+        }
+        expect(server.targets, [source]);
+        expect(cacheFile(url).existsSync(), isFalse);
+      }
+      if (state == 'hidden') {
+        binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      }
+      if (state != 'closed') {
+        await close(tester);
+      }
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   for (final coverRoute in [false, true]) {
     testReader('${coverRoute ? 'covering the route' : 'hiding the window'} suspends visible and unseen work, and restores only visible pages', (tester) async {
       readSetting.preloadPageCount.value = 2;
