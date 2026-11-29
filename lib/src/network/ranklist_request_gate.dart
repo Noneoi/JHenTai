@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:get/get_utils/src/extensions/internacionalization.dart';
 import 'package:html/dom.dart' show Text;
 import 'package:html/parser.dart' show parse;
+import 'package:uuid/uuid.dart';
 
 import '../exception/eh_site_exception.dart';
 import '../service/log.dart';
@@ -18,6 +19,8 @@ class RanklistCooldown extends EHSiteException {
 
   RanklistCooldown(this.until) : super(type: EHSiteExceptionType.banned, message: 'ehServerError'.tr, shouldPauseAllDownloadTasks: false);
 }
+
+typedef _Cooldown = ({RanklistCooldown error, Duration expiresAt});
 
 /// One gate for toplist.php, shared by every period and caller.
 class RanklistRequestGate {
@@ -41,19 +44,16 @@ class RanklistRequestGate {
   Completer<void>? _active;
   Completer<void>? _pendingCooldownWrite;
   Duration? _lastEnd;
-  ({RanklistCooldown error, Duration start, Duration duration})? _cooldown;
+  _Cooldown? _independentCooldown;
+  // A late or cancelled response may still establish its own header fallback.
+  final _provisionalCooldowns = <String, _Cooldown>{};
+  _Cooldown? _cooldown;
 
   DateTime? get cooldownUntil => _cooldown?.error.until;
 
   Future<void> restoreCooldown() async {
     try {
-      final until = await _cooldownStore?.read();
-      final previous = cooldownUntil;
-      if (until != null && (previous == null || until.isAfter(previous))) {
-        final now = _now();
-        // An expired record still requires a user action to resume.
-        _cooldown = (error: RanklistCooldown(until), start: _elapsed(), duration: until.isAfter(now) ? until.difference(now) : Duration.zero);
-      }
+      _applySavedCooldown(await _cooldownStore?.read());
     } catch (error, stack) {
       log.error('Could not restore the ranklist cooldown', error, stack);
     }
@@ -88,7 +88,7 @@ class RanklistRequestGate {
         throw cancelToken.cancelError!;
       }
       final cooldown = _cooldown;
-      if (cooldown != null && (!allowAfterCooldown || cooldown != cooldownAtStart || _elapsed() - cooldown.start < cooldown.duration)) {
+      if (cooldown != null && (!allowAfterCooldown || cooldown != cooldownAtStart || _elapsed() < cooldown.expiresAt)) {
         throw cooldown.error;
       }
     }
@@ -102,6 +102,10 @@ class RanklistRequestGate {
     final active = _active = Completer<void>();
     DateTime? acknowledged;
     try {
+      if (cooldownAtStart != null && _cooldownStore != null) {
+        await restoreCooldown();
+        checkAllowed();
+      }
       final lastEnd = _lastEnd;
       while (true) {
         final interval = _currentTiming.requestInterval;
@@ -117,7 +121,11 @@ class RanklistRequestGate {
         }
       }
       acknowledged = cooldownUntil;
-      _cooldown = null;
+      if (acknowledged != null) {
+        _independentCooldown = null;
+        _provisionalCooldowns.clear();
+        _cooldown = null;
+      }
 
       Response<T> response;
       try {
@@ -129,15 +137,22 @@ class RanklistRequestGate {
         }
       } on DioException catch (error) {
         final failedResponse = error.response;
-        if (failedResponse != null) {
-          _observeCompletedResponse(failedResponse);
+        if (failedResponse != null && !cancelToken.isCancelled) {
+          if (_observeCompletedResponse(failedResponse) case final write?) {
+            await write;
+          }
         }
         if (_cooldown case final cooldown? when !cancelToken.isCancelled) {
           throw cooldown.error;
         }
         rethrow;
       }
-      _observeCompletedResponse(response);
+      if (cancelToken.isCancelled) {
+        throw cancelToken.cancelError!;
+      }
+      if (_observeCompletedResponse(response) case final write?) {
+        await write;
+      }
       if (_cooldown case final cooldown?) {
         throw cooldown.error;
       }
@@ -205,46 +220,90 @@ class RanklistRequestGate {
   }
 
   /// Runs at header delivery even when Dio's caller has just cancelled.
-  Future<void>? observeResponseHeaders(int status, List<String>? retryAfter) {
+  RanklistHeaderObservation? observeResponseHeaders(int status, List<String>? retryAfter) {
     if (status != 429 && retryAfter == null) {
       return null;
     }
     final now = _now().toUtc();
-    return _recordLimit(now, _retryDeadline(retryAfter, now), useFallback: status == 429 || status == 503);
+    final until = _retryDeadline(retryAfter, now);
+    if (until != null) {
+      return (provisionalId: null, pendingWrite: _recordLimit(now, until));
+    }
+    if (status == 429 || status == 503) {
+      final id = const Uuid().v4();
+      return (provisionalId: id, pendingWrite: _recordLimit(now, null, provisionalId: id));
+    }
+    return null;
   }
 
-  void _observeCompletedResponse(Response<dynamic> response) {
-    final sawHeaders = response.extra[RanklistHttpAdapter.headersObservedKey] == true;
+  Future<void>? _observeCompletedResponse(Response<dynamic> response) {
+    final sawHeaders = response.extra.containsKey(RanklistHttpAdapter.headerObservationKey);
+    final headerObservation = response.extra[RanklistHttpAdapter.headerObservationKey] as RanklistHeaderObservation?;
     final retryAfter = sawHeaders ? null : response.headers[HttpHeaders.retryAfterHeader];
     final warning = _siteWarning(response.data);
     final status = response.statusCode ?? 0;
     if (warning == null && (sawHeaders || (status != 429 && retryAfter == null))) {
-      return;
+      return null;
     }
 
     final now = _now().toUtc();
     final ban = warning == null ? null : _parseBanExpiry(warning, now);
     final header = _retryDeadline(retryAfter, now);
-    final until = ban != null && !ban.isBefore(now) && (header == null || ban.isAfter(header)) ? ban : header;
-    final useFallback = _cooldown == null && (warning != null || (!sawHeaders && (status == 429 || status == 503)));
-    _recordLimit(now, until, useFallback: useFallback);
+    final until = ban != null && ban.isAfter(now) && (header == null || ban.isAfter(header)) ? ban : header;
+    if (until != null) {
+      return _recordLimit(now, until, replaceProvisionalId: headerObservation?.provisionalId);
+    }
+    if (headerObservation == null && (warning != null || status == 429 || status == 503)) {
+      return _recordLimit(now, null);
+    }
+    return null;
   }
 
-  Future<void>? _recordLimit(DateTime now, DateTime? until, {required bool useFallback}) {
-    if (until == null && !useFallback) {
-      return null;
-    }
+  Future<void>? _recordLimit(DateTime now, DateTime? until, {String? provisionalId, String? replaceProvisionalId}) {
     final duration = until?.difference(now) ?? _currentTiming.fallbackCooldown;
     final deadline = until ?? _deadlineAfter(now, duration);
-    final previous = _cooldown;
-    if (previous != null && !deadline.isAfter(previous.error.until)) {
+    final cooldown = (error: RanklistCooldown(deadline), expiresAt: _elapsed() + duration);
+    final previous = _independentCooldown;
+    if (provisionalId != null) {
+      _provisionalCooldowns[provisionalId] = cooldown;
+    } else {
+      _independentCooldown = _laterCooldown(previous, cooldown);
+      if (replaceProvisionalId != null) {
+        _provisionalCooldowns.remove(replaceProvisionalId);
+      }
+    }
+    _updateCooldown();
+
+    final store = _cooldownStore;
+    if (store == null) {
       return null;
     }
-    final start = _elapsed();
-    final remaining = previous == null ? Duration.zero : _remaining(previous.start, previous.duration);
-    _cooldown = (error: RanklistCooldown(deadline), start: start, duration: duration > remaining ? duration : remaining);
-    final store = _cooldownStore;
-    return store == null ? null : _persistCooldown(() => store.extend(deadline));
+    if (replaceProvisionalId != null) {
+      return _persistCooldown(() async => _applySavedCooldown(await store.resolveProvisional(replaceProvisionalId, deadline)));
+    }
+    if (provisionalId != null || previous == null || deadline.isAfter(previous.error.until)) {
+      return _persistCooldown(() => store.extend(deadline, provisionalId: provisionalId));
+    }
+    return null;
+  }
+
+  void _applySavedCooldown(DateTime? until) {
+    final previous = cooldownUntil;
+    if (until != null && (previous == null || until.isAfter(previous))) {
+      final remaining = until.difference(_now());
+      // An expired record still requires a user action to resume.
+      final expiresAt = _elapsed() + (remaining > Duration.zero ? remaining : Duration.zero);
+      _independentCooldown = _laterCooldown(_independentCooldown, (error: RanklistCooldown(until), expiresAt: expiresAt));
+      _updateCooldown();
+    }
+  }
+
+  void _updateCooldown() {
+    var cooldown = _independentCooldown;
+    for (final provisional in _provisionalCooldowns.values) {
+      cooldown = _laterCooldown(cooldown, provisional);
+    }
+    _cooldown = cooldown;
   }
 
   Future<void> _persistCooldown(Future<void> Function() write) async {
@@ -265,6 +324,13 @@ class RanklistRequestGate {
     }
   }
 }
+
+_Cooldown _laterCooldown(_Cooldown? previous, _Cooldown next) => previous == null
+    ? next
+    : (
+        error: next.error.until.isAfter(previous.error.until) ? next.error : previous.error,
+        expiresAt: next.expiresAt > previous.expiresAt ? next.expiresAt : previous.expiresAt,
+      );
 
 DateTime? _retryDeadline(List<String>? retryAfter, DateTime now) {
   DateTime? latest;

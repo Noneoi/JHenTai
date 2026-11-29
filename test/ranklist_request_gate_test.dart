@@ -353,6 +353,29 @@ void main() {
     expect(sent, 1);
   });
 
+  testWidgets('a late response remains protected when a different response corrects its fallback', (tester) async {
+    const initial = (requestInterval: Duration(seconds: 2), fallbackCooldown: Duration(seconds: 12));
+    final timing = ValueNotifier<RanklistTiming>(initial);
+    addTearDown(timing.dispose);
+    final gate = _gate(tester, timing: timing);
+    final body = Completer<Response<String>>();
+    final start = tester.binding.clock.now().toUtc();
+    final deadline = start.add(const Duration(seconds: 8));
+    final result = expectLater(
+      gate.request<String>(cancelToken: CancelToken(), send: () => body.future),
+      throwsA(isA<RanklistCooldown>().having((error) => error.until, 'deadline', deadline)),
+    );
+    final headers = gate.observeResponseHeaders(429, null);
+    expect(gate.cooldownUntil, start.add(initial.fallbackCooldown));
+    timing.value = (requestInterval: initial.requestInterval, fallbackCooldown: const Duration(seconds: 8));
+    gate.observeResponseHeaders(503, ['invalid']);
+    gate.observeResponseHeaders(429, ['7']);
+    body.complete(_response(429, body: 'Your IP address is temporarily banned. Try again in 3 seconds.')
+      ..extra[RanklistHttpAdapter.headerObservationKey] = headers);
+    await result;
+    expect(gate.cooldownUntil, deadline);
+  });
+
   testWidgets('very large supported times keep their wait cancellable and their deadline representable', (tester) async {
     const maximum = Duration(milliseconds: RanklistSetting.maxMilliseconds);
     final timing = ValueNotifier<RanklistTiming>((requestInterval: maximum, fallbackCooldown: maximum));

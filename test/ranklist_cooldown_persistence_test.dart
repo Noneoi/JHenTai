@@ -68,6 +68,62 @@ void main() {
       'Your IP address is temporarily banned. Try again in 40 seconds.',
       const Duration(seconds: 40)
     ),
+    (
+      'a header longer than the ban in the body',
+      429,
+      ['8'],
+      'Your IP address is temporarily banned. Try again in 3 seconds.',
+      const Duration(seconds: 8)
+    ),
+    (
+      'a body deadline shorter than the provisional 429 fallback',
+      429,
+      <String>[],
+      'Your IP address is temporarily banned. Try again in 3 seconds.',
+      const Duration(seconds: 3)
+    ),
+    (
+      'a body deadline shorter than the provisional 503 fallback',
+      503,
+      ['invalid'],
+      'Your IP address is temporarily banned. Try again in 3 seconds.',
+      const Duration(seconds: 3)
+    ),
+    (
+      'a body deadline longer than the provisional 429 fallback',
+      429,
+      <String>[],
+      'Your IP address is temporarily banned. Try again in 40 seconds.',
+      const Duration(seconds: 40)
+    ),
+    (
+      'a body deadline longer than the provisional 503 fallback',
+      503,
+      ['invalid'],
+      'Your IP address is temporarily banned. Try again in 40 seconds.',
+      const Duration(seconds: 40)
+    ),
+    (
+      'a 200 with a deadline only in the body',
+      200,
+      <String>[],
+      'Your IP address is temporarily banned. Try again in 3 seconds.',
+      const Duration(seconds: 3)
+    ),
+    (
+      'a 503 without a Retry-After header with a deadline only in the body',
+      503,
+      <String>[],
+      'Your IP address is temporarily banned. Try again in 3 seconds.',
+      const Duration(seconds: 3)
+    ),
+    (
+      'the fallback when the body expiry is no longer in the future',
+      429,
+      <String>[],
+      'Your IP address is temporarily banned. Try again in 0 seconds.',
+      _initialTiming.fallbackCooldown
+    ),
     ('the originally configured fallback', 429, <String>[], '', _initialTiming.fallbackCooldown),
   ]) {
     test('persists $label across a new file connection and timing changes', () async {
@@ -148,6 +204,126 @@ void main() {
     expect(await localConfigService.read(configKey: ConfigEnum.ranklistSetting), isNull);
   });
 
+  test('resolving one fallback never deletes another response with the same deadline', () async {
+    final store = RanklistCooldownStore(appDb);
+    final secondDb = AppDb();
+    addTearDown(secondDb.close);
+    final other = RanklistCooldownStore(secondDb);
+    final fallback = _epoch.add(_initialTiming.fallbackCooldown);
+    final shorter = _epoch.add(const Duration(seconds: 3));
+    final later = _epoch.add(const Duration(seconds: 8));
+    await store.extend(fallback, provisionalId: 'first-response');
+    await other.extend(fallback, provisionalId: 'second-response');
+    expect(await store.resolveProvisional('first-response', shorter), fallback);
+    await store.acknowledge(shorter);
+    expect(await store.read(), fallback);
+    expect(await other.resolveProvisional('second-response', later), later);
+    expect(await store.resolveProvisional('first-response', shorter), later);
+    await store.acknowledge(shorter);
+    expect(await other.read(), later);
+  });
+
+  for (final independentSeconds in [2, 7]) {
+    test('body correction respects a $independentSeconds second deadline written by another connection', () async {
+      const bodyDelay = Duration(seconds: 3);
+      const normalInterval = Duration(seconds: 10);
+      final independent = _epoch.add(Duration(seconds: independentSeconds));
+      final deadline = _epoch.add(independentSeconds > bodyDelay.inSeconds ? Duration(seconds: independentSeconds) : bodyDelay);
+      final prefs = RanklistSetting();
+      await prefs.saveTiming((requestInterval: normalInterval, fallbackCooldown: _initialTiming.fallbackCooldown));
+      final store = RanklistCooldownStore(appDb);
+      final otherDb = AppDb();
+      addTearDown(otherDb.close);
+      final other = RanklistCooldownStore(otherDb);
+      var elapsed = Duration.zero;
+      final gate = RanklistRequestGate(timing: prefs.timing, cooldownStore: store, now: () => _epoch.add(elapsed), elapsed: () => elapsed);
+      final headersSeen = Completer<void>();
+      final releaseBody = Completer<void>();
+      final dio = _localDio(gate, afterHeaders: (status) {
+        if (status == 429) {
+          headersSeen.complete();
+        }
+      });
+      addTearDown(() => dio.close(force: true));
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      addTearDown(() {
+        if (!releaseBody.isCompleted) {
+          releaseBody.complete();
+        }
+      });
+      var requests = 0;
+      server.listen((request) async {
+        if (++requests == 1) {
+          await _sendPartial(
+            request.response,
+            status: 429,
+            until: releaseBody.future,
+            body: 'Your IP address is temporarily banned. Try again in 3 seconds.',
+          );
+        } else {
+          await request.response.close();
+        }
+      });
+      final url = 'http://127.0.0.1:${server.port}/toplist.php';
+      final completed = expectLater(_get(gate, dio, url), throwsA(_cooldownAt(deadline)));
+      await headersSeen.future;
+      final fallback = _epoch.add(_initialTiming.fallbackCooldown);
+      expect(gate.cooldownUntil, fallback);
+      await gate.finishCooldownWrites();
+      expect(await other.read(), fallback);
+      await other.extend(independent);
+      await prefs.saveTiming((requestInterval: normalInterval, fallbackCooldown: const Duration(milliseconds: 1)));
+      await expectLater(_get(gate, dio, url, explicit: true), throwsA(_cooldownAt(fallback)));
+      releaseBody.complete();
+      await completed;
+      expect(gate.cooldownUntil, deadline);
+      expect(await other.read(), deadline);
+
+      elapsed = deadline.difference(_epoch) - const Duration(milliseconds: 1);
+      await expectLater(_get(gate, dio, url, explicit: true), throwsA(_cooldownAt(deadline)));
+      elapsed += const Duration(milliseconds: 1);
+      await expectLater(_get(gate, dio, url), throwsA(_cooldownAt(deadline)));
+      final waits = <DateTime>[];
+      final continuation = _get(gate, dio, url, explicit: true, onWaitChanged: (waiting, until) {
+        if (waiting && until != null) {
+          waits.add(until);
+        }
+      });
+      await _waitFor(() => waits.isNotEmpty);
+      expect(waits, [_epoch.add(normalInterval)]);
+      expect(requests, 1);
+      elapsed = normalInterval;
+      await prefs.saveTiming(_initialTiming); // Notify the pacing wait at the advanced clock.
+      expect((await continuation).statusCode, 200);
+      expect(requests, 2);
+      expect(await other.read(), isNull);
+    });
+  }
+
+  test('an explicit resume observes a newer independent deadline before starting transport', () async {
+    final store = RanklistCooldownStore(appDb);
+    var elapsed = Duration.zero;
+    final gate = RanklistRequestGate(cooldownStore: store, now: () => _epoch.add(elapsed), elapsed: () => elapsed);
+    const initialDelay = Duration(seconds: 2);
+    await store.extend(_epoch.add(initialDelay), provisionalId: 'cancelled-response');
+    await gate.restoreCooldown();
+    final otherDb = AppDb();
+    addTearDown(otherDb.close);
+    final independent = _epoch.add(const Duration(seconds: 8));
+    await RanklistCooldownStore(otherDb).extend(independent);
+    elapsed = initialDelay;
+    await expectLater(
+      gate.request<String>(
+        cancelToken: CancelToken(),
+        allowAfterCooldown: true,
+        send: () async => throw StateError('transport started before the independently persisted deadline'),
+      ),
+      throwsA(_cooldownAt(independent)),
+    );
+    expect(await store.read(), independent);
+  });
+
   test('received 503 headers still stop GETs when the database rejects writes and the body is cancelled', () async {
     final store = RanklistCooldownStore(appDb);
     await store.read(); // Set up the file before making this connection read-only.
@@ -198,6 +374,7 @@ void main() {
         waits.add(until);
       }
     });
+    await _waitFor(() => waits.isNotEmpty);
     expect(waits, [_epoch.add(const Duration(seconds: 2))]);
     expect(requests, 1);
     elapsed = const Duration(seconds: 2);
@@ -206,78 +383,109 @@ void main() {
     expect(requests, 2);
   });
 
-  test('stopping a ranking with an unfinished 429 protects both production entries after reopening', () async {
-    final restoreApp = await _prepareApp();
-    addTearDown(restoreApp);
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    addTearDown(() => server.close(force: true));
-    final keepBodyOpen = Completer<void>();
-    addTearDown(keepBodyOpen.complete);
-    final until = HttpDate.parse(HttpDate.format(DateTime.now().toUtc().add(const Duration(seconds: 871))));
-    final pages = <int>[];
-    server.listen((request) async {
-      expect(request.method, 'GET');
-      expect(request.uri.path, '/toplist.php');
-      final page = int.parse(request.uri.queryParameters['p']!);
-      pages.add(page);
-      if (page == 1) {
-        await _sendPartial(request.response, status: 429, retryAfter: HttpDate.format(until), until: keepBodyOpen.future);
-      } else {
-        request.response.write(fixtureRanklistHtml(RanklistType.day, page, 2, [(1, 'Atlas Map', 'english')]));
-        await request.response.close();
-      }
+  for (final (label, status, retryAfter, stop) in [
+    ('stopping an unfinished 429 with a valid date', 429, 'date', true),
+    ('stopping an unfinished 429 without Retry-After', 429, null, true),
+    ('hiding during an unfinished 503 with invalid Retry-After', 503, 'invalid', false),
+  ]) {
+    test('$label protects both production entries after reopening', () async {
+      final restoreApp = await _prepareApp();
+      addTearDown(restoreApp);
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final keepBodyOpen = Completer<void>();
+      addTearDown(() {
+        if (!keepBodyOpen.isCompleted) {
+          keepBodyOpen.complete();
+        }
+      });
+      final headerDeadline = retryAfter == 'date' ? HttpDate.parse(HttpDate.format(DateTime.now().toUtc().add(const Duration(seconds: 871)))) : null;
+      late DateTime sentHeadersAt;
+      late DateTime until;
+      final pages = <int>[];
+      server.listen((request) async {
+        expect(request.method, 'GET');
+        expect(request.uri.path, '/toplist.php');
+        final page = int.parse(request.uri.queryParameters['p']!);
+        pages.add(page);
+        if (page == 1) {
+          sentHeadersAt = DateTime.now().toUtc();
+          await _sendPartial(
+            request.response,
+            status: status,
+            retryAfter: headerDeadline == null ? retryAfter : HttpDate.format(headerDeadline),
+            until: keepBodyOpen.future,
+            body: 'Your IP address is temporarily banned. Try again in 1 second.',
+          );
+        } else {
+          request.response.write(fixtureRanklistHtml(RanklistType.day, page, 2, [(1, 'Atlas Map', 'english')]));
+          await request.response.close();
+        }
+      });
+
+      final proxy = _RanklistLoopback(server.port);
+      addTearDown(proxy.close);
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final ranking = RanklistPageLogic();
+        final owner = Object();
+        await ranking.onInit();
+        try {
+          ranking.setRanklistVisibility(owner, visible: true);
+          await _waitFor(() => ranking.state.scannedPageCount == 1);
+          ranking.addFilter('Atlas');
+          final scan = ranking.startFullRanklistScan(owner);
+          await _waitFor(() => ehRequest.ranklistCooldownUntil != null);
+          until = ehRequest.ranklistCooldownUntil!;
+          if (headerDeadline != null) {
+            expect(until, headerDeadline);
+          } else {
+            expect(until.isBefore(sentHeadersAt.add(_initialTiming.fallbackCooldown)), isFalse);
+            expect(until.isAfter(DateTime.now().toUtc().add(_initialTiming.fallbackCooldown)), isFalse);
+          }
+          expect(pages, [0, 1]);
+          expect(keepBodyOpen.isCompleted, isFalse);
+          if (stop) {
+            ranking.stopRanklistScan(owner);
+          }
+          ranking.setRanklistVisibility(owner, visible: false);
+          ranking.setRanklistVisibility(owner, visible: true);
+          await ranklistSetting.saveTiming((requestInterval: _initialTiming.requestInterval, fallbackCooldown: const Duration(milliseconds: 1)));
+          await ranking.handleRefresh();
+          await scan;
+          keepBodyOpen.complete();
+          expect(ranking.state.refreshState, LoadingState.error);
+          expect(ranking.state.visibleGalleries.map(ranking.state.rankOf), [1]);
+          expect(pages, [0, 1]);
+        } finally {
+          ranking.onClose();
+        }
+
+        await ehRequest.finishRanklistCooldownWrites();
+        expect(await RanklistCooldownStore(appDb).read(), until);
+        await _reopenDatabase();
+        ehRequest = EHRequest();
+        await ranklistSetting.initBean();
+        await ehRequest.doInitBean();
+        expect(ehRequest.ranklistCooldownUntil, until);
+        final dashboard = DashboardPageLogic();
+        await dashboard.loadRanklist(explicit: false);
+        await dashboard.loadRanklist();
+        expect(dashboard.state.ranklistLoadingState, LoadingState.error);
+        expect(dashboard.state.ranklistGalleries, isEmpty);
+        final reopened = RanklistPageLogic();
+        await reopened.onInit();
+        try {
+          reopened.setRanklistVisibility(Object(), visible: true);
+          await _waitFor(() => reopened.state.filterStatus == RanklistFilterStatus.cooldown);
+          expect(reopened.ranklistCooldownUntil, until);
+          expect(reopened.state.scannedPageCount, 0);
+          expect(pages, [0, 1]);
+        } finally {
+          reopened.onClose();
+        }
+      }, proxy);
     });
-
-    final proxy = _RanklistLoopback(server.port);
-    addTearDown(proxy.close);
-    await HttpOverrides.runWithHttpOverrides(() async {
-      final ranking = RanklistPageLogic();
-      final owner = Object();
-      await ranking.onInit();
-      try {
-        ranking.setRanklistVisibility(owner, visible: true);
-        await _waitFor(() => ranking.state.scannedPageCount == 1);
-        ranking.addFilter('Atlas');
-        final scan = ranking.startFullRanklistScan(owner);
-        await _waitFor(() => ehRequest.ranklistCooldownUntil == until);
-        expect(pages, [0, 1]);
-        expect(keepBodyOpen.isCompleted, isFalse);
-        ranking.stopRanklistScan(owner);
-        ranking.setRanklistVisibility(owner, visible: false);
-        ranking.setRanklistVisibility(owner, visible: true);
-        await ranking.handleRefresh();
-        await scan;
-        expect(ranking.state.refreshState, LoadingState.error);
-        expect(ranking.state.visibleGalleries.map(ranking.state.rankOf), [1]);
-        expect(pages, [0, 1]);
-      } finally {
-        ranking.onClose();
-      }
-
-      await ehRequest.finishRanklistCooldownWrites();
-      await _reopenDatabase();
-      ehRequest = EHRequest();
-      await ranklistSetting.initBean();
-      await ehRequest.doInitBean();
-      expect(ehRequest.ranklistCooldownUntil, until);
-      final dashboard = DashboardPageLogic();
-      await dashboard.loadRanklist(explicit: false);
-      await dashboard.loadRanklist();
-      expect(dashboard.state.ranklistLoadingState, LoadingState.error);
-      expect(dashboard.state.ranklistGalleries, isEmpty);
-      final reopened = RanklistPageLogic();
-      await reopened.onInit();
-      try {
-        reopened.setRanklistVisibility(Object(), visible: true);
-        await _waitFor(() => reopened.state.filterStatus == RanklistFilterStatus.cooldown);
-        expect(reopened.ranklistCooldownUntil, until);
-        expect(reopened.state.scannedPageCount, 0);
-        expect(pages, [0, 1]);
-      } finally {
-        reopened.onClose();
-      }
-    }, proxy);
-  });
+  }
 }
 
 Future<void> _reopenDatabase() async {
@@ -292,9 +500,9 @@ Dio _localDio(RanklistRequestGate gate, {void Function(int)? afterHeaders}) =>
       ..httpClientAdapter = RanklistHttpAdapter(
         createClient: () => createProxyHttpClient()..findProxy = (_) => 'DIRECT',
         onResponseHeaders: (status, retryAfter) {
-          final write = gate.observeResponseHeaders(status, retryAfter);
+          final observation = gate.observeResponseHeaders(status, retryAfter);
           afterHeaders?.call(status);
-          return write;
+          return observation;
         },
       );
 
@@ -315,12 +523,20 @@ Future<Response<String>> _get(
   );
 }
 
-Future<void> _sendPartial(HttpResponse response, {required int status, required String retryAfter, required Future<void> until}) async {
+Future<void> _sendPartial(
+  HttpResponse response, {
+  required int status,
+  String? retryAfter,
+  required Future<void> until,
+  String body = 'Partial synthetic reply',
+}) async {
   response
     ..statusCode = status
-    ..bufferOutput = false
-    ..headers.set(HttpHeaders.retryAfterHeader, retryAfter);
-  response.write('Partial synthetic reply');
+    ..bufferOutput = false;
+  if (retryAfter != null) {
+    response.headers.set(HttpHeaders.retryAfterHeader, retryAfter);
+  }
+  response.write(body);
   await response.flush();
   await until;
   response.close().ignore();
