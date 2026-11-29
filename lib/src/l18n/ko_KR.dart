@@ -808,6 +808,23 @@ class ko_KR {
       'getPopularListFailed': '인기 있는 리스트 불러오기 실패',
 
       /// ranklist page
+      'rankDaily': '일간 순위',
+      'rankMonthly': '월간 순위',
+      'rankYearly': '연간 순위',
+      'rankAllTime': '전체 기간 순위',
+      'rankPeriod': '순위 집계 기간 선택',
+      'rankFilterInput': '키워드 또는 태그',
+      'rankFilterScope': '불러온 순위 페이지의 제목과 거기에 표시된 태그만 필터링합니다.',
+      'rankInclude': '포함',
+      'rankExclude': '제외',
+      'rankAddFilter': '필터 추가',
+      'rankClearFilters': '필터 지우기',
+      'rankInvalidFilter': '키워드나 language:chinese 같은 전체 태그를 입력하세요.',
+      'rankDuplicateFilter': '이미 적용된 필터입니다.',
+      'rankNoMatches': '불러온 순위 페이지에 일치하는 항목이 없습니다.',
+      'rankPreviousPage': '이전 순위 페이지',
+      'rankNextPage': '다음 순위 페이지',
+      'rankPosition': '원래 순위 @rank위',
       'getRanklistFailed': '순위 리스트 가져오기 실패',
       'getSomeOfGalleriesFailed': '일부 갤러리 가져오기 실패',
 

@@ -814,6 +814,23 @@ favnote：配對收藏備註
       'getPopularListFailed': '獲取熱門畫廊列表失敗',
 
       /// ranklist page
+      'rankDaily': '日榜',
+      'rankMonthly': '月榜',
+      'rankYearly': '年榜',
+      'rankAllTime': '總榜',
+      'rankPeriod': '選擇排行榜期間',
+      'rankFilterInput': '關鍵字或標籤',
+      'rankFilterScope': '只篩選已載入的標題與排行榜附帶的標籤。',
+      'rankInclude': '包含',
+      'rankExclude': '排除',
+      'rankAddFilter': '加入篩選條件',
+      'rankClearFilters': '清除條件',
+      'rankInvalidFilter': '請輸入關鍵字或完整標籤，例如 language:chinese。',
+      'rankDuplicateFilter': '已加入此條件。',
+      'rankNoMatches': '已載入的排行榜中沒有相符項目。',
+      'rankPreviousPage': '上一頁排行榜',
+      'rankNextPage': '下一頁排行榜',
+      'rankPosition': '原榜第 @rank 名',
       'getRanklistFailed': '獲取排行榜資料失敗',
       'getSomeOfGalleriesFailed': '獲取部分畫廊資料失敗',
 

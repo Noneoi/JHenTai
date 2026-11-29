@@ -809,6 +809,23 @@ class pt_BR {
       'getPopularListFailed': 'Falha ao obter lista de popularidade',
 
       /// ranklist page
+      'rankDaily': 'Ranking diário',
+      'rankMonthly': 'Ranking mensal',
+      'rankYearly': 'Ranking anual',
+      'rankAllTime': 'Ranking geral',
+      'rankPeriod': 'Selecionar período do ranking',
+      'rankFilterInput': 'Palavra-chave ou tag',
+      'rankFilterScope': 'Os filtros consideram apenas os títulos e as tags exibidos nas páginas do ranking já carregadas.',
+      'rankInclude': 'Incluir',
+      'rankExclude': 'Excluir',
+      'rankAddFilter': 'Adicionar filtro',
+      'rankClearFilters': 'Limpar filtros',
+      'rankInvalidFilter': 'Insira uma palavra-chave ou uma tag completa, como language:chinese.',
+      'rankDuplicateFilter': 'Este filtro já está aplicado.',
+      'rankNoMatches': 'Nenhum resultado nas páginas do ranking já carregadas.',
+      'rankPreviousPage': 'Página anterior do ranking',
+      'rankNextPage': 'Próxima página do ranking',
+      'rankPosition': 'Posição @rank no ranking',
       'getRanklistFailed': 'Falha ao obter lista de classificação',
       'getSomeOfGalleriesFailed': 'Falha ao obter algumas das galerias',
 

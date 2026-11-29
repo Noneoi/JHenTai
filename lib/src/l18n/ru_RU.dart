@@ -817,6 +817,23 @@ class ru_RU {
       'getPopularListFailed': 'Не удалось получить список популярного',
 
       /// ranklist page
+      'rankDaily': 'Рейтинг за день',
+      'rankMonthly': 'Рейтинг за месяц',
+      'rankYearly': 'Рейтинг за год',
+      'rankAllTime': 'Рейтинг за всё время',
+      'rankPeriod': 'Выбрать период рейтинга',
+      'rankFilterInput': 'Слово или тег',
+      'rankFilterScope': 'Фильтр учитывает только заголовки и теги, указанные на загруженных страницах рейтинга.',
+      'rankInclude': 'Включить',
+      'rankExclude': 'Исключить',
+      'rankAddFilter': 'Добавить фильтр',
+      'rankClearFilters': 'Сбросить фильтры',
+      'rankInvalidFilter': 'Введите слово или полный тег, например language:chinese.',
+      'rankDuplicateFilter': 'Этот фильтр уже применён.',
+      'rankNoMatches': 'На загруженных страницах рейтинга совпадений нет.',
+      'rankPreviousPage': 'Предыдущая страница рейтинга',
+      'rankNextPage': 'Следующая страница рейтинга',
+      'rankPosition': 'Место в рейтинге: @rank',
       'getRanklistFailed': 'Не удалось получить список рейтинга',
       'getSomeOfGalleriesFailed': 'Не удалось получить некоторые галереи',
 

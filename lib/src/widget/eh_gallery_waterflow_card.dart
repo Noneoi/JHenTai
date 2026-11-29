@@ -21,6 +21,7 @@ import 'eh_image.dart';
 
 class EHGalleryWaterFlowCard extends StatelessWidget {
   final Gallery gallery;
+  final int? rank;
   final bool downloaded;
   final ListMode listMode;
   final CardCallback handleTapCard;
@@ -31,6 +32,7 @@ class EHGalleryWaterFlowCard extends StatelessWidget {
   const EHGalleryWaterFlowCard({
     Key? key,
     required this.gallery,
+    this.rank,
     required this.downloaded,
     required this.listMode,
     required this.handleTapCard,
@@ -175,13 +177,15 @@ class EHGalleryWaterFlowCard extends StatelessWidget {
   }
 
   Widget _buildLanguageChip() {
+    final language = LocaleConsts.language2Abbreviation[gallery.language] ?? '';
     return Container(
       decoration: BoxDecoration(color: UIConfig.galleryCategoryColor[gallery.category]!, borderRadius: BorderRadius.circular(12)),
       padding: const EdgeInsets.symmetric(horizontal: 4),
       constraints: const BoxConstraints(minWidth: 12),
       child: Center(
         child: Text(
-          LocaleConsts.language2Abbreviation[gallery.language] ?? '',
+          rank == null ? language : ['#$rank', if (language.isNotEmpty) language].join(' · '),
+          semanticsLabel: rank == null ? null : ['rankPosition'.trParams({'rank': '$rank'}), if (language.isNotEmpty) language].join(', '),
           style: TextStyle(fontSize: 9, color: UIConfig.waterFallFlowCardLanguageChipTextColor(UIConfig.galleryCategoryColor[gallery.category]!)),
         ),
       ),
@@ -220,7 +224,7 @@ class EHGalleryWaterFlowCard extends StatelessWidget {
 
   Widget _buildTitle() {
     return Text(
-      gallery.title.breakWord,
+      rank == null ? gallery.title.breakWord : '#$rank · ${gallery.title.breakWord}',
       maxLines: 3,
       overflow: TextOverflow.ellipsis,
       style: const TextStyle(fontSize: UIConfig.waterFallFlowCardTitleSize, height: 1.2),

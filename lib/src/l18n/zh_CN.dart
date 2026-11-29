@@ -814,6 +814,23 @@ favnote：匹配收藏备注
       'getPopularListFailed': '获取热门画廊列表失败',
 
       /// ranklist page
+      'rankDaily': '日榜',
+      'rankMonthly': '月榜',
+      'rankYearly': '年榜',
+      'rankAllTime': '总榜',
+      'rankPeriod': '选择榜单周期',
+      'rankFilterInput': '关键词或标签',
+      'rankFilterScope': '只筛选已加载的标题和榜单附带的标签。',
+      'rankInclude': '包含',
+      'rankExclude': '排除',
+      'rankAddFilter': '添加筛选条件',
+      'rankClearFilters': '清空条件',
+      'rankInvalidFilter': '请输入关键词或完整标签，例如 language:chinese。',
+      'rankDuplicateFilter': '已添加此条件。',
+      'rankNoMatches': '已加载的榜单中没有匹配项。',
+      'rankPreviousPage': '上一页榜单',
+      'rankNextPage': '下一页榜单',
+      'rankPosition': '原榜第 @rank 名',
       'getRanklistFailed': '获取排行榜数据失败',
       'getSomeOfGalleriesFailed': '获取部分画廊数据失败',
 

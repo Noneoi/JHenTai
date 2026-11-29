@@ -808,6 +808,23 @@ class en_US {
       'getPopularListFailed': 'Get Popular List Failed',
 
       /// ranklist page
+      'rankDaily': 'Daily rankings',
+      'rankMonthly': 'Monthly rankings',
+      'rankYearly': 'Yearly rankings',
+      'rankAllTime': 'All-time rankings',
+      'rankPeriod': 'Choose ranking period',
+      'rankFilterInput': 'Keyword or tag',
+      'rankFilterScope': 'Filters match only titles and tags shown on loaded ranking pages.',
+      'rankInclude': 'Include',
+      'rankExclude': 'Exclude',
+      'rankAddFilter': 'Add filter',
+      'rankClearFilters': 'Clear filters',
+      'rankInvalidFilter': 'Enter a keyword or a complete tag such as language:chinese.',
+      'rankDuplicateFilter': 'This filter is already applied.',
+      'rankNoMatches': 'No matches on the loaded ranking pages.',
+      'rankPreviousPage': 'Previous ranking page',
+      'rankNextPage': 'Next ranking page',
+      'rankPosition': 'Rank @rank',
       'getRanklistFailed': 'Get Ranklist Failed',
       'getSomeOfGalleriesFailed': 'Get Some of Galleries Failed',
 
