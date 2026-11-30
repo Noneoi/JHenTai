@@ -63,6 +63,9 @@ class MacDownloadNotificationService with JHLifeCircleBeanErrorCatch implements 
   final _openRequests = ValueNotifier<int>(0);
   Listenable get openRequests => _openRequests;
   bool _pendingOpen = false;
+  Future<bool>? _takingOpenRequest;
+  int _openRequestRevision = 0;
+  int get openRequestRevision => _openRequestRevision;
   bool get hasBufferedOpenRequest => _pendingOpen;
 
   StreamSubscription<GalleryDownloadNotificationSummary>? _summaries;
@@ -162,13 +165,19 @@ class MacDownloadNotificationService with JHLifeCircleBeanErrorCatch implements 
 
   /// The Runner retains the click until Flutter has mounted its navigation.
   /// Keep a pulled request if the lock screen appears during the channel call.
-  Future<bool> hasPendingOpenRequest() async {
-    if (!isSupported) {
-      return false;
+  Future<bool> hasPendingOpenRequest() {
+    if (!isSupported || _pendingOpen) {
+      return Future.value(_pendingOpen);
     }
+    // A replacement home can start listening while the departing home's native take is in flight.
+    return _takingOpenRequest ??= _takeOpenRequest().whenComplete(() => _takingOpenRequest = null);
+  }
+
+  Future<bool> _takeOpenRequest() async {
     try {
-      if (!_pendingOpen && await channel.invokeMethod<bool>('takeOpenRequest') == true) {
-        _pendingOpen = true;
+      _pendingOpen = await channel.invokeMethod<bool>('takeOpenRequest') == true;
+      if (_pendingOpen) {
+        _openRequestRevision++;
       }
     } on Exception {
       // Notification routing is independent of normal app navigation.
@@ -177,6 +186,8 @@ class MacDownloadNotificationService with JHLifeCircleBeanErrorCatch implements 
   }
 
   void consumeOpenRequest() => _pendingOpen = false;
+
+  void cancelOpenRequest() => _pendingOpen = false;
 
   @visibleForTesting
   Future<void> dispose() async {

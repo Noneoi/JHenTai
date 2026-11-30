@@ -84,7 +84,7 @@ class _HomePageState extends State<HomePage> with LoginRequiredMixin, WindowList
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (macDownloadNotificationService.isListening && ModalRoute.isCurrentOf(context) == true) {
+    if (macDownloadNotificationService.isListening && (ModalRoute.isCurrentOf(context) == true || macDownloadNotificationService.hasBufferedOpenRequest)) {
       _scheduleDownloadNotificationOpen();
     }
   }
@@ -139,18 +139,21 @@ class _HomePageState extends State<HomePage> with LoginRequiredMixin, WindowList
       return;
     }
     // AppKit restores the saved window size after Flutter can already build a desktop home.
-    final windowWidth = await windowService.restoredWindowWidth();
+    final viewport = await windowService.restoredContentSize();
     await WidgetsBinding.instance.endOfFrame;
     if (!mounted) {
       return;
     }
     final home = ModalRoute.of(context);
-    if (home == null || !home.isActive) {
+    if (home == null || !home.isActive || !macDownloadNotificationService.hasBufferedOpenRequest) {
       return;
     }
     // A resumed app can present its lock screen while the channel call is pending.
     if (!home.isCurrent || home.willHandlePopInternally) {
-      home.navigator?.popUntil((route) => route.settings.name == Routes.lock || (identical(route, home) && !route.willHandlePopInternally));
+      home.navigator?.popUntil((route) {
+        final name = route.settings.name;
+        return name == Routes.lock || ((identical(route, home) || name == Routes.home) && !route.willHandlePopInternally);
+      });
       // Popping a full-screen page can itself trigger a deferred layout change.
       if (home.isCurrent) {
         _scheduleDownloadNotificationOpen();
@@ -159,11 +162,14 @@ class _HomePageState extends State<HomePage> with LoginRequiredMixin, WindowList
     }
 
     final layout = styleSetting.actualLayout;
-    if (windowWidth != null && layout != styleSetting.resolveActualLayout(styleSetting.preferredLayout, windowWidth: windowWidth)) {
+    if (viewport != null && layout != styleSetting.layoutForViewport(viewport)) {
       return; // didChangeMetrics will retry on the layout for the restored window.
     }
     final GlobalKey<DownloadPageState> tab;
     if (styleSetting.isInDesktopLayout) {
+      if (!Get.isRegistered<DesktopLayoutPageLogic>()) {
+        return;
+      }
       final logic = Get.find<DesktopLayoutPageLogic>();
       final index = logic.state.icons.indexWhere((icon) => icon.routeName == Routes.download);
       if (index < 0) {
@@ -172,6 +178,9 @@ class _HomePageState extends State<HomePage> with LoginRequiredMixin, WindowList
       tab = logic.state.downloadTabKey;
       logic.handleTapTabBarButton(index);
     } else {
+      if (!Get.isRegistered<MobileLayoutPageV2Logic>()) {
+        return;
+      }
       if (styleSetting.isInTabletLayout) {
         Get.nestedKey(leftV2)?.currentState?.popUntil((route) => route.settings.name == Routes.mobileLayoutV2 && !route.willHandlePopInternally);
       }
@@ -185,35 +194,57 @@ class _HomePageState extends State<HomePage> with LoginRequiredMixin, WindowList
     }
     final downloads = tab.currentState;
     if (layout != styleSetting.actualLayout || downloads == null) {
-      _scheduleDownloadNotificationOpen();
+      return; // Layout changes and the actual home tab mounting both wake a buffered request.
+    }
+    if (!downloads.widget.isActive) {
+      // The user selected another tab in this same layout before the download tab was painted.
+      macDownloadNotificationService.cancelOpenRequest();
       return;
     }
-    // A newer tab choice can supersede the click while the tab is mounting.
-    if (downloads.widget.isActive) {
-      downloads.showOrdinaryDownloads();
+    final displayed = await downloads.showOrdinaryDownloads();
+    // Reading the saved list/grid preference, or mounting that body's controller, can span a resize or a new root route.
+    final currentViewport = await windowService.restoredContentSize();
+    if (!mounted || !home.isCurrent || home.willHandlePopInternally || !macDownloadNotificationService.hasBufferedOpenRequest) {
+      return;
     }
-    macDownloadNotificationService.consumeOpenRequest();
+    if (layout != styleSetting.actualLayout ||
+        (currentViewport != null && layout != styleSetting.layoutForViewport(currentViewport)) ||
+        !identical(tab.currentState, downloads)) {
+      return;
+    }
+    if (!downloads.widget.isActive || downloads.galleryType != DownloadPageGalleryType.download) {
+      macDownloadNotificationService.cancelOpenRequest();
+    } else if (displayed && isRouteVisible(ModalRoute.of(downloads.context)!)) {
+      macDownloadNotificationService.consumeOpenRequest();
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     return buildWindow(
-      child: LayoutBuilder(
-        builder: (_, __) => Obx(
-          () {
+      child: NotificationListener<DownloadTabMounted>(
+        onNotification: (_) {
+          if (macDownloadNotificationService.hasBufferedOpenRequest) {
+            _scheduleDownloadNotificationOpen();
+          }
+          return false;
+        },
+        child: LayoutBuilder(
+          builder: (_, __) => Obx(() {
             /// Opened pages have been moved by [relayout] when the layout changes, this only keeps [StyleSetting.actualLayout] in sync.
             styleSetting.actualLayout = resolveLayoutToApply();
+            if (macDownloadNotificationService.hasBufferedOpenRequest) {
+              _scheduleDownloadNotificationOpen();
+            }
 
             if (styleSetting.actualLayout == LayoutMode.mobileV2) {
               return MobileLayoutPageV2();
             }
-
             if (styleSetting.actualLayout == LayoutMode.tabletV2) {
               return TabletLayoutPageV2();
             }
-
             return DesktopLayoutPage();
-          },
+          }),
         ),
       ),
     );

@@ -28,7 +28,9 @@ import '../mixin/grid_download_page_mixin.dart';
 import 'gallery_grid_download_page_logic.dart';
 
 class GalleryGridDownloadPage extends StatelessWidget with Scroll2TopPageMixin, MultiSelectDownloadPageMixin, GalleryDownloadPageMixin, GridBasePage {
-  GalleryGridDownloadPage({Key? key}) : super(key: key);
+  GalleryGridDownloadPage({Key? key, this.onBodyReady}) : super(key: key);
+
+  final VoidCallback? onBodyReady;
 
   @override
   final DownloadPageGalleryType galleryType = DownloadPageGalleryType.download;
@@ -55,6 +57,7 @@ class GalleryGridDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
   @override
   Widget buildBody(BuildContext context) {
     final grid = super.buildBody(context);
+    onBodyReady?.call();
     if (!usesMacosDownloadSelection) {
       return grid;
     }

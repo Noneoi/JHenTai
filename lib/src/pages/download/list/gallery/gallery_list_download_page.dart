@@ -32,7 +32,9 @@ import 'gallery_list_download_page_logic.dart';
 import 'gallery_list_download_page_state.dart';
 
 class GalleryListDownloadPage extends StatelessWidget with Scroll2TopPageMixin, MultiSelectDownloadPageMixin, GalleryDownloadPageMixin {
-  GalleryListDownloadPage({Key? key}) : super(key: key);
+  GalleryListDownloadPage({Key? key, this.onBodyReady}) : super(key: key);
+
+  final VoidCallback? onBodyReady;
 
   // Bound the extra card shells constructed while filtering a mostly collapsed library.
   static const int _maxPreparedHiddenRows = 32;
@@ -180,6 +182,7 @@ class GalleryListDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
               if (!state.displayGroupsCompleter.isCompleted) {
                 return const Center();
               }
+              onBodyReady?.call();
               final galleries = usesMacosDownloadSelection ? logic.filteredGalleries : logic.downloadService.galleries;
               final animationLimit = performanceSetting.maxGalleryNum4Animation.value;
               final counts = <String, int>{};

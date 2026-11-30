@@ -2,6 +2,7 @@ import 'dart:collection';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
 import 'package:jhentai/src/service/local_config_service.dart';
@@ -19,15 +20,17 @@ WindowService windowService = WindowService();
 class WindowService with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
   bool windowManagerInited = false;
   Future<void>? _initialWindowRestore;
+  static const _windowChannel = MethodChannel('jhentai/window');
 
-  /// AppKit's window width can reach the saved size before Flutter receives its new view metrics.
-  Future<double?> restoredWindowWidth() async {
+  /// AppKit can resize the Flutter view before the engine delivers its new metrics.
+  Future<Size?> restoredContentSize() async {
     await _initialWindowRestore;
     if (!windowManagerInited) {
       return null;
     }
     try {
-      return (await windowManager.getSize()).width;
+      final size = await _windowChannel.invokeListMethod<double>('contentSize');
+      return size == null ? null : Size(size[0], size[1]);
     } on Exception {
       return null;
     }
