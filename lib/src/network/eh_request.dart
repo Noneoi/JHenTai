@@ -57,9 +57,11 @@ class EHRequest with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
   );
   final _favoriteGate = SiteRequestGate(
     defaultTiming: const (requestInterval: Duration(milliseconds: 250), fallbackCooldown: Duration(minutes: 5)),
+    cooldownStore: const RanklistCooldownStore(null, ConfigEnum.favoriteCooldown),
     siteWarning: _favoriteSiteRateWarning,
     endpointName: 'favorites',
   );
+  late final _favoriteCooldownRestore = _favoriteGate.restoreCooldown();
   late final favoriteWrites = FavoriteWriteService(this);
   final favoriteSessionRevision = 0.obs;
 
@@ -72,6 +74,8 @@ class EHRequest with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
   DateTime? get ranklistCooldownUntil => RanklistSetting.isSupported ? _ranklistGate.cooldownUntil : null;
 
   Future<void> finishRanklistCooldownWrites() => _ranklistGate.finishCooldownWrites();
+
+  Future<void> finishFavoriteCooldownWrites() => _favoriteGate.finishCooldownWrites();
 
   late final Dio _dio;
   late final EHCookieManager _cookieManager;
@@ -670,7 +674,8 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
   }
 
   Future<FavoriteStats> readFavoriteStats(FavoriteSession session) async {
-    final response = await _requestManagedFavorite(session, _favoriteUri(session, '/favorites.php'));
+    // The automatic counts refresh must leave resumption to a popup action.
+    final response = await _requestManagedFavorite(session, _favoriteUri(session, '/favorites.php'), allowAfterCooldown: false);
     return parseFavoriteStats(validateFavoriteResponse(response, isEH: session.isEH));
   }
 
@@ -681,6 +686,7 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
     void Function()? onSubmitted,
     CancelToken? cancelToken,
     bool Function()? canStart,
+    bool allowAfterCooldown = true,
   }) async {
     final isWrite = form != null;
     // Cancellation can prevent submission. Once a POST has started, let the
@@ -693,10 +699,11 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
       }
     });
     try {
+      await _favoriteCooldownRestore;
       final response = await _favoriteGate.request<String>(
         cancelToken: token,
         canStart: canSend,
-        allowAfterCooldown: true,
+        allowAfterCooldown: allowAfterCooldown,
         send: () => _dio.requestUri<String>(
           uri,
           data: form,

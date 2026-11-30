@@ -9,10 +9,19 @@ import 'package:flutter_socks_proxy/socks_proxy.dart' show createProxyHttpClient
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jhentai/src/database/dao/dio_cache_dao.dart';
 import 'package:jhentai/src/database/database.dart';
+import 'package:jhentai/src/enum/config_enum.dart';
+import 'package:jhentai/src/enum/config_type_enum.dart';
+import 'package:jhentai/src/model/config.dart';
 import 'package:jhentai/src/model/gallery_url.dart';
 import 'package:jhentai/src/network/eh_cache_manager.dart';
 import 'package:jhentai/src/network/eh_request.dart';
+import 'package:jhentai/src/network/ranklist_cooldown_store.dart';
+import 'package:jhentai/src/network/ranklist_request_gate.dart';
+import 'package:jhentai/src/pages/ranklist/ranklist_page_state.dart';
+import 'package:jhentai/src/service/cloud_service.dart';
 import 'package:jhentai/src/service/favorite_write_service.dart';
+import 'package:jhentai/src/service/isolate_service.dart';
+import 'package:jhentai/src/service/local_config_service.dart';
 import 'package:jhentai/src/service/log.dart';
 import 'package:jhentai/src/service/path_service.dart';
 import 'package:jhentai/src/setting/eh_setting.dart';
@@ -296,6 +305,161 @@ void main() {
           }));
 
   test(
+      'a completed 429 blocks attempts after reopening until an explicit read can resume',
+      () => _exercise((site) async {
+            final a = _gallery(1);
+            site.put(a, 2, _note);
+            final retryAfter = HttpDate.format(DateTime.now().add(const Duration(seconds: 5)));
+            final deadline = HttpDate.parse(retryAfter);
+            site.beforeCommit = (_, response) {
+              response
+                ..statusCode = 429
+                ..headers.set(HttpHeaders.retryAfterHeader, retryAfter);
+              return true;
+            };
+            const action = FavoriteWriteAction.move(4);
+            final first = await _change([a], action);
+            expect(first.items.single.status, FavoriteWriteStatus.unknown);
+            expect(first.retryAfter, deadline);
+            expect(site.activity, ['GET 1', 'POST 1']);
+            site.beforeCommit = null;
+
+            await appDb.close();
+            await _openFavoriteClient();
+            expect(DateTime.now().isBefore(deadline), isTrue);
+            final blocked = await _change([a], action);
+            expect(site.activity, ['GET 1', 'POST 1']);
+            expect(site.statsReads, 0);
+            expect(blocked.items.single.issue, FavoriteWriteIssue.rateLimited);
+            expect(blocked.retryAfter, deadline);
+
+            await Future<void>.delayed(deadline.difference(DateTime.now()) + const Duration(milliseconds: 40));
+            await favoriteSetting.fetchDataFromEH();
+            expect(site.statsReads, 0);
+            expect(site.activity, ['GET 1', 'POST 1']);
+            expect(await _service.readNote(_service.currentSession!, a), _note);
+            expect(site.activity, ['GET 1', 'POST 1', 'GET 1']);
+            expect(site.value(a), (category: 2, note: _note));
+            expect(await RanklistCooldownStore(appDb, ConfigEnum.favoriteCooldown).read(), isNull);
+            expect(site.otherRequests, isEmpty);
+          }));
+
+  test(
+      'cancelling while a 429 body is still open leaves the header deadline for the next client',
+      () => _exercise((site) async {
+            final retryAfter = HttpDate.format(DateTime.now().add(const Duration(minutes: 1)));
+            final deadline = HttpDate.parse(retryAfter);
+            final releaseBody = Completer<void>();
+            site.onRead = (_, response) async {
+              response
+                ..statusCode = 429
+                ..bufferOutput = false
+                ..headers.set(HttpHeaders.retryAfterHeader, retryAfter)
+                ..write('Partial fixture response');
+              await response.flush();
+              await releaseBody.future;
+              return '';
+            };
+            final token = CancelToken();
+            final read = expectLater(
+              _service.readNote(_service.currentSession!, _gallery(1), cancelToken: token),
+              throwsA(isA<FavoriteRequestFailure>().having((error) => error.issue, 'issue', FavoriteWriteIssue.cancelled)),
+            );
+            final observer = AppDb();
+            try {
+              final store = RanklistCooldownStore(observer, ConfigEnum.favoriteCooldown);
+              final elapsed = Stopwatch()..start();
+              DateTime? saved;
+              while ((saved = await store.read()) == null && elapsed.elapsed < const Duration(seconds: 3)) {
+                await Future<void>.delayed(const Duration(milliseconds: 5));
+              }
+              expect(saved, deadline);
+              token.cancel();
+              await read;
+              expect(releaseBody.isCompleted, isFalse);
+
+              await appDb.close();
+              await _openFavoriteClient();
+              final blocked = await _change([_gallery(2)], const FavoriteWriteAction.add(4));
+              expect(blocked.items.single.issue, FavoriteWriteIssue.rateLimited);
+              expect(blocked.retryAfter, deadline);
+              expect(site.activity, ['GET 1']);
+              expect(site.statsReads, 0);
+            } finally {
+              token.cancel();
+              releaseBody.complete();
+              await observer.close();
+            }
+          }));
+
+  test(
+      'favorites, ranklist and metadata have independent cooldowns outside cloud sync',
+      () => _exercise((site) async {
+            final now = HttpDate.parse(HttpDate.format(DateTime.now()));
+            final favoriteDeadline = now.add(const Duration(minutes: 1));
+            final ranklistDeadline = now.add(const Duration(minutes: 2));
+            final metadataDeadline = now.add(const Duration(minutes: 3));
+            site.onRead = (_, response) {
+              response
+                ..statusCode = 429
+                ..headers.set(HttpHeaders.retryAfterHeader, HttpDate.format(favoriteDeadline));
+              return '';
+            };
+            final result = await _change([_gallery(1)], const FavoriteWriteAction.add(4));
+            expect(result.retryAfter, favoriteDeadline);
+            site.otherRetryAfter.addAll({
+              '/toplist.php': HttpDate.format(ranklistDeadline),
+              '/api.php': HttpDate.format(metadataDeadline),
+            });
+            await expectLater(
+              ehRequest.requestRanklistPage(ranklistType: RanklistType.day, pageNo: 0, parser: (_, __) => ''),
+              throwsA(isA<SiteRequestCooldown>().having((error) => error.until, 'deadline', ranklistDeadline)),
+            );
+            await expectLater(
+              ehRequest.requestGalleryMetadata(gid: 1, token: _token(1), parser: (_, __) => ''),
+              throwsA(isA<SiteRequestCooldown>().having((error) => error.until, 'deadline', metadataDeadline)),
+            );
+            expect(site.otherRequests, ['/toplist.php', '/api.php']);
+
+            final oldIsolate = isolateService;
+            isolateService = _InlineConfigIsolate();
+            addTearDown(() => isolateService = oldIsolate);
+            const type = CloudConfigTypeEnum.readIndexRecord;
+            expect(await cloudConfigService.getLocalConfig(type), isNull);
+            final progress = LocalConfig(configKey: ConfigEnum.readIndexRecord, subConfigKey: 'fixture', value: '1', utime: now.toIso8601String());
+            final unrelated = LocalConfig(configKey: ConfigEnum.favoriteCooldown, subConfigKey: '', value: '0', utime: now.toIso8601String());
+            await cloudConfigService.importConfig(CloudConfig(
+              id: 1,
+              shareCode: 'fixture',
+              identificationCode: 'fixture',
+              type: type,
+              version: '1.0.0',
+              config: jsonEncode([progress, unrelated]),
+              ctime: now,
+            ));
+            final exported = await cloudConfigService.getLocalConfig(type);
+            expect(
+              (jsonDecode(exported!.config) as List).single,
+              allOf(
+                containsPair('configKey', progress.configKey.key),
+                containsPair('subConfigKey', progress.subConfigKey),
+                containsPair('value', progress.value),
+              ),
+            );
+
+            await appDb.close();
+            await _openFavoriteClient();
+            expect(ehRequest.ranklistCooldownUntil, ranklistDeadline);
+            expect(ehRequest.activeGalleryMetadataCooldownUntil, metadataDeadline);
+            final reopened = await _change([_gallery(2)], const FavoriteWriteAction.add(4));
+            expect(reopened.retryAfter, favoriteDeadline);
+            expect(reopened.items.single.issue, FavoriteWriteIssue.rateLimited);
+            expect(site.activity, ['GET 1']);
+            expect(site.otherRequests, ['/toplist.php', '/api.php']);
+            expect(site.statsReads, 0);
+          }));
+
+  test(
       'a 200 site ban stops at the first popup and supplies the site deadline',
       () => _exercise((site) async {
             site.onRead = (_, __) => '<p>Your IP address is temporarily banned.<br>Please try again in 40 seconds.</p>';
@@ -564,6 +728,18 @@ Future<String> _seedCache(String url, String response) async {
   return key;
 }
 
+Future<void> _openFavoriteClient() async {
+  appDb = AppDb();
+  userSetting = UserSetting();
+  favoriteSetting = FavoriteSetting();
+  ehSetting = EHSetting();
+  networkSetting = NetworkSetting()..proxyType.value = JProxyType.direct;
+  ehRequest = EHRequest();
+  await ehRequest.doInitBean();
+  await _signIn(_first);
+  await favoriteSetting.doInitBean();
+}
+
 Future<void> _exercise(Future<void> Function(_FavoriteSite) exercise) async {
   final root = await Directory.systemTemp.createTemp('jhentai-favorite-write-');
   final oldDatabase = appDb;
@@ -590,17 +766,9 @@ Future<void> _exercise(Future<void> Function(_FavoriteSite) exercise) async {
     ..appDocDir = root
     ..tempDir = root;
   log = site.logger;
-  appDb = AppDb();
-  userSetting = UserSetting();
-  favoriteSetting = FavoriteSetting();
-  ehSetting = EHSetting();
-  networkSetting = NetworkSetting()..proxyType.value = JProxyType.direct;
-  ehRequest = EHRequest();
   try {
     await HttpOverrides.runWithHttpOverrides(() async {
-      await ehRequest.doInitBean();
-      await _signIn(_first);
-      await favoriteSetting.doInitBean();
+      await _openFavoriteClient();
       await exercise(site);
       await _change([], const FavoriteWriteAction.add(0));
     }, overrides);
@@ -629,6 +797,7 @@ class _FavoriteSite {
   final _entries = <(String, int, int), _Value>{};
   final visits = <_Visit>[];
   final otherRequests = <String>[];
+  final otherRetryAfter = <String, String>{};
   final forms = <Map<String, String>>[];
   int statsReads = 0;
   _Read? onRead;
@@ -664,6 +833,19 @@ class _FavoriteSite {
     response.headers.contentType = ContentType.html;
     var detached = false;
     try {
+      final path = request.uri.path;
+      if (path != '/favorites.php' && path != '/gallerypopups.php') {
+        otherRequests.add(path);
+        final retryAfter = otherRetryAfter[path];
+        if (retryAfter == null) {
+          response.statusCode = 404;
+        } else {
+          response
+            ..statusCode = 429
+            ..headers.set(HttpHeaders.retryAfterHeader, retryAfter);
+        }
+        return;
+      }
       final origin = request.headers.value('x-fixture-origin')!;
       final account = int.tryParse(request.cookies.where((cookie) => cookie.name == 'ipb_member_id').firstOrNull?.value ?? '');
       final hash = request.cookies.where((cookie) => cookie.name == 'ipb_pass_hash').firstOrNull?.value;
@@ -672,18 +854,13 @@ class _FavoriteSite {
         return;
       }
       expect(request.headers.value(HttpHeaders.cacheControlHeader), 'no-cache, no-store');
-      if (request.uri.path == '/favorites.php') {
+      if (path == '/favorites.php') {
         statsReads++;
         final countsByGroup = counts(origin, account);
         response.write('<div class="nosel">${[
           for (var i = 0; i < countsByGroup.length; i++) '<div class="fp"><div>${countsByGroup[i]}</div><div>Fixture $i</div></div>',
           '<div class="fp"><div>0</div><div>Show All Favorites</div></div>'
         ].join()}</div>');
-        return;
-      }
-      if (request.uri.path != '/gallerypopups.php') {
-        otherRequests.add(request.uri.path);
-        response.statusCode = 404;
         return;
       }
       final gid = int.parse(request.uri.queryParameters['gid']!);
@@ -741,6 +918,14 @@ class _NoProxy extends SystemNetworkProxyPlatform {
   Future<bool> getProxyEnable() async => false;
 }
 
+class _InlineConfigIsolate extends IsolateService {
+  @override
+  Future<dynamic> jsonDecodeAsync(String string) async => jsonDecode(string);
+
+  @override
+  Future<String> jsonEncodeAsync(Object object) async => jsonEncode(object);
+}
+
 class _LoopbackOverrides extends HttpOverrides {
   _LoopbackOverrides(this.port, this.site);
 
@@ -771,7 +956,7 @@ class _LoopbackClient implements HttpClient {
 
   @override
   Future<HttpClientRequest> openUrl(String method, Uri url) async {
-    expect(url.host, anyOf(_eh, _ex));
+    expect(url.host, anyOf(_eh, _ex, 'api.e-hentai.org'));
     await site.beforeOpen?.call(method);
     final request = await native.openUrl(method, Uri.http('127.0.0.1:$port', url.path, url.queryParameters));
     request.headers.set('x-fixture-origin', url.host);

@@ -41,7 +41,7 @@ class CloudConfigService with JHLifeCircleBeanErrorCatch implements JHLifeCircle
     switch (config.type) {
       case CloudConfigTypeEnum.readIndexRecord:
         List list = await isolateService.jsonDecodeAsync(config.config);
-        List<LocalConfig> readIndexRecords = list.map((e) => LocalConfig.fromJson(e)).toList();
+        final readIndexRecords = list.map((e) => LocalConfig.fromJson(e)).where((entry) => entry.configKey == ConfigEnum.readIndexRecord);
         await localConfigService.batchWrite(readIndexRecords
             .map((e) => LocalConfigCompanion(
                   configKey: Value(e.configKey.key),

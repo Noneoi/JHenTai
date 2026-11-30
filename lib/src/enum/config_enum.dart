@@ -46,6 +46,7 @@ enum ConfigEnum {
   builtInBlockedUser('builtInBlockedUser'),
   ranklistCooldown('ranklistCooldown'),
   galleryMetadataCooldown('galleryMetadataCooldown'),
+  favoriteCooldown('favoriteCooldown'),
   lastGalleryDownloadGroup('lastGalleryDownloadGroup'),
   macDownloadNotificationsEnabled('macDownloadNotificationsEnabled'),
 
