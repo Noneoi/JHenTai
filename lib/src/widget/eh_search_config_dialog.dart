@@ -10,7 +10,6 @@ import 'package:get/get.dart';
 import 'package:jhentai/src/extension/widget_extension.dart';
 import 'package:jhentai/src/model/search_config.dart';
 import 'package:jhentai/src/pages/search/mixin/search_page_mixin.dart';
-import 'package:jhentai/src/service/quick_search_service.dart';
 import 'package:jhentai/src/service/tag_translation_service.dart';
 import 'package:jhentai/src/setting/favorite_setting.dart';
 import 'package:jhentai/src/utils/route_util.dart';
@@ -765,8 +764,7 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
     bool? result = await Get.dialog(EHDialog(title: 'delete'.tr + '?'));
 
     if (mounted && result == true) {
-      quickSearchService.removeQuickSearch(quickSearchName!);
-      backRoute();
+      backRoute(result: <String, dynamic>{'delete': true});
     }
   }
 

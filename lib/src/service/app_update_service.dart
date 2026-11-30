@@ -1,4 +1,3 @@
-import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
@@ -770,15 +769,12 @@ class MigrateStorageConfigHandler implements UpdateHandler {
 
     Map? map = storageService.read(ConfigEnum.quickSearch.key);
     if (map != null) {
-      Map<String, SearchConfig> quickSearchConfigs = LinkedHashMap.from(map.map((key, value) => MapEntry(key, SearchConfig.fromJson(value))));
-      await localConfigService.write(configKey: ConfigEnum.quickSearch, value: jsonEncode(quickSearchConfigs));
-      await quickSearchService.refreshBean();
+      await quickSearchService.applyQuickSearchSnapshot(jsonEncode(map), onlyIfMissing: true);
     }
 
     List? searchHistories = storageService.read(ConfigEnum.searchHistory.key);
     if (searchHistories != null) {
-      await localConfigService.write(configKey: ConfigEnum.searchHistory, value: jsonEncode(searchHistories));
-      await searchHistoryService.refreshBean();
+      await searchHistoryService.importHistories(jsonEncode(searchHistories), onlyIfMissing: true);
     }
 
     await localConfigService.write(configKey: ConfigEnum.migrateStorageConfig, value: 'true');

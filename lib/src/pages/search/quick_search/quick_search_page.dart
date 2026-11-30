@@ -1,17 +1,23 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/extension/widget_extension.dart';
-import 'package:jhentai/src/model/search_config.dart';
 import 'package:jhentai/src/service/quick_search_service.dart';
 import 'package:jhentai/src/utils/search_util.dart';
 import '../../../config/ui_config.dart';
 import '../search_resume_controls.dart';
 
-class QuickSearchPage extends StatelessWidget {
+class QuickSearchPage extends StatefulWidget {
   final bool automaticallyImplyLeading;
   final ScrollController? scrollController;
 
   const QuickSearchPage({Key? key, this.automaticallyImplyLeading = false, this.scrollController}) : super(key: key);
+
+  @override
+  State<QuickSearchPage> createState() => _QuickSearchPageState();
+}
+
+class _QuickSearchPageState extends State<QuickSearchPage> {
+  List<QuickSearchEntry>? _dragSnapshot;
 
   @override
   Widget build(BuildContext context) {
@@ -19,7 +25,7 @@ class QuickSearchPage extends StatelessWidget {
       appBar: AppBar(
         centerTitle: true,
         title: Text('quickSearch'.tr),
-        automaticallyImplyLeading: automaticallyImplyLeading,
+        automaticallyImplyLeading: widget.automaticallyImplyLeading,
         actions: [
           if (UIConfig.isMacOS)
             IconButton(
@@ -33,24 +39,31 @@ class QuickSearchPage extends StatelessWidget {
       ),
       body: GetBuilder<QuickSearchService>(
         builder: (_) {
-          List<MapEntry<String, SearchConfig>> entries = quickSearchService.quickSearchConfigs.entries.toList();
+          final entries = quickSearchService.quickSearchEntries;
 
           if (UIConfig.isMacOS && entries.isEmpty) {
             return Center(child: Padding(padding: const EdgeInsets.all(16), child: Text('noQuickSearches'.tr, textAlign: TextAlign.center)));
           }
 
           return ReorderableListView.builder(
-            scrollController: scrollController,
-            itemCount: quickSearchService.quickSearchConfigs.length,
-            onReorderItem: quickSearchService.reOrderQuickSearch,
+            scrollController: widget.scrollController,
+            itemCount: entries.length,
+            onReorderStart: (_) => _dragSnapshot = entries,
+            onReorderItem: (oldIndex, newIndex) {
+              final snapshot = _dragSnapshot;
+              _dragSnapshot = null;
+              if (snapshot != null) {
+                quickSearchService.reorderQuickSearches(snapshot, oldIndex, newIndex, withinGroup: false);
+              }
+            },
             padding: const EdgeInsets.only(bottom: 120),
             itemBuilder: (_, int index) => Column(
-              key: Key(entries[index].key),
+              key: ValueKey(entries[index].id),
               mainAxisSize: MainAxisSize.min,
               children: [
                 ListTile(
                   dense: true,
-                  title: Text(entries[index].key, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                  title: Text(entries[index].name, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                   trailing: IconButton(
                     icon: const Icon(Icons.settings),
                     onPressed: () => quickSearchService.handleUpdateQuickSearch(entries[index]),
@@ -59,7 +72,7 @@ class QuickSearchPage extends StatelessWidget {
                     if (UIConfig.isMacOS) {
                       Scaffold.maybeOf(context)?.closeEndDrawer();
                     }
-                    newSearch(rewriteSearchConfig: entries[index].value, savedSearchName: entries[index].key, forceNewRoute: true);
+                    newSearch(rewriteSearchConfig: entries[index].config, savedSearchName: entries[index].name, forceNewRoute: true);
                   },
                 ),
                 const Divider(thickness: 0.7, height: 2),

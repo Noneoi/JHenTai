@@ -187,8 +187,8 @@ class _ConfigSyncPageState extends State<ConfigSyncPage> {
     try {
       await cloudConfigService.importConfig(config);
       toast('success'.tr);
-    } on Exception catch (e) {
-      log.error('importConfig error: $e');
+    } catch (e, stack) {
+      log.error('importConfig error', e, stack);
       toast('failed'.tr);
     }
   }
@@ -234,20 +234,14 @@ class _ConfigSyncPageState extends State<ConfigSyncPage> {
       _loadingState = LoadingState.loading;
     });
 
-    Map<CloudConfigTypeEnum, String> currentConfigMap = {};
-    List<({int type, String version, String config})> uploadConfigs = currentConfigMap.entries.where((entry) => types.contains(entry.key)).map((entry) {
-      return (
-        type: entry.key.code,
-        version: CloudConfigService.configTypeVersionMap[entry.key] ?? '1.0.0',
-        config: entry.value,
-      );
-    }).toList();
-
     try {
-      await jhRequest.requestBatchUploadConfig(
-        configs: uploadConfigs,
-        parser: JHResponseParser.api2Success,
-      );
+      final uploaded = await cloudConfigService.uploadLocalConfigs(types);
+      if (uploaded != true) {
+        toast(uploaded == null ? 'noData'.tr : 'failed'.tr);
+        _loadingState = LoadingState.success;
+        _refresh();
+        return;
+      }
     } on DioException catch (e) {
       log.error('requestUploadConfig error: $e');
       snack('failed'.tr, e.errorMsg ?? '');
