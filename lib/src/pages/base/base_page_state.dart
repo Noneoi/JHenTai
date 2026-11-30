@@ -18,6 +18,9 @@ abstract class BasePageState with Scroll2TopStateMixin {
 
   List<Gallery> galleries = List.empty(growable: true);
 
+  /// Position of row zero relative to this result set, including pages inserted above it.
+  int firstGalleryIndex = 0;
+
   /// The first gallery's id in current page
   String? prevGid;
 

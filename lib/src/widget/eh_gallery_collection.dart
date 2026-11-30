@@ -12,6 +12,8 @@ import 'eh_gallery_list_card_.dart';
 import '../setting/style_setting.dart';
 import 'eh_gallery_waterflow_card.dart';
 
+typedef GalleryCardBuilder = Widget Function(Gallery gallery, int index, Widget card);
+
 /// Act as a List or WaterfallFlow according to Style Setting
 Widget EHGalleryCollection({
   Key? key,
@@ -22,6 +24,7 @@ Widget EHGalleryCollection({
   required CardCallback handleTapCard,
   int? Function(Gallery)? rankOf,
   GalleryCoverBuilder? decorateCover,
+  GalleryCardBuilder? decorateCard,
   CardContextMenuCallback? handleLongPressCard,
   CardContextMenuCallback? handleSecondaryTapCard,
   VoidCallback? handleLoadMore,
@@ -38,7 +41,7 @@ Widget EHGalleryCollection({
           if (index == galleries.length - 1 && loadingState == LoadingState.idle && handleLoadMore != null) {
             SchedulerBinding.instance.addPostFrameCallback((_) => handleLoadMore());
           }
-          return Container(
+          final card = Container(
             decoration: listMode == ListMode.flat || listMode == ListMode.flatWithoutTags
                 ? BoxDecoration(
                     color: UIConfig.backGroundColor(context),
@@ -58,6 +61,7 @@ Widget EHGalleryCollection({
               withTags: listMode == ListMode.listWithTags || listMode == ListMode.flat,
             ),
           );
+          return decorateCard?.call(galleries[index], index, card) ?? card;
         },
         childCount: galleries.length,
         keepPosition: true,
@@ -89,7 +93,7 @@ Widget EHGalleryCollection({
               SchedulerBinding.instance.addPostFrameCallback((_) => handleLoadMore());
             }
 
-            return EHGalleryWaterFlowCard(
+            final card = EHGalleryWaterFlowCard(
               gallery: galleries[index],
               rank: rankOf?.call(galleries[index]),
               downloaded: hasLegacyDownload(galleries[index]),
@@ -99,6 +103,7 @@ Widget EHGalleryCollection({
               handleLongPressCard: handleLongPressCard == null ? null : (gallery, position) => handleLongPressCard(gallery, position),
               handleSecondaryTapCard: handleSecondaryTapCard == null ? null : (gallery, position) => handleSecondaryTapCard(gallery, position),
             );
+            return decorateCard?.call(galleries[index], index, card) ?? card;
           },
           childCount: galleries.length,
         ),

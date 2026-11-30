@@ -22,7 +22,7 @@ class FavoritePage extends BasePage {
         );
 
   @override
-  FavoritePageLogic get logic => Get.put<FavoritePageLogic>(FavoritePageLogic(), permanent: true);
+  FavoritePageLogic get logic => Get.isRegistered<FavoritePageLogic>() ? Get.find<FavoritePageLogic>() : Get.put(FavoritePageLogic(), permanent: true);
 
   @override
   FavoritePageState get state => Get.find<FavoritePageLogic>().state;

@@ -10,9 +10,9 @@ import 'package:jhentai/src/model/gallery_page.dart';
 import 'package:jhentai/src/network/eh_request.dart';
 import 'package:jhentai/src/widget/eh_favorite_sort_order_dialog.dart';
 
+import '../../config/ui_config.dart';
 import '../../enum/config_enum.dart';
 import '../../exception/eh_site_exception.dart';
-import '../../model/gallery.dart';
 import '../../model/search_config.dart';
 import '../../service/local_config_service.dart';
 import '../../utils/eh_spider_parser.dart';
@@ -25,6 +25,9 @@ import 'favorite_page_state.dart';
 class FavoritePageLogic extends BasePageLogic {
   @override
   bool get useSearchConfig => true;
+
+  @override
+  bool get supportsGallerySelection => UIConfig.isMacOS;
 
   @override
   bool get autoLoadNeedLogin => true;
@@ -48,12 +51,7 @@ class FavoritePageLogic extends BasePageLogic {
 
     state.loadingState = LoadingState.loading;
 
-    state.galleries.clear();
-    state.prevGid = null;
-    state.nextGid = null;
-    state.seek = DateTime.now();
-    state.totalCount = null;
-    state.favoriteSortOrder = null;
+    final generation = clearGalleryResults();
 
     jump2Top();
 
@@ -62,6 +60,10 @@ class FavoritePageLogic extends BasePageLogic {
     try {
       await ehRequest.requestChangeFavoriteSortOrder(result, parser: EHSpiderParser.galleryPage2GalleryPageInfo);
     } on DioException catch (e) {
+      if (!acceptsResultGeneration(generation)) {
+        return;
+      }
+
       /// handle with domain fronting, manually load more
       if (e.response?.statusCode == 403 && e.response!.redirects.isNotEmpty) {
         return loadMore(checkLoadingState: false);
@@ -73,12 +75,18 @@ class FavoritePageLogic extends BasePageLogic {
       updateSafely([loadingStateId]);
       return;
     } on EHSiteException catch (e) {
+      if (!acceptsResultGeneration(generation)) {
+        return;
+      }
       log.error('change favorite sort order fail', e.message);
       snack('failed'.tr, e.message);
       state.loadingState = LoadingState.error;
       updateSafely([loadingStateId]);
       return;
     } catch (e) {
+      if (!acceptsResultGeneration(generation)) {
+        return;
+      }
       log.error('change favorite sort order fail', e.toString);
       snack('failed'.tr, e.toString());
       state.loadingState = LoadingState.error;
@@ -86,7 +94,9 @@ class FavoritePageLogic extends BasePageLogic {
       return;
     }
 
-    return loadMore(checkLoadingState: false);
+    if (acceptsResultGeneration(generation)) {
+      await loadMore(checkLoadingState: false);
+    }
   }
 
   @override

@@ -32,6 +32,7 @@ class DesktopLayoutPageLogic extends GetxController with DoubleTapToRefreshLogic
     super.onClose();
 
     resizableController.dispose();
+    state.selectedHomeRoute.dispose();
     state.ranklistTabSelected.dispose();
   }
 

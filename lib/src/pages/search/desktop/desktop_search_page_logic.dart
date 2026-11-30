@@ -48,6 +48,7 @@ class DesktopSearchPageLogic extends GetxController with Scroll2TopLogicMixin {
     }
 
     if (usesMacosSearchWorkspace) {
+      currentTabLogic.leaveGallerySelection();
       currentTabLogic.dismissSuggestions();
       state.currentTabIndex = index;
       _showCurrentTab();
@@ -87,6 +88,7 @@ class DesktopSearchPageLogic extends GetxController with Scroll2TopLogicMixin {
 
   void addNewTab({String? keyword, SearchConfig? rewriteSearchConfig, bool loadImmediately = true, String? savedSearchName}) {
     if (usesMacosSearchWorkspace) {
+      currentTabLogic.leaveGallerySelection();
       currentTabLogic.dismissSuggestions();
     }
     DesktopSearchPageTabLogic newTabLogic = DesktopSearchPageTabLogic(

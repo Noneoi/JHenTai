@@ -55,7 +55,7 @@ class _EHDownloadDialogState extends State<EHDownloadDialog> {
       actionsPadding: const EdgeInsets.only(left: 24, right: 20, bottom: 12),
       content: _buildBody(),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(context), child: Text('cancel'.tr)),
+        TextButton(onPressed: _dismiss, child: Text('cancel'.tr)),
         TextButton(
           onPressed: _confirm,
           child: Text('OK'.tr),
@@ -64,15 +64,21 @@ class _EHDownloadDialogState extends State<EHDownloadDialog> {
     );
   }
 
+  void _dismiss([({String group, bool downloadOriginalImage})? result]) {
+    if (ModalRoute.isCurrentOf(context) == true) {
+      Navigator.pop(context, result);
+    }
+  }
+
   void _confirm() {
     if (group.trim().isEmpty) {
       toast('invalid'.tr);
       if (!UIConfig.isMacOS) {
-        Navigator.pop(context);
+        _dismiss();
       }
       return;
     }
-    Navigator.pop(context, (group: group, downloadOriginalImage: downloadOriginalImage));
+    _dismiss((group: group, downloadOriginalImage: downloadOriginalImage));
   }
 
   Widget _buildBody() {

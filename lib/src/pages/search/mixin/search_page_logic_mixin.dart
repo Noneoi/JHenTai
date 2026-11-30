@@ -20,6 +20,7 @@ import 'package:jhentai/src/utils/string_uril.dart';
 import 'package:jhentai/src/utils/toast_util.dart';
 import 'package:throttling/throttling.dart';
 
+import '../../../config/ui_config.dart';
 import '../../../exception/eh_site_exception.dart';
 import '../../../model/gallery.dart';
 import '../../../model/gallery_page.dart';
@@ -36,6 +37,9 @@ import '../../../widget/loading_state_indicator.dart';
 mixin SearchPageLogicMixin on BasePageLogic {
   @override
   SearchPageStateMixin get state;
+
+  @override
+  bool get supportsGallerySelection => UIConfig.isMacOS;
 
   bool get isGalleryQuery => state.redirectUrl == null && state.searchConfig.searchType == SearchType.gallery;
 
@@ -69,6 +73,7 @@ mixin SearchPageLogicMixin on BasePageLogic {
 
   @override
   void onClose() {
+    leaveGallerySelection();
     state.searchFieldFocusNode.dispose();
     suggestDebouncing.close();
     recordDebouncing.close();
@@ -134,7 +139,9 @@ mixin SearchPageLogicMixin on BasePageLogic {
       toggleBodyType();
     }
 
+    final generation = replaceGalleryResultSource();
     state.galleries.clear();
+    state.firstGalleryIndex = 0;
     state.prevGid = null;
     state.nextGid = null;
     state.totalCount = null;
@@ -150,12 +157,12 @@ mixin SearchPageLogicMixin on BasePageLogic {
         imageName: file.name,
         parser: EHSpiderParser.imageLookup2RedirectUrl,
       );
-      if (!acceptsGalleryPage) {
+      if (!acceptsResultGeneration(generation)) {
         return;
       }
       state.redirectUrl = redirectUrl;
     } on DioException catch (e) {
-      if (!acceptsGalleryPage) {
+      if (!acceptsResultGeneration(generation)) {
         return;
       }
       log.error('fileSearchFailed'.tr, e.errorMsg);
@@ -165,7 +172,7 @@ mixin SearchPageLogicMixin on BasePageLogic {
       updateSafely();
       return;
     } on EHSiteException catch (e) {
-      if (!acceptsGalleryPage) {
+      if (!acceptsResultGeneration(generation)) {
         return;
       }
       log.error('fileSearchFailed'.tr, e.message);
@@ -175,7 +182,7 @@ mixin SearchPageLogicMixin on BasePageLogic {
       updateSafely();
       return;
     } on CheckException catch (_) {
-      if (!acceptsGalleryPage) {
+      if (!acceptsResultGeneration(generation)) {
         return;
       }
       state.hasSearched = false;
@@ -328,6 +335,7 @@ mixin SearchPageLogicMixin on BasePageLogic {
   }
 
   void toggleBodyType() {
+    leaveGallerySelection();
     state.bodyType = (state.bodyType == SearchPageBodyType.galleries ? SearchPageBodyType.suggestionAndHistory : SearchPageBodyType.galleries);
     update();
   }

@@ -1,28 +1,19 @@
 import 'dart:async';
-import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
-import 'package:drift/drift.dart' show Value, driftRuntimeOptions;
-import 'package:executor/executor.dart';
-import 'package:flutter_socks_proxy/socks_proxy.dart' show createProxyHttpClient;
+import 'package:drift/drift.dart' show Value;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart' hide Value;
-import 'package:integral_isolates/integral_isolates.dart';
 import 'package:jhentai/src/database/dao/archive_dao.dart';
-import 'package:jhentai/src/database/dao/dio_cache_dao.dart';
 import 'package:jhentai/src/database/dao/gallery_dao.dart';
 import 'package:jhentai/src/database/dao/gallery_group_dao.dart';
 import 'package:jhentai/src/database/database.dart';
-import 'package:jhentai/src/enum/config_enum.dart';
 import 'package:jhentai/src/l18n/locale_text.dart';
 import 'package:jhentai/src/model/gallery.dart';
 import 'package:jhentai/src/model/jh_layout.dart';
-import 'package:jhentai/src/model/gallery_image.dart';
-import 'package:jhentai/src/model/gallery_url.dart';
-import 'package:jhentai/src/network/eh_cache_manager.dart';
 import 'package:jhentai/src/network/eh_request.dart';
 import 'package:jhentai/src/pages/details/details_page.dart';
 import 'package:jhentai/src/pages/details/details_page_logic.dart';
@@ -30,40 +21,30 @@ import 'package:jhentai/src/pages/setting/download/setting_download_page.dart';
 import 'package:jhentai/src/routes/routes.dart';
 import 'package:jhentai/src/service/archive_download_service.dart';
 import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
-import 'package:jhentai/src/service/isolate_service.dart';
-import 'package:jhentai/src/service/local_config_service.dart';
-import 'package:jhentai/src/service/log.dart';
-import 'package:jhentai/src/service/path_service.dart';
 import 'package:jhentai/src/setting/advanced_setting.dart';
 import 'package:jhentai/src/setting/download_setting.dart';
 import 'package:jhentai/src/setting/style_setting.dart';
 import 'package:jhentai/src/setting/user_setting.dart';
-import 'package:jhentai/src/setting/network_setting.dart';
-import 'package:jhentai/src/utils/eh_executor.dart';
 import 'package:jhentai/src/utils/eh_spider_parser.dart';
 import 'package:path/path.dart';
-import 'package:system_network_proxy_platform_interface/system_network_proxy_platform_interface.dart';
 
+import 'fixtures/gallery_selection.dart';
 import 'fixtures/linked_gallery_pages.dart';
 import 'fixtures/pump_io.dart';
 
 typedef _Status = GallerySelectionEnqueueStatus;
-typedef _Lookup = ({List<({int gid, String token})> list, CancelToken? token, Completer<List<Object?>> response});
-
 const _wait = Duration(seconds: 8);
-const _published = '2026-01-01 10:00';
-
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  late _Fixture fixture;
+  late GallerySelectionFixture fixture;
   setUp(() async {
-    fixture = await _Fixture.create();
+    fixture = await GallerySelectionFixture.create();
     addTearDown(fixture.close);
   });
 
   test('eight selected snapshots report additions, existing tasks, duplicates, failures and cancellation in selection order', () async {
-    final existing = _gallery(90, pages: 8);
+    final existing = selectionGallery(90, pages: 8);
     final other = AppDb();
     try {
       await other.into(other.galleryDownloaded).insert(_savedGallery(existing));
@@ -73,18 +54,18 @@ void main() {
 
     final stop = CancelToken();
     final created = <GalleryDownloadTaskIdentity>[];
-    final first = _gallery(80, pages: 2);
+    final first = selectionGallery(80, pages: 2);
     final pendingMetadata = fixture.network.lookups.stream.first;
     final operation = fixture.enqueue(
       [
         first,
-        _gallery(90),
-        _gallery(80, pages: 15),
-        _gallery(40),
-        _gallery(75, isEH: false),
-        _gallery(65, pages: 3),
-        _gallery(55),
-        _gallery(45, pages: 9),
+        selectionGallery(90),
+        selectionGallery(80, pages: 15),
+        selectionGallery(40),
+        selectionGallery(75, isEH: false),
+        selectionGallery(65, pages: 3),
+        selectionGallery(55),
+        selectionGallery(45, pages: 9),
       ],
       token: stop,
       onCreated: (task) {
@@ -103,7 +84,7 @@ void main() {
       (gid: 75, token: galleryToken),
       (gid: 55, token: galleryToken),
     ]);
-    lookup.response.complete([_metadata(55), _metadata(75, pages: '6'), _metadata(40, pages: '0'), _metadata(999)]);
+    lookup.response.complete([selectionMetadata(55), selectionMetadata(75, pages: '6'), selectionMetadata(40, pages: '0'), selectionMetadata(999)]);
 
     final result = await operation.timeout(_wait);
     expect(result.cancelled, isTrue);
@@ -128,13 +109,13 @@ void main() {
     expect(await GalleryDao.selectGallery(90), _savedGallery(existing));
     expect((await GalleryDao.selectGallery(80))!.title, 'List gallery 80');
     expect((await GalleryDao.selectGallery(80))!.pageCount, 2);
-    expect((await GalleryDao.selectGallery(75))!.galleryUrl, _gallery(75, isEH: false).galleryUrl.url);
+    expect((await GalleryDao.selectGallery(75))!.galleryUrl, selectionGallery(75, isEH: false).galleryUrl.url);
     expect((await GalleryDao.selectGallery(75))!.pageCount, 6);
     expect(fixture.network.detailRequests, isEmpty);
   });
 
   test('complete list, local archive and cached details enqueue with zero requests for supplementary metadata', () async {
-    final archived = _gallery(62, pages: 4);
+    final archived = selectionGallery(62, pages: 4);
     await ArchiveDao.insertArchive(ArchiveDownloadedCompanion.insert(
       gid: Value(archived.gid),
       token: archived.token,
@@ -148,13 +129,13 @@ void main() {
       archiveStatusCode: 0,
       archivePageUrl: '',
       isOriginal: false,
-      insertTime: _published,
+      insertTime: gallerySelectionPublishTime,
       groupName: 'Archives',
     ));
-    final cached = _gallery(53);
+    final cached = selectionGallery(53);
     await fixture.cacheDetail(cached.galleryUrl, detailPageHtml(cached.galleryUrl, pages: 7));
 
-    final result = await fixture.enqueue([_gallery(91, pages: 1), _gallery(62, title: ''), cached]).timeout(_wait);
+    final result = await fixture.enqueue([selectionGallery(91, pages: 1), selectionGallery(62, title: ''), cached]).timeout(_wait);
     expect(result.items.map((item) => item.status), List.filled(3, _Status.queued));
     expect((await GalleryDao.selectGallery(62))!.title, 'Local library title');
     expect((await GalleryDao.selectGallery(62))!.pageCount, 4);
@@ -165,13 +146,13 @@ void main() {
   });
 
   test('the same incomplete gallery shares an in-flight selection with another batch and the card action', () async {
-    final gallery = _gallery(101);
+    final gallery = selectionGallery(101);
     final pending = fixture.network.lookups.stream.first;
     final first = fixture.enqueue([gallery]);
     final lookup = await pending.timeout(_wait);
     final second = fixture.enqueue([gallery], group: const GalleryDownloadGroupChoice('Different group'), original: false);
     final card = fixture.service.enqueueGalleryWithDefaults(gallery);
-    lookup.response.complete([_metadata(gallery.gid)]);
+    lookup.response.complete([selectionMetadata(gallery.gid)]);
     expect((await first.timeout(_wait)).items.single.status, _Status.queued);
     expect((await second.timeout(_wait)).items.single.status, _Status.alreadyExists);
     expect(await card.timeout(_wait), GalleryEnqueueResult.alreadyExists);
@@ -183,7 +164,7 @@ void main() {
   });
 
   test('a concurrent SQLite writer wins the GID without the selection rewriting its options', () async {
-    final gallery = _gallery(115, pages: 2);
+    final gallery = selectionGallery(115, pages: 2);
     final saved = _savedGallery(gallery);
     final other = AppDb();
     final prepared = Completer<void>();
@@ -214,7 +195,7 @@ void main() {
   });
 
   test('a failed item can be submitted again using its original selection snapshot', () async {
-    final gallery = _gallery(122);
+    final gallery = selectionGallery(122);
     final initialLookup = fixture.network.lookups.stream.first;
     final first = fixture.enqueue([gallery]);
     (await initialLookup.timeout(_wait)).response.complete([
@@ -232,7 +213,7 @@ void main() {
       group: const GalleryDownloadGroupChoice('Retry group'),
       downloadOriginalImage: false,
     );
-    (await nextLookup.timeout(_wait)).response.complete([_metadata(gallery.gid)]);
+    (await nextLookup.timeout(_wait)).response.complete([selectionMetadata(gallery.gid)]);
     expect((await retry.timeout(_wait)).items.single.status, _Status.queued);
     expect((await GalleryDao.selectGalleries()).single.groupName, 'Retry group');
   });
@@ -242,7 +223,7 @@ void main() {
     final file = await File(join(fixture.root.path, 'not-a-directory')).create();
     downloadSetting.downloadPath.value = file.path;
     final creations = <GalleryDownloadTaskIdentity>[];
-    final gallery = _gallery(126, pages: 2);
+    final gallery = selectionGallery(126, pages: 2);
     final result = await fixture.enqueue([gallery], onCreated: creations.add).timeout(_wait);
     expect(result.items.single.failure, GallerySelectionEnqueueFailure.queueWriteFailed);
     expect(result.items.single.task, isNull);
@@ -258,7 +239,7 @@ void main() {
   });
 
   test('cancelling waits for no late metadata and a new selection with the same GID keeps its own task', () async {
-    final gallery = _gallery(132);
+    final gallery = selectionGallery(132);
     final token = CancelToken();
     final firstLookup = fixture.network.lookups.stream.first;
     final first = fixture.enqueue([gallery], token: token);
@@ -273,10 +254,10 @@ void main() {
 
     final nextLookup = fixture.network.lookups.stream.first;
     final next = fixture.enqueue([gallery], group: const GalleryDownloadGroupChoice('Second selection'));
-    (await nextLookup.timeout(_wait)).response.complete([_metadata(gallery.gid, pages: '3')]);
+    (await nextLookup.timeout(_wait)).response.complete([selectionMetadata(gallery.gid, pages: '3')]);
     final queued = (await next.timeout(_wait)).items.single;
     expect(queued.status, _Status.queued);
-    abandoned.response.complete([_metadata(gallery.gid, pages: '123')]);
+    abandoned.response.complete([selectionMetadata(gallery.gid, pages: '123')]);
     await Future<void>.delayed(Duration.zero);
     final entry = (await GalleryDao.selectQueueEntries(appDb)).single;
     expect(entry.taskId, queued.task!.taskId);
@@ -285,19 +266,19 @@ void main() {
   });
 
   test('a detail action and deletion supersede a late batch lookup for the same GID', () async {
-    final gallery = _gallery(140);
+    final gallery = selectionGallery(140);
     final pending = fixture.network.lookups.stream.first;
     final batch = fixture.enqueue([gallery]);
     final lookup = await pending.timeout(_wait);
     final created = <GalleryDownloadTaskIdentity>[];
     final detail = await fixture.service.downloadGallery(_details(gallery), onCreated: created.add);
     expect(detail.task, created.single);
-    final selectedBeforeDeletion = await fixture.enqueue([_gallery(gallery.gid, pages: 9)]).timeout(_wait);
+    final selectedBeforeDeletion = await fixture.enqueue([selectionGallery(gallery.gid, pages: 9)]).timeout(_wait);
     expect(selectedBeforeDeletion.items.single.status, _Status.alreadyExists);
     await fixture.service.deleteGalleryByGid(gallery.gid);
     final replacement = await fixture.service.downloadGallery(_details(gallery, pages: 2));
     expect(replacement.task!.taskId, isNot(detail.task!.taskId));
-    lookup.response.complete([_metadata(gallery.gid, pages: '123')]);
+    lookup.response.complete([selectionMetadata(gallery.gid, pages: '123')]);
     expect((await batch.timeout(_wait)).items.single.status, _Status.notSubmitted);
     final entry = (await GalleryDao.selectQueueEntries(appDb)).single;
     expect(entry.taskId, replacement.task!.taskId);
@@ -335,7 +316,7 @@ void main() {
     final field = find.byType(TextField);
     String chosen() => tester.widget<TextField>(field).controller!.text;
     Future<void> detail(int gid) async {
-      final gallery = _gallery(gid, pages: 2);
+      final gallery = selectionGallery(gid, pages: 2);
       final info = EHSpiderParser.detailPage2GalleryAndDetailAndApikey(Headers(), detailPageHtml(gallery.galleryUrl, pages: 2));
       unawaited(Get.toNamed<void>(Routes.details, arguments: DetailsPageArgument(gallery: gallery, galleryUrl: gallery.galleryUrl, detailsPageInfo: info)));
       await frames();
@@ -402,7 +383,7 @@ void main() {
     expect(downloadSetting.captureGalleryDownloadGroups([]).initialGroup, 'default'.tr);
 
     final opened = downloadSetting.captureGalleryDownloadGroups(fixture.service.allGroups);
-    final first = await fixture.service.downloadGallery(_details(_gallery(151)), confirmedGroup: opened.confirm('Confirmed'));
+    final first = await fixture.service.downloadGallery(_details(selectionGallery(151)), confirmedGroup: opened.confirm('Confirmed'));
     expect(first.status, GalleryEnqueueResult.queued);
     expect(downloadSetting.preferredGalleryGroups, isEmpty);
     final restored = DownloadSetting();
@@ -415,12 +396,12 @@ void main() {
 
     final beforeRename = restored.captureGalleryDownloadGroups(fixture.service.allGroups);
     final pending = fixture.network.lookups.stream.first;
-    final batch = fixture.enqueue([_gallery(152)], group: beforeRename.confirm(beforeRename.initialGroup));
+    final batch = fixture.enqueue([selectionGallery(152)], group: beforeRename.confirm(beforeRename.initialGroup));
     final lookup = await pending.timeout(_wait);
     await fixture.service.renameGroup('Confirmed', 'Renamed');
     expect(restored.captureGalleryDownloadGroups(fixture.service.allGroups).initialGroup, 'default'.tr);
     expect(restored.lastGalleryDownloadGroup, 'Confirmed');
-    lookup.response.complete([_metadata(152)]);
+    lookup.response.complete([selectionMetadata(152)]);
     expect((await batch.timeout(_wait)).items.single.status, _Status.queued);
     expect((await GalleryDao.selectGallery(152))!.groupName, 'default'.tr);
     expect((await GalleryGroupDao.selectGalleryGroups()).map((group) => group.groupName), isNot(contains('Confirmed')));
@@ -428,18 +409,18 @@ void main() {
     final captured = restored.captureGalleryDownloadGroups(fixture.service.allGroups).confirm('Renamed');
     await fixture.service.updateGroup(fixture.service.galleryDownloadInfos[151]!, 'Moved group');
     await fixture.service.deleteGroup('Renamed');
-    await fixture.enqueue([_gallery(153, pages: 2)], group: captured).timeout(_wait);
+    await fixture.enqueue([selectionGallery(153, pages: 2)], group: captured).timeout(_wait);
     expect((await GalleryDao.selectGallery(153))!.groupName, 'default'.tr);
     expect((await GalleryGroupDao.selectGalleryGroups()).map((group) => group.groupName), isNot(contains('Renamed')));
     await fixture.service.updateGroup(fixture.service.galleryDownloadInfos[153]!, 'Edited group');
     expect(restored.lastGalleryDownloadGroup, 'default'.tr);
 
-    await fixture.enqueue([_gallery(154, pages: 1)], group: const GalleryDownloadGroupChoice('Manual group')).timeout(_wait);
+    await fixture.enqueue([selectionGallery(154, pages: 1)], group: const GalleryDownloadGroupChoice('Manual group')).timeout(_wait);
     expect(restored.lastGalleryDownloadGroup, 'Manual group');
-    expect(await fixture.service.enqueueGalleryWithDefaults(_gallery(155, pages: 1)), GalleryEnqueueResult.queued);
+    expect(await fixture.service.enqueueGalleryWithDefaults(selectionGallery(155, pages: 1)), GalleryEnqueueResult.queued);
     expect((await GalleryDao.selectGallery(155))!.groupName, 'Manual group');
     await restored.saveDefaultGalleryGroup('Fixed setting');
-    expect(await fixture.service.enqueueGalleryWithDefaults(_gallery(156, pages: 1)), GalleryEnqueueResult.queued);
+    expect(await fixture.service.enqueueGalleryWithDefaults(selectionGallery(156, pages: 1)), GalleryEnqueueResult.queued);
     expect((await GalleryDao.selectGallery(156))!.groupName, 'Fixed setting');
     expect(restored.lastGalleryDownloadGroup, 'Manual group');
   });
@@ -458,16 +439,16 @@ void main() {
       _jsonResponse(request, [
         for (final gid in selected.reversed)
           if (gid != 219)
-            _metadata(
+            selectionMetadata(
               gid,
               token: gid == 217 ? '0123345678' : galleryToken,
               pages: switch (gid) { 216 => '2001', 215 => '0x20', 214 => 'bad', _ => '2' },
             ),
-        if (selected.contains(218)) _metadata(218),
+        if (selected.contains(218)) selectionMetadata(218),
         if (selected.contains(220)) {'gid': 999, 'error': 'Synthetic unrelated row'},
       ]);
     }, () async {
-      final result = await fixture.enqueue(gids.map(_gallery)).timeout(_wait);
+      final result = await fixture.enqueue(gids.map(selectionGallery)).timeout(_wait);
       expect(result.items.map((item) => item.gallery.gid), gids);
       expect(result.items.where((item) => item.status == _Status.failed).map((item) => item.gallery.gid), [219, 218, 217, 216, 215, 214]);
       expect(result.items.where((item) => item.status == _Status.queued).length, 22);
@@ -487,14 +468,14 @@ void main() {
         request.response.write('Too many requests');
         await request.response.close();
       } else {
-        _jsonResponse(request, [for (final item in list) _metadata(item[0] as int)]);
+        _jsonResponse(request, [for (final item in list) selectionMetadata(item[0] as int)]);
       }
     }, () async {
       final result = await fixture.enqueue([
-        _gallery(299, pages: 1),
-        for (int gid = 300; gid < 325; gid++) _gallery(gid),
-        _gallery(325, pages: 1),
-        _gallery(326),
+        selectionGallery(299, pages: 1),
+        for (int gid = 300; gid < 325; gid++) selectionGallery(gid),
+        selectionGallery(325, pages: 1),
+        selectionGallery(326),
       ]).timeout(_wait);
       final retryAfter = result.retryAfter!;
       expect(retryAfter.isAfter(DateTime.now()), isTrue);
@@ -505,13 +486,13 @@ void main() {
 
       ehRequest = EHRequest();
       await ehRequest.doInitBean();
-      final earlyRetry = await fixture.enqueue([_gallery(326)]).timeout(_wait);
+      final earlyRetry = await fixture.enqueue([selectionGallery(326)]).timeout(_wait);
       expect(earlyRetry.retryAfter, retryAfter);
       expect(earlyRetry.items.single.status, _Status.notSubmitted);
       expect(count, 1);
 
       await Future<void>.delayed(retryAfter.difference(DateTime.now()) + const Duration(milliseconds: 50));
-      final permitted = await fixture.enqueue([_gallery(326)]).timeout(_wait);
+      final permitted = await fixture.enqueue([selectionGallery(326)]).timeout(_wait);
       expect(permitted.items.single.status, _Status.queued);
       expect(count, 2);
     });
@@ -533,7 +514,7 @@ void main() {
         await release.future;
       }, () async {
         final token = CancelToken();
-        final pending = fixture.enqueue([_gallery(350)], token: token);
+        final pending = fixture.enqueue([selectionGallery(350)], token: token);
         final started = Stopwatch()..start();
         while (ehRequest.activeGalleryMetadataCooldownUntil == null && started.elapsed < _wait) {
           await Future<void>.delayed(const Duration(milliseconds: 5));
@@ -543,7 +524,7 @@ void main() {
         final cancelled = await pending.timeout(_wait);
         expect(cancelled.items.single.status, _Status.notSubmitted);
         expect(cancelled.cancelled, isTrue);
-        final earlyRetry = await fixture.enqueue([_gallery(350)]).timeout(_wait);
+        final earlyRetry = await fixture.enqueue([selectionGallery(350)]).timeout(_wait);
         expect(earlyRetry.retryAfter, deadline);
         expect(earlyRetry.items.single.status, _Status.notSubmitted);
         expect(requests, 1);
@@ -558,19 +539,6 @@ void main() {
   });
 }
 
-Gallery _gallery(int gid, {int? pages, String? title, bool isEH = true}) => Gallery(
-      galleryUrl: GalleryUrl(isEH: isEH, gid: gid, token: galleryToken),
-      title: title ?? 'List gallery $gid',
-      category: 'Non-H',
-      cover: GalleryImage(url: 'https://example.invalid/cover.png'),
-      pageCount: pages,
-      rating: 3,
-      hasRated: false,
-      publishTime: _published,
-      isExpunged: false,
-      tags: LinkedHashMap(),
-    );
-
 GalleryDownloadedData _savedGallery(Gallery gallery) => GalleryDownloadedData(
       gid: gallery.gid,
       token: gallery.token,
@@ -580,7 +548,7 @@ GalleryDownloadedData _savedGallery(Gallery gallery) => GalleryDownloadedData(
       galleryUrl: gallery.galleryUrl.url,
       publishTime: gallery.publishTime,
       downloadStatusIndex: DownloadStatus.paused.index,
-      insertTime: _published,
+      insertTime: gallerySelectionPublishTime,
       downloadOriginalImage: false,
       priority: 2,
       sortOrder: 3,
@@ -601,268 +569,7 @@ GalleryDownloadRequest _details(Gallery gallery, {int pages = 1}) => GalleryDown
       tags: '',
     );
 
-Map<String, Object> _metadata(int gid, {String token = galleryToken, String pages = '2'}) => {
-      'gid': gid,
-      'token': token,
-      'title': 'API gallery $gid',
-      'title_jpn': '',
-      'category': 'Non-H',
-      'thumb': 'https://example.invalid/cover.png',
-      'filecount': pages,
-      'rating': '3.00',
-      'uploader': 'Synthetic uploader',
-      'posted': '1767261600',
-      'expunged': false,
-      'filesize': 100,
-      'torrentcount': '0',
-      'tags': ['language:english'],
-    };
-
 void _jsonResponse(HttpRequest request, List<Object?> entries) {
   request.response.headers.contentType = ContentType.json;
   request.response.write(jsonEncode({'gmetadata': entries}));
-}
-
-class _Fixture {
-  _Fixture(this.root);
-
-  final Directory root;
-  final service = GalleryDownloadService();
-  final network = _BatchNetwork();
-  final _oldDb = appDb;
-  final _oldPath = pathService;
-  final _oldSetting = downloadSetting;
-  final _oldNetworkSetting = networkSetting;
-  final _oldLog = log;
-  final _oldRequest = ehRequest;
-  final _oldIsolate = isolateService;
-  final _oldDatabaseWarning = driftRuntimeOptions.dontWarnAboutMultipleDatabases;
-
-  static Future<_Fixture> create() async {
-    final root = await Directory.systemTemp.createTemp('jhentai-gallery-selection-');
-    final fixture = _Fixture(root);
-    driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
-    pathService = PathService()
-      ..appDocDir = root
-      ..tempDir = await Directory(join(root.path, 'tmp')).create();
-    appDb = AppDb();
-    log = _SilentLog();
-    isolateService = _InlineIsolate();
-    ehRequest = fixture.network;
-    downloadSetting = DownloadSetting();
-    await downloadSetting.initBean();
-    await fixture.service.doInitBean();
-    fixture.service.executor = _NeverRunExecutor();
-    return fixture;
-  }
-
-  Future<GallerySelectionEnqueueResult> enqueue(
-    Iterable<Gallery> galleries, {
-    GalleryDownloadGroupChoice group = const GalleryDownloadGroupChoice('Selected group'),
-    bool original = true,
-    CancelToken? token,
-    void Function(GalleryDownloadTaskIdentity)? onCreated,
-  }) =>
-      service.enqueueGallerySelection(
-        galleries.map(GalleryDownloadCandidate.snapshot),
-        group: group,
-        downloadOriginalImage: original,
-        cancelToken: token,
-        onCreated: onCreated,
-      );
-
-  Future<void> cacheDetail(GalleryUrl url, String html) async {
-    final keyUrl = Uri.parse(url.url).replace(queryParameters: {'p': '0', 'hc': '0'}).toString();
-    final options = RequestOptions(path: keyUrl, extra: {EHCacheManager.realUriExtraKey: keyUrl});
-    await DioCacheDao.insertCache(DioCacheData(
-      cacheKey: CacheOptions.defaultCacheKeyBuilder(options),
-      url: keyUrl,
-      content: utf8.encode(jsonEncode(html)),
-      headers: utf8.encode('{}'),
-      expireDate: DateTime.now().add(const Duration(minutes: 2)),
-    ));
-  }
-
-  Future<void> withLoopback(
-    Future<void> Function(HttpRequest, List<List<dynamic>>) handle,
-    Future<void> Function() exercise,
-  ) async {
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    final overrides = _LoopbackOverrides(server.port);
-    final previousOverrides = HttpOverrides.current;
-    final previousProxy = SystemNetworkProxyPlatform.instance;
-    SystemNetworkProxyPlatform.instance = _NoProxy();
-    networkSetting = NetworkSetting()..proxyType.value = JProxyType.direct;
-    await localConfigService.write(
-      configKey: ConfigEnum.ehCookie,
-      value: jsonEncode(['ipb_member_id=1234', 'ipb_pass_hash=synthetic-test-hash', 'igneous=synthetic-personal-cookie']),
-    );
-    server.listen((request) async {
-      try {
-        expect(request.method, 'POST');
-        expect(request.uri.path, '/api.php');
-        expect(request.headers[HttpHeaders.cookieHeader], isNull);
-        expect(request.headers[HttpHeaders.authorizationHeader], isNull);
-        final body = jsonDecode(await utf8.decoder.bind(request).join()) as Map<String, dynamic>;
-        expect(body.keys, unorderedEquals(['method', 'gidlist', 'namespace']));
-        expect(body['method'], 'gdata');
-        expect(body['namespace'], 1);
-        final list = (body['gidlist'] as List).cast<List<dynamic>>();
-        await handle(request, list);
-      } finally {
-        try {
-          await request.response.close();
-        } on SocketException {
-          // The caller can cancel while the response is being sent.
-        }
-      }
-    });
-    try {
-      await HttpOverrides.runWithHttpOverrides(() async {
-        ehRequest = EHRequest();
-        await ehRequest.doInitBean();
-        await exercise();
-      }, overrides);
-    } finally {
-      overrides.close();
-      await server.close(force: true);
-      SystemNetworkProxyPlatform.instance = previousProxy;
-      HttpOverrides.global = previousOverrides;
-      ehRequest = network;
-    }
-  }
-
-  bool _closed = false;
-  Future<void> close() async {
-    if (_closed) {
-      return;
-    }
-    _closed = true;
-    await service.shutdown();
-    await network.lookups.close();
-    await appDb.close();
-    Get.reset();
-    appDb = _oldDb;
-    pathService = _oldPath;
-    downloadSetting = _oldSetting;
-    networkSetting = _oldNetworkSetting;
-    ehRequest = _oldRequest;
-    log = _oldLog;
-    isolateService = _oldIsolate;
-    driftRuntimeOptions.dontWarnAboutMultipleDatabases = _oldDatabaseWarning;
-    await root.delete(recursive: true);
-  }
-}
-
-class _BatchNetwork extends EHRequest {
-  final lookups = StreamController<_Lookup>.broadcast();
-  final detailRequests = <String>[];
-  int requestCount = 0;
-
-  @override
-  Future<T> requestGalleryMetadatas<T>({
-    required List<({int gid, String token})> list,
-    required HtmlParser<T> parser,
-    CancelToken? cancelToken,
-  }) async {
-    requestCount++;
-    final response = Completer<List<Object?>>();
-    lookups.add((list: list, token: cancelToken, response: response));
-    return parser(Headers(), {'gmetadata': await response.future});
-  }
-
-  @override
-  Future<T> requestDetailPage<T>({
-    required String galleryUrl,
-    int thumbnailsPageIndex = 0,
-    bool useCacheIfAvailable = true,
-    CancelToken? cancelToken,
-    required HtmlParser<T> parser,
-  }) async {
-    detailRequests.add(galleryUrl);
-    throw StateError('No synthetic detail request was configured');
-  }
-}
-
-class _NeverRunExecutor implements EHExecutor {
-  @override
-  Future<R> scheduleTask<R>(int priority, AsyncTask<R> task) => Completer<R>().future;
-
-  @override
-  void cancelTask(AsyncTask task) {}
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
-class _InlineIsolate extends IsolateService {
-  @override
-  Future<R> run<Q, R>(IsolateCallback<Q, R> callback, Q message, {String? debugLabel}) async => await callback(message);
-}
-
-class _NoProxy extends SystemNetworkProxyPlatform {
-  @override
-  Future<bool> getProxyEnable() async => false;
-}
-
-class _LoopbackOverrides extends HttpOverrides {
-  _LoopbackOverrides(this.port);
-
-  final int port;
-  final _clients = <HttpClient>[];
-
-  @override
-  HttpClient createHttpClient(SecurityContext? context) {
-    final native = createProxyHttpClient()..findProxy = (_) => 'DIRECT';
-    _clients.add(native);
-    return _LoopbackClient(native, port);
-  }
-
-  void close() {
-    for (final client in _clients) {
-      client.close(force: true);
-    }
-  }
-}
-
-class _LoopbackClient implements HttpClient {
-  _LoopbackClient(this.native, this.port);
-
-  final HttpClient native;
-  final int port;
-
-  @override
-  Future<HttpClientRequest> openUrl(String method, Uri url) {
-    expect((method, url.host, url.path), ('POST', 'api.e-hentai.org', '/api.php'));
-    return native.openUrl(method, Uri.http('127.0.0.1:$port', url.path, url.queryParameters));
-  }
-
-  @override
-  Duration? get connectionTimeout => native.connectionTimeout;
-
-  @override
-  set connectionTimeout(Duration? timeout) => native.connectionTimeout = timeout;
-
-  @override
-  set idleTimeout(Duration timeout) => native.idleTimeout = timeout;
-
-  @override
-  void close({bool force = false}) => native.close(force: force);
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
-class _SilentLog extends LogService {
-  @override
-  void debug(Object msg, [bool withStack = false]) {}
-
-  @override
-  void info(Object msg, [bool withStack = false]) {}
-
-  @override
-  void warning(Object msg, [Object? error, bool withStack = false]) {}
-
-  @override
-  void error(Object msg, [Object? error, StackTrace? stackTrace]) {}
 }

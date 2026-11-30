@@ -47,6 +47,31 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
 
   bool get useSearchConfig;
 
+  /// Search and personal favorites can own a selection of the currently loaded rows on macOS.
+  bool get supportsGallerySelection => false;
+  late final gallerySelectionEpoch = ValueNotifier(0);
+  int _resultGeneration = 0;
+  SearchConfig? _refreshingQuery;
+
+  void leaveGallerySelection() {
+    if (supportsGallerySelection) {
+      gallerySelectionEpoch.value++;
+    }
+  }
+
+  @protected
+  int replaceGalleryResultSource() {
+    if (supportsGallerySelection) {
+      leaveGallerySelection();
+      _resultGeneration++;
+      state.refreshState = LoadingState.idle;
+    }
+    return _resultGeneration;
+  }
+
+  @protected
+  bool acceptsResultGeneration(int generation) => generation == _resultGeneration && acceptsGalleryPage;
+
   String get searchConfigKey => runtimeType.toString();
 
   bool get autoLoadForFirstTime => true;
@@ -82,6 +107,8 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
     }
   }
 
+  void _updateRefreshState() => updateSafely([refreshStateId, if (supportsGallerySelection) bodyId]);
+
   /// pull-down
   Future<void> handlePullDown() async {
     if (state.prevGid == null) {
@@ -98,14 +125,18 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
       return;
     }
 
+    final generation = replaceGalleryResultSource();
+    if (supportsGallerySelection && state.loadingState == LoadingState.loading) {
+      state.loadingState = state.nextGid == null && state.galleries.isNotEmpty ? LoadingState.noMore : LoadingState.idle;
+    }
     state.refreshState = LoadingState.loading;
-    updateSafely([refreshStateId]);
+    _updateRefreshState();
 
     GalleryPageInfo galleryPage;
     List<Gallery> galleries;
     try {
       final result = await _getActiveGalleryPage(cleanDuplicate: false);
-      if (result == null || !acceptsGalleryPage) {
+      if (result == null || !acceptsResultGeneration(generation)) {
         return;
       }
       (galleryPage, galleries) = result;
@@ -113,7 +144,7 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
       log.error('refreshGalleryFailed'.tr, e.errorMsg);
       snack('refreshGalleryFailed'.tr, e.errorMsg ?? '', isShort: true);
       state.refreshState = LoadingState.error;
-      updateSafely([refreshStateId]);
+      _updateRefreshState();
       return;
     } on EHSiteException catch (e) {
       log.error('refreshGalleryFailed'.tr, e.message);
@@ -124,16 +155,17 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
         onPressed: e.referLink == null ? null : () => launchUrlString(e.referLink!, mode: LaunchMode.externalApplication),
       );
       state.refreshState = LoadingState.error;
-      updateSafely([refreshStateId]);
+      _updateRefreshState();
       return;
     } catch (e) {
       log.error('refreshGalleryFailed'.tr, e.toString());
       snack('refreshGalleryFailed'.tr, e.toString(), isShort: true);
       state.refreshState = LoadingState.error;
-      updateSafely([refreshStateId]);
+      _updateRefreshState();
       return;
     }
 
+    state.firstGalleryIndex = 0;
     state.galleries = galleries;
     state.totalCount = galleryPage.totalCount;
     state.prevGid = galleryPage.prevGid;
@@ -160,7 +192,8 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
 
   /// clear current data first, then refresh
   Future<void> handleClearAndRefresh() async {
-    if (state.loadingState == LoadingState.loading) {
+    if (state.loadingState == LoadingState.loading && (!supportsGallerySelection || _refreshingQuery?.isSameQueryAs(state.searchConfig) == true)) {
+      leaveGallerySelection();
       return;
     }
 
@@ -172,26 +205,37 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
 
     updateSafely();
 
-    return loadMore(checkLoadingState: false);
+    final query = _refreshingQuery = supportsGallerySelection ? state.searchConfig.copyWith() : null;
+    try {
+      await loadMore(checkLoadingState: false);
+    } finally {
+      if (identical(_refreshingQuery, query)) {
+        _refreshingQuery = null;
+      }
+    }
   }
 
   @protected
-  void clearGalleryResults() {
+  int clearGalleryResults() {
+    final generation = replaceGalleryResultSource();
+    state.firstGalleryIndex = 0;
     state.galleries.clear();
     state.prevGid = null;
     state.nextGid = null;
     state.seek = DateTime.now();
     state.totalCount = null;
     state.favoriteSortOrder = null;
+    return generation;
   }
 
   /// pull-down to load page before(after jumping to a certain page), after load, we must restore [state.downloadState]
   /// to [prevState] in case of [prevState] is [noMore]
   Future<void> loadBefore() async {
-    if (state.loadingState == LoadingState.loading) {
+    if (state.loadingState == LoadingState.loading || (supportsGallerySelection && state.refreshState == LoadingState.loading)) {
       return;
     }
 
+    final generation = _resultGeneration;
     LoadingState prevState = state.loadingState;
     state.loadingState = LoadingState.loading;
 
@@ -199,7 +243,7 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
     List<Gallery> galleries;
     try {
       final result = await _getActiveGalleryPage(prevGid: state.prevGid);
-      if (result == null || !acceptsGalleryPage) {
+      if (result == null || !acceptsResultGeneration(generation)) {
         return;
       }
       (galleryPage, galleries) = result;
@@ -228,6 +272,7 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
       return;
     }
 
+    state.firstGalleryIndex -= galleries.length;
     state.galleries.insertAll(0, galleries);
     state.totalCount = galleryPage.totalCount;
     state.prevGid = galleryPage.prevGid;
@@ -240,10 +285,11 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
 
   /// has scrolled to bottom, so need to load more data.
   Future<void> loadMore({bool checkLoadingState = true}) async {
-    if (checkLoadingState && state.loadingState == LoadingState.loading) {
+    if ((checkLoadingState && state.loadingState == LoadingState.loading) || (supportsGallerySelection && state.refreshState == LoadingState.loading)) {
       return;
     }
 
+    final generation = _resultGeneration;
     state.loadingState = LoadingState.loading;
     updateSafely([loadingStateId]);
 
@@ -251,7 +297,7 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
     List<Gallery> galleries;
     try {
       final result = await _getActiveGalleryPage(nextGid: state.nextGid);
-      if (result == null || !acceptsGalleryPage) {
+      if (result == null || !acceptsResultGeneration(generation)) {
         return;
       }
       (galleryPage, galleries) = result;
@@ -301,6 +347,7 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
       return;
     }
 
+    final generation = replaceGalleryResultSource();
     log.info('Jump page to $dateTime');
 
     state.galleries.clear();
@@ -313,7 +360,7 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
     List<Gallery> galleries;
     try {
       final result = await _getActiveGalleryPage(nextGid: state.nextGid, prevGid: state.prevGid, seek: dateTime);
-      if (result == null || !acceptsGalleryPage) {
+      if (result == null || !acceptsResultGeneration(generation)) {
         return;
       }
       (galleryPage, galleries) = result;
@@ -342,6 +389,7 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
       return;
     }
 
+    state.firstGalleryIndex = 0;
     state.galleries = galleries;
     state.totalCount = galleryPage.totalCount;
     state.prevGid = galleryPage.prevGid;
@@ -391,6 +439,11 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
     SearchConfig searchConfig = result['searchConfig'];
     state.searchConfig = searchConfig;
 
+    if (supportsGallerySelection) {
+      await Future.wait([handleClearAndRefresh(), if (useSearchConfig) saveSearchConfig(searchConfig)]);
+      return;
+    }
+
     /// No need to save at search page
     if (useSearchConfig) {
       await saveSearchConfig(searchConfig);
@@ -415,14 +468,15 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
   bool get acceptsGalleryPage => !isClosed;
 
   Future<(GalleryPageInfo, List<Gallery>)?> _getActiveGalleryPage({String? prevGid, String? nextGid, DateTime? seek, bool cleanDuplicate = true}) async {
+    final generation = _resultGeneration;
     try {
       final page = await getGalleryPage(prevGid: prevGid, nextGid: nextGid, seek: seek);
-      if (!acceptsGalleryPage) {
+      if (!acceptsResultGeneration(generation)) {
         return null;
       }
       return (page, await postHandleNewGalleries(page.galleries, cleanDuplicate: cleanDuplicate));
     } catch (_) {
-      if (acceptsGalleryPage) {
+      if (acceptsResultGeneration(generation)) {
         rethrow;
       }
       return null;
