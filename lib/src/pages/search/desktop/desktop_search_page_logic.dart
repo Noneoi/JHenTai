@@ -4,6 +4,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/extension/get_logic_extension.dart';
 import 'package:jhentai/src/model/search_config.dart';
+import 'package:jhentai/src/model/search_resume_position.dart';
 import 'package:jhentai/src/pages/search/desktop/desktop_search_page_state.dart';
 import 'package:jhentai/src/pages/search/mixin/new_search_argument.dart';
 
@@ -86,13 +87,24 @@ class DesktopSearchPageLogic extends GetxController with Scroll2TopLogicMixin {
     addNewTab(rewriteSearchConfig: snapshot, savedSearchName: name);
   }
 
-  void addNewTab({String? keyword, SearchConfig? rewriteSearchConfig, bool loadImmediately = true, String? savedSearchName}) {
+  void addNewTab({
+    String? keyword,
+    SearchConfig? rewriteSearchConfig,
+    bool loadImmediately = true,
+    String? savedSearchName,
+    SearchResumePosition? resumePosition,
+  }) {
     if (usesMacosSearchWorkspace) {
       currentTabLogic.leaveGallerySelection();
       currentTabLogic.dismissSuggestions();
     }
     DesktopSearchPageTabLogic newTabLogic = DesktopSearchPageTabLogic(
-      NewSearchArgument(keyword: keyword, keywordSearchBehaviour: preferenceSetting.searchBehaviour.value, rewriteSearchConfig: rewriteSearchConfig),
+      NewSearchArgument(
+        keyword: keyword,
+        keywordSearchBehaviour: preferenceSetting.searchBehaviour.value,
+        rewriteSearchConfig: rewriteSearchConfig,
+        resumePosition: resumePosition,
+      ),
       loadImmediately,
       savedSearchName: savedSearchName,
     );

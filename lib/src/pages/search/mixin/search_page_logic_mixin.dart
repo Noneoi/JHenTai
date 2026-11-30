@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:get/get.dart';
 import 'package:jhentai/src/database/database.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
@@ -25,14 +26,17 @@ import '../../../exception/eh_site_exception.dart';
 import '../../../model/gallery.dart';
 import '../../../model/gallery_page.dart';
 import '../../../model/search_config.dart';
+import '../../../model/search_resume_position.dart';
 import '../../../network/eh_request.dart';
 import '../../../service/local_config_service.dart';
+import '../../../service/search_resume_service.dart';
 import '../../../service/tag_translation_service.dart';
 import '../../../utils/eh_spider_parser.dart';
 import '../../../service/log.dart';
 import '../../../utils/snack_util.dart';
 import '../../../widget/eh_alert_dialog.dart';
 import '../../../widget/loading_state_indicator.dart';
+import 'gallery_search_results.dart';
 
 mixin SearchPageLogicMixin on BasePageLogic {
   @override
@@ -57,6 +61,128 @@ mixin SearchPageLogicMixin on BasePageLogic {
   final String galleryBodyId = 'galleryBodyId';
   final String searchFieldId = 'searchFieldId';
 
+  GallerySearchResults? _gallerySearch;
+  SearchResumePosition? _resumeTarget;
+  final _searchResumeResult = ValueNotifier<SearchResumeResult?>(null);
+
+  ValueListenable<SearchResumeResult?> get searchResumeResult => _searchResumeResult;
+
+  @protected
+  bool get hasSearchResumeTarget => _resumeTarget != null;
+
+  @protected
+  bool get gallerySearchUsesCurrentSite => _gallerySearch == null || _gallerySearch!.site == SearchResumeSite.current;
+
+  bool get canSaveSearchResumePosition =>
+      UIConfig.isMacOS &&
+      acceptsGalleryPage &&
+      isGalleryQuery &&
+      state.bodyType == SearchPageBodyType.galleries &&
+      state.refreshState != LoadingState.loading &&
+      state.galleries.isNotEmpty &&
+      _gallerySearch?.hasLoadedPages == true;
+
+  /// The caller supplies the currently visible row selected by an explicit action.
+  Future<SearchResumePosition?> saveSearchResumePosition(Gallery gallery) async {
+    if (!canSaveSearchResumePosition || gallery.gid <= 0 || !GalleryUrl.isValidToken(gallery.token)) {
+      return null;
+    }
+    final index = state.firstGalleryIndex + state.galleries.indexOf(gallery);
+    final search = _gallerySearch!;
+    final request = search.requestAt(index);
+    if (!isLoadedGalleryAt(index, gallery) || request == null) {
+      return null;
+    }
+
+    final position = SearchResumePosition.capture(config: search.config, site: search.site, target: gallery, request: request);
+    await searchResumeService.savePosition(position);
+    return position;
+  }
+
+  Future<void> restoreSearchResumePosition(SearchResumePosition position) async {
+    if (!UIConfig.isMacOS) {
+      return;
+    }
+    if (!state.searchConfigInitCompleter.isCompleted) {
+      await state.searchConfigInitCompleter.future;
+    }
+    if (!acceptsGalleryPage) {
+      return;
+    }
+    state.searchFieldFocusNode.unfocus();
+    return _loadSearchResume(position);
+  }
+
+  Future<void> retrySearchResume() {
+    final target = _resumeTarget;
+    return target == null || state.loadingState == LoadingState.loading ? Future.value() : restoreSearchResumePosition(target);
+  }
+
+  Future<void> _loadSearchResume(SearchResumePosition position) async {
+    state.searchConfig = position.config;
+    _resumeTarget = position;
+    _searchResumeResult.value = null;
+    _prepareSearchResults(recordHistory: false);
+    final search = _gallerySearch = GallerySearchResults(state.searchConfig, position.site);
+
+    var atQueryStart = false;
+    final loading = loadGalleryPageReplacingResults(() async {
+      final page = await search.resume(
+        position,
+        _sitePageFetcher(search, resultGeneration, parser: EHSpiderParser.resumeSearchPage2GalleryPageInfo),
+      );
+      atQueryStart = page.atQueryStart;
+      return page.page;
+    }, reportFailure: false);
+    final generation = resultGeneration;
+    await loading;
+    if (!acceptsResultGeneration(generation) || !identical(search, _gallerySearch) || !identical(position, _resumeTarget)) {
+      return;
+    }
+    _searchResumeResult.value = state.loadingState == LoadingState.error
+        ? (outcome: SearchResumeOutcome.unavailable, gallery: null)
+        : searchResumeResultFor(state.galleries, position, atQueryStart: atQueryStart);
+  }
+
+  void _forgetSearchResume() {
+    _resumeTarget = null;
+    _searchResumeResult.value = null;
+  }
+
+  @override
+  Future<void> loadMore({bool checkLoadingState = true}) {
+    final target = _resumeTarget;
+    if (checkLoadingState && target != null && state.loadingState == LoadingState.error && _searchResumeResult.value?.outcome == SearchResumeOutcome.unavailable) {
+      return _loadSearchResume(target);
+    }
+    return super.loadMore(checkLoadingState: checkLoadingState);
+  }
+
+  @override
+  Future<void> handleRefresh({String? updateId}) {
+    _forgetSearchResume();
+    return super.handleRefresh(updateId: updateId);
+  }
+
+  @override
+  int clearGalleryResults() {
+    _gallerySearch?.clearLoadedPages();
+    _searchResumeResult.value = null;
+    return super.clearGalleryResults();
+  }
+
+  @override
+  void didLoadGalleryPage(GalleryPageInfo page, List<Gallery> added, {required bool replacesResults}) {
+    super.didLoadGalleryPage(page, added, replacesResults: replacesResults);
+    _gallerySearch?.pageLoaded(
+      page,
+      count: added.length,
+      firstIndex: state.firstGalleryIndex,
+      total: state.galleries.length,
+      replacesResults: replacesResults,
+    );
+  }
+
   final Debouncing suggestDebouncing = Debouncing(duration: const Duration(milliseconds: 300));
   final Debouncing recordDebouncing = Debouncing(duration: const Duration(milliseconds: 1000));
 
@@ -77,6 +203,7 @@ mixin SearchPageLogicMixin on BasePageLogic {
     state.searchFieldFocusNode.dispose();
     suggestDebouncing.close();
     recordDebouncing.close();
+    _searchResumeResult.dispose();
   }
 
   @override
@@ -86,9 +213,30 @@ mixin SearchPageLogicMixin on BasePageLogic {
   }
 
   @protected
-  Future<void> refreshSearchResults({bool recordHistory = true}) {
-    state.hasSearched = true;
+  Future<void> refreshSearchResults({bool recordHistory = true, bool keepGallerySite = false}) {
+    final wasResuming = _resumeTarget != null;
+    _forgetSearchResume();
+    _prepareSearchResults(recordHistory: recordHistory);
 
+    if (UIConfig.isMacOS && isGalleryQuery) {
+      final previous = _gallerySearch;
+      final site = (keepGallerySite ? previous?.site : null) ?? SearchResumeSite.current;
+      final loading = state.loadingState == LoadingState.loading;
+      // The base refresh coalesces an identical in-flight query. Retain its own result source.
+      if (wasResuming || !loading || previous == null || previous.site != site || !previous.config.isSameQueryAs(state.searchConfig)) {
+        _gallerySearch = GallerySearchResults(state.searchConfig, site, lastGid: keepGallerySite ? previous?.lastGid : null);
+      }
+      if (loading && (wasResuming || (previous != null && previous.site != site))) {
+        state.loadingState = LoadingState.idle;
+      }
+    } else {
+      _gallerySearch = null;
+    }
+    return super.handleClearAndRefresh();
+  }
+
+  void _prepareSearchResults({required bool recordHistory}) {
+    state.hasSearched = true;
     if (state.bodyType == SearchPageBodyType.suggestionAndHistory) {
       toggleBodyType();
     }
@@ -98,10 +246,7 @@ mixin SearchPageLogicMixin on BasePageLogic {
       writeHistory();
     }
 
-    /// reset scroll offset
     state.pageStorageKey = PageStorageKey('$runtimeType::${Random().nextInt(9999999)}');
-
-    return super.handleClearAndRefresh();
   }
 
   Future<void> handleFileSearch() async {
@@ -132,6 +277,8 @@ mixin SearchPageLogicMixin on BasePageLogic {
       return;
     }
     log.info('File search');
+    _forgetSearchResume();
+    _gallerySearch = null;
 
     state.hasSearched = true;
 
@@ -252,27 +399,72 @@ mixin SearchPageLogicMixin on BasePageLogic {
 
   @override
   Future<void> jumpPage(DateTime dateTime) async {
+    _forgetSearchResume();
+    final search = _gallerySearch;
+    final fromDraft = search != null &&
+        state.bodyType == SearchPageBodyType.suggestionAndHistory &&
+        !search.config.isSameQueryAs(state.searchConfig);
     if (state.bodyType == SearchPageBodyType.suggestionAndHistory) {
       toggleBodyType();
     }
     state.hasSearched = true;
+    if (fromDraft) {
+      _gallerySearch = GallerySearchResults(state.searchConfig, SearchResumeSite.current);
+      return loadGalleryPageAtDate(dateTime, clearCursors: true);
+    }
     return super.jumpPage(dateTime);
   }
 
   @override
-  Future<GalleryPageInfo> getGalleryPage({String? prevGid, String? nextGid, DateTime? seek}) {
-    if (state.redirectUrl == null) {
+  Future<GalleryPageInfo> getGalleryPage({String? prevGid, String? nextGid, DateTime? seek}) async {
+    if (state.redirectUrl != null) {
+      log.info('Get galleries data with file search, prevGid:$prevGid, nextGid:$nextGid');
+      return ehRequest.requestGalleryPage(
+        prevGid: prevGid,
+        nextGid: nextGid,
+        seek: seek,
+        url: state.redirectUrl,
+        parser: EHSpiderParser.galleryPage2GalleryPageInfo,
+      );
+    }
+    if (!UIConfig.isMacOS || !isGalleryQuery) {
       return super.getGalleryPage(prevGid: prevGid, nextGid: nextGid, seek: seek);
     }
 
-    log.info('Get galleries data with file search, prevGid:$prevGid, nextGid:$nextGid');
-    return ehRequest.requestGalleryPage(
-      prevGid: prevGid,
-      nextGid: nextGid,
-      seek: seek,
-      url: state.redirectUrl,
-      parser: EHSpiderParser.galleryPage2GalleryPageInfo,
-    );
+    final generation = resultGeneration;
+    await state.searchConfigInitCompleter.future;
+    if (!acceptsResultGeneration(generation)) {
+      throw StateError('Search is no longer active');
+    }
+    final search = _gallerySearch ??= GallerySearchResults(state.searchConfig, SearchResumeSite.current);
+    return search.fetchPage(_sitePageFetcher(search, generation), prevGid: prevGid, nextGid: nextGid, seek: seek);
+  }
+
+  Future<GalleryPageInfo> Function(GalleryPageRequest) _sitePageFetcher(
+    GallerySearchResults search,
+    int generation, {
+    HtmlParser<GalleryPageInfo>? parser,
+  }) {
+    void checkActive() {
+      if (!acceptsResultGeneration(generation) || !identical(search, _gallerySearch)) {
+        throw StateError('Search is no longer active');
+      }
+    }
+
+    return (request) async {
+      checkActive();
+      final site = search.site.indexUrl;
+      final page = await getGalleryPageForConfig(
+        search.config,
+        url: site == search.config.toPath() ? null : site,
+        prevGid: request.prevGid,
+        nextGid: request.nextGid,
+        seek: request.seek,
+        parser: parser,
+      );
+      checkActive();
+      return page;
+    };
   }
 
   @override

@@ -70,11 +70,21 @@ class EHSpiderParser {
     return _galleryPageDocument2GalleryPageInfo(parse(data as String));
   }
 
+  static GalleryPageInfo resumeSearchPage2GalleryPageInfo(Headers headers, dynamic data) {
+    final document = parse(data as String);
+    if (_isLoginPage(document)) {
+      throw EHSiteException(type: EHSiteExceptionType.internalError, message: 'needLoginToOperate'.tr, shouldPauseAllDownloadTasks: false);
+    }
+    return _galleryPageDocument2GalleryPageInfo(document);
+  }
+
+  static bool _isLoginPage(Document document) => document.querySelector('input[type="password"], form[name="ipb_login_form"]') != null;
+
   static GalleryPageInfo favoriteGalleryPage2GalleryPageInfo(Headers headers, dynamic data) {
     final document = parse(data as String);
     // A signed-out redirect can return login HTML with status 200 and no cursors.
     if (document.querySelector('.nosel > .fp') == null) {
-      final needsLogin = document.querySelector('input[type="password"], form[name="ipb_login_form"]') != null;
+      final needsLogin = _isLoginPage(document);
       throw EHSiteException(
         type: EHSiteExceptionType.internalError,
         message: (needsLogin ? 'needLoginToOperate' : 'ehServerError').tr,
@@ -188,8 +198,6 @@ class EHSpiderParser {
     );
   }
 
-  static final _galleryPageCursorPattern = RegExp(r'^-*\d[\d-]*$');
-
   static String? _galleryPageDocument2Cursor(Document document, String direction) {
     final parameter = direction == 'last' ? 'prev' : direction;
     for (final link in document.querySelectorAll('a#u$direction[href], a#d$direction[href]')) {
@@ -199,9 +207,9 @@ class EHSpiderParser {
       }
 
       try {
-        final values = uri.queryParametersAll[parameter];
-        if (values != null && values.length == 1 && _galleryPageCursorPattern.hasMatch(values.single)) {
-          return values.single;
+        final cursor = validGalleryPageCursor(uri.queryParametersAll[parameter]?.singleOrNull);
+        if (cursor != null) {
+          return cursor;
         }
       } on FormatException {
         // The other navigation bar may still contain a usable link.

@@ -4,6 +4,7 @@ import 'package:get/get.dart';
 import 'package:jhentai/src/pages/search/mixin/new_search_argument.dart';
 import 'package:jhentai/src/pages/search/mobile_v2/search_page_mobile_v2_state.dart';
 
+import '../../../config/ui_config.dart';
 import '../../../enum/config_enum.dart';
 import '../../../model/search_config.dart';
 import '../../../service/local_config_service.dart';
@@ -35,6 +36,11 @@ class SearchPageMobileV2Logic extends BasePageLogic with SearchPageLogicMixin {
 
     if (Get.arguments is NewSearchArgument) {
       NewSearchArgument argument = Get.arguments;
+      final position = argument.resumePosition;
+      if (UIConfig.isMacOS && position != null) {
+        await restoreSearchResumePosition(position);
+        return;
+      }
 
       keyword = argument.keyword;
       searchBehaviour = argument.keywordSearchBehaviour ?? preferenceSetting.searchBehaviour.value;

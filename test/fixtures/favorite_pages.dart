@@ -50,6 +50,7 @@ class FavoriteBrowseSite {
   late FutureOr<String> Function(Map<String, String>) reply;
   FutureOr<String> Function(HttpRequest)? favoritePage;
   FutureOr<String> Function(Map<String, String>)? search;
+  FutureOr<String> Function(HttpRequest)? searchPage;
   String? popular;
   String Function(GalleryUrl)? detail;
   FutureOr<String> Function(HttpRequest)? myTags;
@@ -132,8 +133,8 @@ class FavoriteBrowseSite {
       expectSync(request.method, 'GET');
       if (request.uri.path == '/popular' && popular != null) {
         request.response.write(popular);
-      } else if (request.uri.path == '/' && search != null) {
-        request.response.write(await search!(request.uri.queryParameters));
+      } else if (request.uri.path == '/' && (search != null || searchPage != null)) {
+        request.response.write(await (searchPage?.call(request) ?? search!(request.uri.queryParameters)));
       } else if (request.uri.path == '/favorites.php') {
         final query = request.uri.queryParameters;
         queries.add(query);

@@ -206,10 +206,11 @@ class SearchConfig {
   bool isSameQueryAs(SearchConfig other) {
     return searchType == other.searchType &&
         (searchType != SearchType.gallery || publishDateOrder == other.publishDateOrder) &&
-        const MapEquality<String, dynamic>().equals(_effectiveQueryParameters(), other._effectiveQueryParameters());
+        const MapEquality<String, dynamic>().equals(effectiveQueryParameters(), other.effectiveQueryParameters());
   }
 
-  Map<String, dynamic> _effectiveQueryParameters() {
+  /// Parameters normalized for comparing equivalent submitted queries.
+  Map<String, dynamic> effectiveQueryParameters() {
     final parameters = toQueryParameters();
     final query = (parameters['f_search'] as String?)?.trim();
     if (query == null || query.isEmpty) {
