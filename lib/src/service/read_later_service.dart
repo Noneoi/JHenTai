@@ -41,9 +41,11 @@ class ReadLaterService {
           ..where((row) => row.configKey.equals(_configKey))
           ..orderBy([(row) => OrderingTerm.desc(row.utime.cast<int>()), (row) => OrderingTerm.asc(row.subConfigKey)]))
         .get();
+    // A stored key must already be a complete, canonical address.
     return [
       for (final row in rows)
-        if (GalleryUrl.tryParseAddress(row.subConfigKey) case final url? when url.url == row.subConfigKey) ReadLaterEntry(galleryUrl: url, title: row.value),
+        if (GalleryUrl.tryParse(row.subConfigKey) case final url? when url.gid > 0 && url.url == row.subConfigKey)
+          ReadLaterEntry(galleryUrl: url, title: row.value),
     ];
   }
 

@@ -117,6 +117,7 @@ void main() {
     ];
     for (final address in badAddresses) {
       await expectLater(readLaterService.add(galleryUrl: address, title: 'Synthetic title'), throwsArgumentError);
+      await expectLater(readLaterService.contains(address), throwsArgumentError);
       await expectLater(readLaterService.remove(address), throwsArgumentError);
     }
     await expectLater(readLaterService.add(galleryUrl: _eh, title: ' \t'), throwsArgumentError);
@@ -125,10 +126,21 @@ void main() {
     expect(GalleryUrl.parse('See $_eh').url, _eh);
   });
 
-  test('external stored addresses are omitted and the list stays out of cloud read progress', () async {
+  test('noncanonical stored addresses are omitted and the list stays out of cloud read progress', () async {
     await readLaterService.add(galleryUrl: _eh, title: 'Local only');
     final row = await appDb.select(appDb.localConfig).getSingle();
-    await appDb.into(appDb.localConfig).insert(row.copyWith(subConfigKey: 'https://example.invalid/?target=$_eh'));
+    for (final address in [
+      'https://example.invalid/?target=$_eh',
+      'https://e-hentai.org/g/0/$_token/',
+      'https://e-hentai.org/g/0$_gid/$_token/',
+      'https://e-hentai.org/g/9223372036854775808/$_token/',
+      'https://E-HENTAI.ORG/g/$_gid/$_token/',
+      'https://e-hentai.org/g/$_gid/$_token',
+      '$_eh?source=test',
+      '${_eh}extra',
+    ]) {
+      await appDb.into(appDb.localConfig).insert(row.copyWith(subConfigKey: address));
+    }
 
     expect((await readLaterService.listEntries()).single.galleryUrl.url, _eh);
     expect(await cloudConfigService.getLocalConfig(CloudConfigTypeEnum.readIndexRecord), isNull);

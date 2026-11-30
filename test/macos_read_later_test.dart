@@ -249,13 +249,24 @@ void main() {
         expect(find.textContaining('Offline after leaving'), findsNothing);
         expect(site.detailRequests.last, _ex.url);
 
+        Finder removeRow(GalleryUrl gallery) => find.descendant(of: row(gallery), matching: find.byTooltip('removeFromReadLater'.tr));
         await pumpOperation(tester, appDb.customStatement('PRAGMA query_only = ON'));
-        final removeRow = find.descendant(of: row(_ex), matching: find.byTooltip('removeFromReadLater'.tr));
-        await click(removeRow);
+        await click(removeRow(_ex));
         await pumpUntil(tester, () => find.text('readLaterUpdateFailed'.tr).evaluate().isNotEmpty);
         expect(row(_ex), findsOneWidget);
         await pumpOperation(tester, appDb.customStatement('PRAGMA query_only = OFF'));
-        await click(removeRow);
+
+        final secondDb = AppDb();
+        try {
+          expect(await pumpOperation(tester, ReadLaterService(secondDb).add(galleryUrl: _eh.url, title: _title)), isTrue);
+        } finally {
+          await pumpOperation(tester, secondDb.close());
+        }
+        expect(row(_eh), findsNothing);
+        await click(removeRow(_ex));
+        await pumpUntil(tester, () => row(_eh).evaluate().isNotEmpty);
+        expect(row(_ex), findsNothing);
+        await click(removeRow(_eh));
         await pumpUntil(tester, () => find.text('readLaterEmpty'.tr).evaluate().isNotEmpty);
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await frames();
