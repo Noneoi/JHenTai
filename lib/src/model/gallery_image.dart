@@ -50,10 +50,12 @@ class GalleryImage {
       "imageHash": imageHash,
       "path": path,
       "downloadStatus": downloadStatus.index,
+      if (downloadSourceRevision != null) "downloadSourceRevision": downloadSourceRevision,
     };
   }
 
   factory GalleryImage.fromJson(Map<String, dynamic> json) {
+    final revision = json["downloadSourceRevision"];
     return GalleryImage(
       url: json["url"],
       height: json["height"],
@@ -65,6 +67,7 @@ class GalleryImage {
       imageHash: json["imageHash"],
       path: json["path"],
       downloadStatus: DownloadStatus.values[json["downloadStatus"]],
+      downloadSourceRevision: revision is int && revision > 0 ? revision : null,
     );
   }
 

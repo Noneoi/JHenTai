@@ -227,7 +227,9 @@ class _GalleryMetadataStore {
     final rows = await GalleryImageDao.selectImagesByGalleryId(data.gid);
     final images = List<Map<String, dynamic>?>.filled(data.pageCount, null);
     for (final row in rows) {
-      if (row.serialNo >= 0 && row.serialNo < images.length && (row.url.isNotEmpty || row.originalImageUrl != null)) {
+      if (row.serialNo >= 0 &&
+          row.serialNo < images.length &&
+          (row.url.isNotEmpty || row.originalImageUrl != null || row.sourceRevision != null)) {
         final image = gallery?._imageMatchingRow(row) ?? GalleryImage.fromImageData(row);
         images[row.serialNo] = image.toJson()..['downloadStatus'] = row.downloadStatusIndex;
       }
@@ -326,6 +328,10 @@ class _GalleryMetadataStore {
         continue;
       }
       final image = images[serialNo]!;
+      if (image.url.isEmpty && image.originalImageUrl == null && image.downloadSourceRevision == null) {
+        images[serialNo] = null;
+        continue;
+      }
       image.path = DownloadPathResolver.computeImageDownloadRelativePath(gallery, _downloadUrlFor(gallery, image), serialNo, storedPath: image.path);
       image.imageHash ??= '';
     }

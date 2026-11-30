@@ -40,7 +40,14 @@ class GalleryImageDao {
     return appDb.select(appDb.image).get();
   }
 
-  static Future<List<ImageData>> selectImagesByGalleryId(int gid) {
+  static Future<List<ImageData>> selectImagesByGalleryId(int gid, {String? taskId}) {
+    if (taskId != null) {
+      final db = appDb;
+      return db.customSelect('''
+        SELECT image.* FROM image JOIN gallery_queue_identity USING (gid)
+        WHERE image.gid = ? AND task_id = ? ORDER BY serialNo
+      ''', variables: [Variable<int>(gid), Variable<String>(taskId)]).map((row) => db.image.map(row.data)).get();
+    }
     return (appDb.select(appDb.image)
           ..where((tbl) => tbl.gid.equals(gid))
           ..orderBy([(image) => OrderingTerm(expression: image.serialNo)]))

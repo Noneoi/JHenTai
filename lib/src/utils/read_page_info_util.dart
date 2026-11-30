@@ -19,6 +19,8 @@ import 'convert_util.dart';
 /// [initialIndex] defaults to the read progress recorded before.
 
 Future<ReadPageInfo> buildDownloadedGalleryReadPageInfo(GalleryDownloadInfo gallery, {int? initialIndex}) async {
+  await gallery.prepareForReader();
+
   if (initialIndex == null) {
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.macOS && gallery.downloadProgress.downloadStatus == DownloadStatus.downloaded) {
       final progress = await readProgressService.getGalleryReadProgress({gallery.gid: gallery.pageCount});
@@ -27,9 +29,6 @@ Future<ReadPageInfo> buildDownloadedGalleryReadPageInfo(GalleryDownloadInfo gall
       initialIndex = await readProgressService.getReadProgress(gallery.gid);
     }
   }
-
-  // Make this task's image list resident before the reader takes its own retain.
-  await gallery.ensureImagesLoaded();
 
   return ReadPageInfo(
     mode: ReadMode.downloaded,

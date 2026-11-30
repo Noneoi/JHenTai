@@ -1,14 +1,18 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show ImageByteFormat;
 
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
+import 'package:extended_image/extended_image.dart' show ExtendedRawImage;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
+import 'package:jhentai/src/database/dao/gallery_dao.dart';
+import 'package:jhentai/src/database/dao/gallery_image_dao.dart';
 import 'package:jhentai/src/database/database.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
 import 'package:jhentai/src/l18n/locale_text.dart';
@@ -352,6 +356,125 @@ void main() {
       variant: TargetPlatformVariant.only(TargetPlatform.macOS),
       skip: !Platform.isMacOS);
 
+  for (final (freshFirst, newAttempt) in [(false, false), (true, false), (false, true), (true, true)]) {
+    testWidgets('an open reader sees the peer refresh: freshFirst=$freshFirst newAttempt=$newAttempt', (tester) {
+      return withReader(tester, const Size(980, 700), () async {
+        const oldUrl = '/expired.jpg';
+        const newUrl = '/renewed.png';
+        final oldFile = File(p.join(directory.path, '3.jpg'));
+        final terminal = <GalleryDownloadTerminalEvent>[];
+        final summaries = <GalleryDownloadNotificationSummary>[];
+        final firstDb = appDb;
+        final secondDb = AppDb();
+        final other = GalleryDownloadService();
+        final subscriptions = [
+          for (final download in [service, other]) ...[download.terminalEvents.listen(terminal.add), download.notificationSummaries.listen(summaries.add)],
+        ];
+        try {
+          await pumpOperation(tester, GalleryImageDao.insertImage(ImageData(
+            gid: _gid,
+            serialNo: 3,
+            url: site.origin + oldUrl,
+            path: p.relative(oldFile.path, from: pathService.getVisibleDir().path),
+            imageHash: 'fixture',
+            downloadStatusIndex: DownloadStatus.paused.index,
+          )));
+          await pumpOperation(tester, service.resumeDownloadGallery(gallery));
+          await site.wait(tester, oldUrl, 1);
+          Future<void> openFromDownloads() async {
+            final info = await pumpOperation(tester, buildDownloadedGalleryReadPageInfo(gallery, initialIndex: 2));
+            await open(tester, info: info);
+          }
+
+          await openFromDownloads();
+          expect(enabled(tester), isTrue);
+          expect(Get.find<HorizontalDoubleColumnLayoutLogic>().computeImagesInPageIndex(1), [2, 3]);
+          expect(Get.find<ReadPageLogic>().state.images[3]?.path, endsWith('/3.jpg'));
+
+          appDb = secondDb;
+          await pumpOperation(tester, other.doInitBean());
+          await site.wait(tester, oldUrl, 2);
+          if (newAttempt) {
+            final peer = other.galleryDownloadInfos[_gid]!;
+            await pumpOperation(tester, other.pauseDownloadGallery(peer));
+            await pumpOperation(tester, other.resumeDownloadGallery(peer));
+            await site.wait(tester, oldUrl, 3);
+          }
+          await site.reply(tester, oldUrl, [], ContentType.text, status: HttpStatus.forbidden);
+          await site.wait(tester, '/gallery', 1);
+          await site.reply(tester, '/gallery', utf8.encode(site.galleryHtml), ContentType.html);
+          await site.wait(tester, page4, 1);
+          await site.reply(tester, page4, utf8.encode(site.imageHtml.replaceAll('/file/3.png', newUrl)), ContentType.html);
+          await site.wait(tester, newUrl, 1);
+
+          Future<void> finishOld() async {
+            appDb = firstDb;
+            await site.reply(tester, oldUrl, _png, ContentType('image', 'jpeg'), first: true);
+            await pumpOperation(tester, service.executor.join(withWaiting: true));
+            expect(oldFile.existsSync(), isFalse);
+          }
+
+          Future<void> finishNew() async {
+            appDb = secondDb;
+            await site.reply(tester, newUrl, _png, ContentType('image', 'png'));
+            await pumpOperation(tester, other.executor.join(withWaiting: true));
+            await pumpUntil(tester, () => terminal.isNotEmpty && summaries.isNotEmpty);
+          }
+
+          if (freshFirst) {
+            await finishNew();
+            await finishOld();
+          } else {
+            await finishOld();
+            expect(terminal, isEmpty);
+            expect(enabled(tester), isTrue);
+            await finishNew();
+          }
+          appDb = secondDb;
+          await pumpOperation(tester, other.shutdown());
+          appDb = firstDb;
+          final requests = site.requests.length;
+          final entry = (await pumpOperation(tester, GalleryDao.selectQueueEntries(appDb, gids: [_gid]))).single;
+          final page = (await pumpOperation(tester, GalleryImageDao.selectImage(_gid, 3)))!;
+          expect(entry.attempt, newAttempt ? 2 : 1);
+          expect((entry.taskId, entry.gallery.downloadStatusIndex), (gallery.taskId, DownloadStatus.downloaded.index));
+          expect((page.url, p.basename(page.path), page.downloadStatusIndex), (site.origin + newUrl, '3.png', DownloadStatus.downloaded.index));
+          if (!freshFirst) {
+            await tester.tap(button(), kind: PointerDeviceKind.mouse);
+          }
+
+          Future<void> expectRenewedPage() async {
+            final placement = find.byWidgetPredicate((widget) => widget is EHImage && widget.galleryImage.path == page.path);
+            final frame = find.descendant(of: placement, matching: find.byType(ExtendedRawImage));
+            await pumpUntil(tester, () => frame.evaluate().isNotEmpty && Get.find<ReadPageLogic>().state.imageContainerSizes[3] != null);
+            final image = tester.widget<ExtendedRawImage>(frame.first).image!;
+            final rgba = (await tester.runAsync(() => image.toByteData(format: ImageByteFormat.rawRgba)))!;
+            expect(rgba.buffer.asUint8List().take(4), [31, 180, 69, 255]);
+            expect(button(), findsNothing);
+            expect(Get.find<ReadPageLogic>().state.currentDownload, same(gallery));
+          }
+
+          await expectRenewedPage();
+          await closeReader(tester);
+          await openFromDownloads();
+          await expectRenewedPage();
+          expect(site.requests.length, requests);
+          expect(terminal.single, (gid: _gid, taskId: gallery.taskId, attempt: entry.attempt, result: GalleryDownloadTerminalResult.completed));
+          expect(summaries.map((summary) => (summary.completed, summary.failed)), [(1, 0)]);
+          expect(tester.takeException(), isNull);
+        } finally {
+          appDb = secondDb;
+          await pumpOperation(tester, other.shutdown());
+          appDb = firstDb;
+          await pumpOperation(tester, secondDb.close());
+          for (final subscription in subscriptions) {
+            await pumpOperation(tester, subscription.cancel());
+          }
+        }
+      });
+    }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
+  }
+
   testWidgets('closing a reader releases its images while its accepted retry finishes in the download queue', (tester) {
     return withReader(tester, const Size(720, 600), () async {
       await open(tester, info: await pumpOperation(tester, buildDownloadedGalleryReadPageInfo(gallery, initialIndex: 2)));
@@ -398,8 +521,9 @@ class _ReaderSite extends EHRequest {
 
   int count(String path) => requests.where((r) => r.uri.path == path).length;
   Future<void> wait(WidgetTester tester, String path, int total) => pumpUntil(tester, () => count(path) == total);
-  Future<void> reply(WidgetTester tester, String path, List<int> bytes, ContentType type, {int status = HttpStatus.ok}) async {
-    final response = requests.lastWhere((r) => r.uri.path == path).response;
+  Future<void> reply(WidgetTester tester, String path, List<int> bytes, ContentType type, {int status = HttpStatus.ok, bool first = false}) async {
+    final matches = requests.where((request) => request.uri.path == path);
+    final response = (first ? matches.first : matches.last).response;
     response.statusCode = status;
     response.headers.contentType = type;
     response.add(bytes);

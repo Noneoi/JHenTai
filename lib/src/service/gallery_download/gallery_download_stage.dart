@@ -91,6 +91,18 @@ class _StagedGalleryImage {
     }
   }
 
+  bool get destinationIsUnchanged {
+    final album = _album;
+    try {
+      return album == null || _repairPosix.fileAt(album._fd, path.basename(destination)) == _previous;
+    } on _RepairDiskFailure catch (error) {
+      if (error.unavailable) {
+        return false;
+      }
+      rethrow;
+    }
+  }
+
   void reset() {
     final fd = _fd;
     if (fd != null && (_repairPosix.truncate(fd, 0) != 0 || _repairPosix.seek(fd, 0, 0) < 0)) {
@@ -110,10 +122,46 @@ class _StagedGalleryImage {
     return _file.readAsStringSync();
   }
 
-  Future<bool> containsCachedImage() async {
-    _rewind();
-    final header = await readImageFileHeader(_file);
-    return identifyImageFileType(header.bytes, fileLength: header.length) != null;
+  /// Decode just the first frame from the exact file to be published.
+  Future<bool> hasReadableFrame(bool Function() isCurrent) async {
+    ui.ImmutableBuffer? buffer;
+    ui.ImageDescriptor? descriptor;
+    ui.Codec? codec;
+    try {
+      _rewind();
+      buffer = await ui.ImmutableBuffer.fromFilePath(_file.path);
+      if (!isCurrent()) {
+        return false;
+      }
+      descriptor = await ui.ImageDescriptor.encoded(buffer);
+      if (!isCurrent()) {
+        return false;
+      }
+      const maxSide = 64;
+      final width = descriptor.width;
+      final height = descriptor.height;
+      if (width <= 0 || height <= 0) {
+        return false;
+      }
+      final longestSide = math.max(width, height);
+      final scaleTo = math.min(longestSide, maxSide);
+      codec = await descriptor.instantiateCodec(
+        targetWidth: math.max(1, width * scaleTo ~/ longestSide),
+        targetHeight: math.max(1, height * scaleTo ~/ longestSide),
+      );
+      if (!isCurrent()) {
+        return false;
+      }
+      final frame = await codec.getNextFrame();
+      frame.image.dispose();
+      return isCurrent();
+    } on Exception {
+      return false;
+    } finally {
+      codec?.dispose();
+      descriptor?.dispose();
+      buffer?.dispose();
+    }
   }
 
   Future<void> copyFrom(io.File source) async {

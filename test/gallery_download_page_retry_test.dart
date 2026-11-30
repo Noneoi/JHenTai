@@ -6,12 +6,12 @@ import 'dart:ui' show instantiateImageCodec;
 
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
-import 'package:drift/drift.dart' show driftRuntimeOptions;
+import 'package:drift/drift.dart' show Value, driftRuntimeOptions;
 import 'package:extended_image/extended_image.dart' show cacheImageFolderName, getCachedImageFile, keyToMd5;
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:get/get.dart';
+import 'package:get/get.dart' hide Value;
 import 'package:jhentai/src/database/dao/gallery_dao.dart';
 import 'package:jhentai/src/database/dao/gallery_download_batch_dao.dart';
 import 'package:jhentai/src/database/dao/gallery_image_dao.dart';
@@ -110,8 +110,8 @@ void main() {
     expect(fixture.network.activeGalleryTransfers, {10: 2});
 
     final gallery20 = fixture.service.galleryDownloadInfos[20]!;
-    expect(fixture.service.retryIncompletePage(gallery20, 1), DownloadPageRetryResult.queued);
-    expect(fixture.service.retryIncompletePage(gallery20, 1), DownloadPageRetryResult.alreadyQueued);
+    expect(await fixture.service.retryIncompletePage(gallery20, 1), DownloadPageRetryResult.queued);
+    expect(await fixture.service.retryIncompletePage(gallery20, 1), DownloadPageRetryResult.alreadyQueued);
     expect(fixture.service.isPageRetryInProgress(gallery20, 1), isTrue);
     final gallery40 = fixture.service.galleryDownloadInfos[40]!..sortOrder = 0;
     await fixture.service.updateGalleryOrder([gallery40]);
@@ -308,7 +308,7 @@ void main() {
     expect(fixture.activity(10), GalleryDownloadActivity.idle);
     expect((await GalleryDao.selectGallery(10))!.downloadStatusIndex, DownloadStatus.downloading.index);
     expect(outcomes, isEmpty);
-    expect(fixture.service.retryIncompletePage(fixture.service.galleryDownloadInfos[10]!, 1), DownloadPageRetryResult.queued);
+    expect(await fixture.service.retryIncompletePage(fixture.service.galleryDownloadInfos[10]!, 1), DownloadPageRetryResult.queued);
     expect(fixture.activity(10), GalleryDownloadActivity.waiting);
     expect(retry.arrived.isCompleted, isFalse);
 
@@ -346,8 +346,8 @@ void main() {
       final before = await metadata.readAsBytes();
 
       if (manual) {
-        expect(fixture.service.retryIncompletePage(gallery, 1), DownloadPageRetryResult.queued);
-        expect(fixture.service.retryIncompletePage(gallery, 1), DownloadPageRetryResult.alreadyQueued);
+        expect(await fixture.service.retryIncompletePage(gallery, 1), DownloadPageRetryResult.queued);
+        expect(await fixture.service.retryIncompletePage(gallery, 1), DownloadPageRetryResult.alreadyQueued);
         await empty.arrived.future.timeout(_wait);
         expect(old!.token?.isCancelled, isTrue);
       }
@@ -371,7 +371,7 @@ void main() {
       expect(fixture.stagingFiles, isEmpty);
 
       fixture.network.reply('/target.jpg', _pagePng, type: ContentType('image', 'png'));
-      expect(fixture.service.retryIncompletePage(gallery, 1), DownloadPageRetryResult.queued);
+      expect(await fixture.service.retryIncompletePage(gallery, 1), DownloadPageRetryResult.queued);
       await fixture.service.executor.join(withWaiting: true).timeout(_wait);
       expect(await target.readAsBytes(), _pagePng);
       expect(await neighbor.readAsBytes(), _pagePng);
@@ -384,7 +384,7 @@ void main() {
         secondPage.copyWith(downloadStatusIndex: DownloadStatus.downloaded.index),
       ]);
       await _until(() => fixture.metadata(row)?['downloadStatusIndex'] == DownloadStatus.downloaded.index);
-      expect(fixture.service.retryIncompletePage(gallery, 1), DownloadPageRetryResult.completed);
+      expect(await fixture.service.retryIncompletePage(gallery, 1), DownloadPageRetryResult.completed);
       expect(fixture.network.requests, [if (manual) '/target.jpg', '/target.jpg', '/target.jpg']);
       expect(fixture.stagingFiles, isEmpty);
     });
@@ -687,8 +687,8 @@ void main() {
         expect(events, isEmpty);
         expect(summaries, isEmpty);
 
-        // The old window can request a page retry, but it cannot borrow the new run.
-        expect(fixture.service.retryIncompletePage(gallery, 1), DownloadPageRetryResult.queued);
+        // The reader can refresh a page during a peer's run without borrowing it.
+        expect(await fixture.service.retryIncompletePage(gallery, 1), DownloadPageRetryResult.unavailable);
         await _until(() => !fixture.service.isPageRetryInProgress(gallery, 1));
         await fixture.service.reDownloadImage(gid, 1);
         expect(await GalleryImageDao.selectImagesByGalleryId(gid), [neighbor, currentPage]);
@@ -854,6 +854,123 @@ void main() {
       });
     });
   }
+
+  for (final (restore, beforeParse) in [(false, false), (true, false), (true, true)]) {
+    test('same-address renewal survives pause and restore: restore=$restore beforeParse=$beforeParse', () async {
+      const gid = 96;
+      const url = '/same.jpg';
+      final row = await fixture.insertGallery(gid, 2, priority: 2);
+      await fixture.addImage(row, 0, '/neighbor.jpg', complete: true);
+      await fixture.page(row, 0).writeAsBytes(_pagePng);
+      final original = await fixture.addImage(row, 1, url, hash: 'deadbeef');
+      final href = imagePagePath(2, gid: gid);
+      const group = '/gallery/$gid?p=0';
+      final detail = fixture.network.detailHtml([imagePagePath(1, gid: gid), href]);
+      fixture.network.reply(url, [], status: HttpStatus.forbidden);
+      final held = beforeParse ? fixture.network.hold(group, utf8.encode(detail), type: ContentType.html) : fixture.network.hold(url, _bluePng);
+      fixture.network.replyHtml(group, detail);
+      fixture.network.replyHtml(href, fixture.network.imageHtml(url, hash: original.imageHash));
+      fixture.network.reply(url, _bluePng);
+
+      await fixture.start();
+      await held.arrived.future.timeout(_wait);
+      final gallery = fixture.service.galleryDownloadInfos[gid]!;
+      final cache = File(path.join(fixture.root.path, cacheImageFolderName, keyToMd5(original.url)));
+      await cache.create(recursive: true);
+      await cache.writeAsBytes(_pagePng);
+      expect((await getCachedImageFile(original.url))?.path, cache.path);
+      await fixture.service.pauseDownloadGallery(gallery);
+      held.finish();
+      await fixture.service.executor.join(withWaiting: true).timeout(_wait);
+
+      final paused = (await GalleryImageDao.selectImage(gid, 1))!;
+      expect(paused.url, beforeParse ? '' : original.url);
+      expect(paused.sourceRevision, beforeParse ? 1 : 2);
+      final metadata = jsonDecode(await fixture.metadataFile(row).readAsString()) as Map;
+      final savedPage = (jsonDecode(metadata['images'] as String) as List)[1] as Map;
+      expect(savedPage['downloadSourceRevision'], paused.sourceRevision);
+      expect(await fixture.page(row, 1).exists(), isFalse);
+
+      if (restore) {
+        await fixture.service.deleteGallery(gallery, deleteImages: false);
+        final directory = fixture.page(row, 0).parent;
+        await directory.rename(path.join(directory.parent.path, '$gid - Moved backup'));
+        expect(await fixture.service.restoreTasks(), 1);
+      }
+      final current = fixture.service.galleryDownloadInfos[gid]!;
+      expect(current.taskId == gallery.taskId, !restore);
+      expect((current.group, current.priority), (row.groupName, row.priority));
+      expect(current.downloadProgress.hasDownloaded, [true, false]);
+      final restored = (await GalleryImageDao.selectImage(gid, 1))!;
+      expect((restored.url, restored.sourceRevision), (paused.url, paused.sourceRevision));
+      if (restore) {
+        expect(restored.path, contains('$gid - Moved backup'));
+      }
+      final beforeHttp = fixture.network.requests.length;
+      await fixture.service.resumeDownloadGallery(current);
+      await _until(() => current.downloadProgress.downloadStatus == DownloadStatus.downloaded);
+      await fixture.service.executor.join(withWaiting: true).timeout(_wait);
+      expect(current.downloadProgress.downloadStatus, DownloadStatus.downloaded);
+      expect(fixture.network.requests.skip(beforeHttp), beforeParse ? [group, href, url] : [url]);
+      final downloaded = (await GalleryImageDao.selectImage(gid, 1))!;
+      expect(downloaded.downloadStatusIndex, DownloadStatus.downloaded.index);
+      final readerFile = File(DownloadPathResolver.computeImageDownloadAbsolutePathFromRelativePath(downloaded.path));
+      expect(await readerFile.readAsBytes(), _bluePng);
+      expect(await File(path.join(readerFile.parent.path, '0.jpg')).readAsBytes(), _pagePng);
+      expect(await cache.readAsBytes(), _pagePng);
+    });
+  }
+
+  test('old restore metadata ignores a malformed source revision without dropping its completed page', () async {
+    final row = await fixture.insertGallery(96, 1, status: DownloadStatus.downloaded);
+    final page = await fixture.addImage(row, 0, '/neighbor.jpg', complete: true);
+    await fixture.page(row, 0).writeAsBytes(_bluePng);
+    await fixture.start();
+    await fixture.service.deleteGallery(fixture.service.galleryDownloadInfos[row.gid]!, deleteImages: false);
+    final metadata = fixture.metadataFile(row);
+    final saved = jsonDecode(await metadata.readAsString()) as Map;
+    final images = jsonDecode(saved['images'] as String) as List;
+    images.single['downloadSourceRevision'] = 'invalid';
+    await metadata.writeAsString(jsonEncode({...saved, 'images': jsonEncode(images)}));
+    expect(await fixture.service.restoreTasks(), 1);
+    expect(await GalleryImageDao.selectImage(row.gid, 0), page);
+    expect(await fixture.page(row, 0).readAsBytes(), _bluePng);
+    expect(fixture.network.requests, isEmpty);
+  });
+
+  test('keep-files deletion saves the latest peer rows before their metadata flush', () async {
+    final row = await fixture.insertGallery(96, 2, status: DownloadStatus.paused);
+    final neighbor = await fixture.addImage(row, 0, '/neighbor.jpg', complete: true);
+    await fixture.page(row, 0).writeAsBytes(_pagePng);
+    final old = await fixture.addImage(row, 1, '/same.jpg');
+    final unrelated = await fixture.insertGallery(97, 1, status: DownloadStatus.downloaded);
+    await fixture.addImage(unrelated, 0, '/unrelated.jpg', complete: true);
+    final otherMetadata = fixture.metadataFile(unrelated);
+    await otherMetadata.writeAsString(jsonEncode({'gallery': unrelated.toJson(), 'images': '[null]'}));
+    final otherBytes = await otherMetadata.readAsBytes();
+
+    await fixture.start();
+    final gallery = fixture.service.galleryDownloadInfos[row.gid]!;
+    await fixture.service.assignPriority(gallery, 3);
+    final metadata = fixture.metadataFile(row);
+    final oldMetadata = await metadata.readAsBytes();
+    final newPage = old.copyWith(sourceRevision: const Value(2), downloadStatusIndex: DownloadStatus.paused.index);
+    await _withSecondDownloadService(fixture, (firstDb, secondDb, other) async {
+      await GalleryImageDao.updateImage(newPage.toCompanion(true));
+      await GalleryDao.updateGallery(row.copyWith(groupName: 'Peer group', priority: 2).toCompanion(true));
+    });
+    expect(await metadata.readAsBytes(), oldMetadata);
+
+    await fixture.service.deleteGallery(gallery, deleteImages: false);
+    expect(await fixture.service.restoreTasks(), 1);
+    final restored = fixture.service.galleryDownloadInfos[row.gid]!;
+    expect(restored.taskId, isNot(gallery.taskId));
+    expect((restored.group, restored.priority), ('Peer group', 2));
+    expect(await GalleryImageDao.selectImagesByGalleryId(row.gid), [neighbor, newPage]);
+    expect(await fixture.page(row, 0).readAsBytes(), _pagePng);
+    expect(await otherMetadata.readAsBytes(), otherBytes);
+    expect(fixture.network.requests, isEmpty);
+  });
 
   test('new settings from an older window save the current task for keep-files restore', () async {
     const gid = 95;
@@ -1030,7 +1147,7 @@ void main() {
     expect(fixture.stagingFiles, isEmpty);
 
     await appDb.customStatement('DROP TRIGGER reject_completed_page');
-    expect(fixture.service.retryIncompletePage(gallery, 1), DownloadPageRetryResult.queued);
+    expect(await fixture.service.retryIncompletePage(gallery, 1), DownloadPageRetryResult.queued);
     await retried.arrived.future.timeout(_wait);
     retried.finish();
     await fixture.service.executor.join(withWaiting: true).timeout(_wait);
@@ -1148,11 +1265,11 @@ void main() {
     final gallery = fixture.service.galleryDownloadInfos[10]!;
     gallery.retainImages(owner: 'test reader');
 
-    expect(fixture.service.retryIncompletePage(gallery, 0), DownloadPageRetryResult.completed);
-    expect(fixture.service.retryIncompletePage(gallery, -1), DownloadPageRetryResult.unavailable);
-    expect(fixture.service.retryIncompletePage(gallery, 3), DownloadPageRetryResult.unavailable);
-    expect(fixture.service.retryIncompletePage(gallery, 1), DownloadPageRetryResult.queued);
-    expect(fixture.service.retryIncompletePage(gallery, 1), DownloadPageRetryResult.alreadyQueued);
+    expect(await fixture.service.retryIncompletePage(gallery, 0), DownloadPageRetryResult.completed);
+    expect(await fixture.service.retryIncompletePage(gallery, -1), DownloadPageRetryResult.unavailable);
+    expect(await fixture.service.retryIncompletePage(gallery, 3), DownloadPageRetryResult.unavailable);
+    expect(await fixture.service.retryIncompletePage(gallery, 1), DownloadPageRetryResult.queued);
+    expect(await fixture.service.retryIncompletePage(gallery, 1), DownloadPageRetryResult.alreadyQueued);
     expect(fixture.service.isPageRetryInProgress(gallery, 1), isTrue);
     expect(old.token?.isCancelled, isTrue);
     await replacement.arrived.future;
@@ -1164,7 +1281,7 @@ void main() {
     final finalPage = fixture.page(first, 1);
     expect(await finalPage.readAsBytes(), [5, 6, 7]);
     expect(gallery.downloadProgress.downloadStatus, DownloadStatus.downloading);
-    expect(fixture.service.retryIncompletePage(gallery, 1), DownloadPageRetryResult.completed);
+    expect(await fixture.service.retryIncompletePage(gallery, 1), DownloadPageRetryResult.completed);
     expect(await fixture.page(first, 0).readAsBytes(), [30]);
     expect((await GalleryImageDao.selectImagesByGalleryId(10)).first, preceding);
 
@@ -1212,7 +1329,7 @@ void main() {
     await fixture.start();
     await stale.arrived.future;
     final gallery = fixture.service.galleryDownloadInfos[10]!;
-    expect(fixture.service.retryIncompletePage(gallery, 1), DownloadPageRetryResult.queued);
+    expect(await fixture.service.retryIncompletePage(gallery, 1), DownloadPageRetryResult.queued);
     await transfer.arrived.future;
     stale.finish();
     await stale.received.future;
@@ -1299,8 +1416,8 @@ void main() {
     expect(await fixture.service.updateGroup(gallery, 'Before sparse retry'), isTrue);
     await _until(() => fixture.metadata(row)?['groupName'] == 'Before sparse retry');
     final before = await fixture.metadataFile(row).readAsBytes();
-    expect(fixture.service.retryIncompletePage(gallery, 2), DownloadPageRetryResult.queued);
-    expect(fixture.service.retryIncompletePage(gallery, 2), DownloadPageRetryResult.alreadyQueued);
+    expect(await fixture.service.retryIncompletePage(gallery, 2), DownloadPageRetryResult.queued);
+    expect(await fixture.service.retryIncompletePage(gallery, 2), DownloadPageRetryResult.alreadyQueued);
     await _until(() => fixture.network.requests.length == 2 && !fixture.service.isPageRetryInProgress(gallery, 2));
     expect(stale.token?.isCancelled, isTrue);
     stale.finish();
@@ -1325,7 +1442,7 @@ void main() {
     fixture.network.replyHtml(group, html([1, 2, 3, 9, 12]));
     fixture.network.replyHtml(page3, fixture.network.imageHtml('/body-3.jpg', hash: imageHash(3)));
     fixture.network.reply('/body-3.jpg', _pagePng);
-    expect(fixture.service.retryIncompletePage(gallery, 2), DownloadPageRetryResult.queued);
+    expect(await fixture.service.retryIncompletePage(gallery, 2), DownloadPageRetryResult.queued);
     await _until(() => gallery.downloadProgress.downloadStatus == DownloadStatus.downloaded);
     await fixture.service.executor.join(withWaiting: true).timeout(_wait);
     expect(fixture.network.requests, [group, group, group, page3, '/body-3.jpg']);
@@ -1339,7 +1456,7 @@ void main() {
     expect(repaired.imageHash, imageHash(3));
     expect(repaired.downloadStatusIndex, DownloadStatus.downloaded.index);
     await _until(() => fixture.metadata(row)?['downloadStatusIndex'] == DownloadStatus.downloaded.index);
-    expect(fixture.service.retryIncompletePage(gallery, 2), DownloadPageRetryResult.completed);
+    expect(await fixture.service.retryIncompletePage(gallery, 2), DownloadPageRetryResult.completed);
     expect(fixture.stagingFiles, isEmpty);
   });
 
@@ -1364,7 +1481,7 @@ void main() {
     await old.arrived.future.timeout(_wait);
     final gallery = fixture.service.galleryDownloadInfos[row.gid]!;
     gallery.imageHrefs[2] = GalleryThumbnail(href: imageLink(3, gid: row.gid).url, isLarge: true, thumbUrl: '');
-    expect(fixture.service.retryIncompletePage(gallery, 2), DownloadPageRetryResult.queued);
+    expect(await fixture.service.retryIncompletePage(gallery, 2), DownloadPageRetryResult.queued);
     await _until(() => gallery.downloadProgress.curCount == 12);
     old.finish();
     await fixture.service.executor.join(withWaiting: true).timeout(_wait);
@@ -1388,7 +1505,7 @@ void main() {
     await fixture.start();
     await first.arrived.future;
     final gallery = fixture.service.galleryDownloadInfos[10]!;
-    expect(fixture.service.retryIncompletePage(gallery, 2), DownloadPageRetryResult.queued);
+    expect(await fixture.service.retryIncompletePage(gallery, 2), DownloadPageRetryResult.queued);
     expect(fixture.service.executor.runningCount, 1);
     expect(fixture.network.requests, ['/page-0.jpg']);
     first.finish();
@@ -1411,10 +1528,10 @@ void main() {
     await fixture.start();
     await old.writing.future;
     final gallery = fixture.service.galleryDownloadInfos[10]!;
-    expect(fixture.service.retryIncompletePage(gallery, 0), DownloadPageRetryResult.queued);
+    expect(await fixture.service.retryIncompletePage(gallery, 0), DownloadPageRetryResult.queued);
     await replacement.writing.future;
     await fixture.service.pauseDownloadGallery(gallery);
-    expect(fixture.service.retryIncompletePage(gallery, 0), DownloadPageRetryResult.paused);
+    expect(await fixture.service.retryIncompletePage(gallery, 0), DownloadPageRetryResult.paused);
     expect(fixture.service.isPageRetryInProgress(gallery, 0), isFalse);
     expect((await GalleryImageDao.selectImagesByGalleryId(10)).single.downloadStatusIndex, DownloadStatus.paused.index);
     expect(fixture.page(row, 0).existsSync(), isFalse);
@@ -1423,7 +1540,7 @@ void main() {
     await fixture.service.reDownloadGallery(gallery);
     final recreated = fixture.service.galleryDownloadInfos[10]!;
     expect(recreated, isNot(same(gallery)));
-    expect(fixture.service.retryIncompletePage(gallery, 0), DownloadPageRetryResult.unavailable);
+    expect(await fixture.service.retryIncompletePage(gallery, 0), DownloadPageRetryResult.unavailable);
     await _until(() => recreated.downloadProgress.downloadStatus == DownloadStatus.downloaded);
 
     replacement.finish();
@@ -1452,11 +1569,11 @@ void main() {
     await Future.wait([pending.arrived.future, unaffected.arrived.future]);
     final gallery = fixture.service.galleryDownloadInfos[10]!;
     final otherGallery = fixture.service.galleryDownloadInfos[20]!;
-    expect(fixture.service.retryIncompletePage(gallery, 0), DownloadPageRetryResult.queued);
+    expect(await fixture.service.retryIncompletePage(gallery, 0), DownloadPageRetryResult.queued);
     await _until(
       () => gallery.downloadProgress.downloadStatus == DownloadStatus.paused && otherGallery.downloadProgress.downloadStatus == DownloadStatus.paused,
     );
-    expect(fixture.service.retryIncompletePage(otherGallery, 0), DownloadPageRetryResult.paused);
+    expect(await fixture.service.retryIncompletePage(otherGallery, 0), DownloadPageRetryResult.paused);
     expect((await GalleryDao.selectGalleries()).map((row) => row.downloadStatusIndex), everyElement(DownloadStatus.paused.index));
     expect(fixture.page(limited, 0).existsSync(), isFalse);
     expect(fixture.activity(30), GalleryDownloadActivity.paused);
@@ -1468,10 +1585,10 @@ void main() {
     final closing = fixture.network.hold('/limited.jpg', [3], ignoreCancellation: true);
     await fixture.service.resumeDownloadGallery(gallery);
     await resumed.arrived.future;
-    expect(fixture.service.retryIncompletePage(gallery, 0), DownloadPageRetryResult.queued);
+    expect(await fixture.service.retryIncompletePage(gallery, 0), DownloadPageRetryResult.queued);
     await closing.arrived.future;
     await Get.delete<GalleryDownloadService>(force: true);
-    expect(fixture.service.retryIncompletePage(gallery, 0), DownloadPageRetryResult.unavailable);
+    expect(await fixture.service.retryIncompletePage(gallery, 0), DownloadPageRetryResult.unavailable);
     pending.finish();
     unaffected.finish();
     resumed.finish();
@@ -1509,21 +1626,102 @@ void main() {
     expect(outcomes, isEmpty);
   });
 
-  test('gallery upgrades still reuse matching local images', () async {
-    downloadSetting.activeGalleryLimit.value = 1;
-    final old = await fixture.insertGallery(10, 1, status: DownloadStatus.downloaded);
-    final next = await fixture.insertGallery(20, 1, oldGalleryUrl: old.galleryUrl);
-    await fixture.addImage(old, 0, '/old.jpg', complete: true, hash: 'matching-page');
-    await fixture.addImage(next, 0, '/new.jpg', hash: 'matching-page');
+  for (final fromOldGallery in [false, true]) {
+    for (final readable in [false, true]) {
+      test('publishes a readable reused page: oldGallery=$fromOldGallery readable=$readable', () async {
+        final old = fromOldGallery ? await fixture.insertGallery(10, 1, status: DownloadStatus.downloaded) : null;
+        final next = await fixture.insertGallery(20, 1, oldGalleryUrl: old?.galleryUrl);
+        final page = await fixture.addImage(next, 0, '/new.jpg', hash: 'matching-page');
+        final File candidate;
+        if (old != null) {
+          await fixture.addImage(old, 0, '/old.jpg', complete: true, hash: page.imageHash);
+          candidate = fixture.page(old, 0);
+        } else {
+          candidate = File(path.join(fixture.root.path, cacheImageFolderName, keyToMd5(page.url)));
+          await candidate.create(recursive: true);
+        }
+        final candidateBytes = readable ? _pagePng : _pagePng.sublist(0, 33);
+        await candidate.writeAsBytes(candidateBytes);
+        final network = fixture.network.hold('/new.jpg', _bluePng);
+        final terminal = <GalleryDownloadTerminalEvent>[];
+        final summaries = <GalleryDownloadNotificationSummary>[];
+        addTearDown(fixture.service.terminalEvents.listen(terminal.add).cancel);
+        addTearDown(fixture.service.notificationSummaries.listen(summaries.add).cancel);
+
+        await fixture.start();
+        if (!readable) {
+          await network.arrived.future.timeout(_wait);
+          expect(await fixture.page(next, 0).exists(), isFalse);
+          expect(await GalleryImageDao.selectImage(next.gid, 0), page);
+          expect(terminal, isEmpty);
+          expect(summaries, isEmpty);
+          network.finish();
+        }
+        await _until(() => fixture.service.galleryDownloadInfos[next.gid]?.downloadProgress.downloadStatus == DownloadStatus.downloaded);
+        await fixture.service.executor.join(withWaiting: true).timeout(_wait);
+        expect(fixture.network.requests, readable ? isEmpty : ['/new.jpg']);
+        expect(await candidate.readAsBytes(), candidateBytes);
+        expect(await fixture.page(next, 0).readAsBytes(), readable ? _pagePng : _bluePng);
+        expect(await GalleryImageDao.selectImage(next.gid, 0), page.copyWith(downloadStatusIndex: DownloadStatus.downloaded.index));
+        expect(terminal.single.result, GalleryDownloadTerminalResult.completed);
+        if (Platform.isMacOS) {
+          expect(summaries.map((summary) => (summary.completed, summary.failed)), [(1, 0)]);
+        }
+        expect(fixture.stagingFiles, isEmpty);
+      });
+    }
+  }
+
+  test('a truncated cache stays incomplete after a disconnected transfer and can retry the original page', () async {
+    final row = await fixture.insertGallery(20, 2);
+    final neighbor = await fixture.addImage(row, 0, '/neighbor.jpg', complete: true);
+    await fixture.page(row, 0).writeAsBytes(_pagePng);
+    final target = await fixture.addImage(row, 1, '/target.jpg');
+    final cache = File(path.join(fixture.root.path, cacheImageFolderName, keyToMd5(target.url)));
+    await cache.create(recursive: true);
+    final truncated = _pagePng.sublist(0, 33);
+    await cache.writeAsBytes(truncated);
+    final manualFile = File(path.setExtension(fixture.page(row, 1).path, '.png'));
+    await manualFile.writeAsBytes(_pagePng);
+
+    final detail = '/gallery/${row.gid}?p=0';
+    final neighborHref = imagePagePath(1, gid: row.gid);
+    final targetHref = imagePagePath(2, gid: row.gid);
+    fixture.network.disconnect('/target.jpg');
+    fixture.network.replyHtml(detail, fixture.network.detailHtml([neighborHref], count: 2));
+    final terminals = <GalleryDownloadTerminalEvent>[];
+    final summaries = <GalleryDownloadNotificationSummary>[];
+    addTearDown(fixture.service.terminalEvents.listen(terminals.add).cancel);
+    addTearDown(fixture.service.notificationSummaries.listen(summaries.add).cancel);
 
     await fixture.start();
-    final gallery = fixture.service.galleryDownloadInfos[20]!;
+    await _until(() => fixture.network.requests.contains(detail));
+    await fixture.service.executor.join(withWaiting: true).timeout(_wait);
+    final gallery = fixture.service.galleryDownloadInfos[row.gid]!;
+    expect(gallery.downloadProgress.hasDownloaded, [true, false]);
+    expect((await GalleryImageDao.selectImage(row.gid, 1))?.downloadStatusIndex, DownloadStatus.downloading.index);
+    expect(fixture.page(row, 1).existsSync(), isFalse);
+    expect(terminals, isEmpty);
+    expect(summaries, isEmpty);
+    expect(fixture.network.requests, ['/target.jpg', detail]);
+
+    fixture.network.replyHtml(detail, fixture.network.detailHtml([neighborHref, targetHref]));
+    fixture.network.replyHtml(targetHref, fixture.network.imageHtml('/target.jpg'));
+    fixture.network.reply('/target.jpg', _bluePng);
+    expect(await fixture.service.retryIncompletePage(gallery, 1), DownloadPageRetryResult.queued);
     await _until(() => gallery.downloadProgress.downloadStatus == DownloadStatus.downloaded);
-    expect(gallery.downloadProgress.curCount, 1);
-    expect(fixture.network.requests, isEmpty);
-    expect(await fixture.page(old, 0).readAsBytes(), [30]);
-    expect(await fixture.page(next, 0).readAsBytes(), [30]);
-    expect((await GalleryImageDao.selectImagesByGalleryId(20)).single.downloadStatusIndex, DownloadStatus.downloaded.index);
+    await fixture.service.executor.join(withWaiting: true).timeout(_wait);
+    expect(fixture.network.requests, ['/target.jpg', detail, detail, targetHref, '/target.jpg']);
+    expect(gallery.downloadProgress.downloadStatus, DownloadStatus.downloaded);
+    expect(await fixture.page(row, 1).readAsBytes(), _bluePng);
+    expect(await fixture.page(row, 0).readAsBytes(), _pagePng);
+    expect(await GalleryImageDao.selectImage(row.gid, 0), neighbor);
+    expect(await manualFile.readAsBytes(), _pagePng);
+    expect(await cache.readAsBytes(), truncated);
+    expect(terminals.single.result, GalleryDownloadTerminalResult.completed);
+    if (Platform.isMacOS) {
+      expect(summaries.map((summary) => (summary.completed, summary.failed)), [(1, 0)]);
+    }
   });
 
   test('creation is reported before a fast terminal event and same GID replacement has a different identity', () async {
@@ -2224,6 +2422,14 @@ class _LoopbackGallery extends EHRequest {
       response.statusCode = status;
       response.headers.contentType = type ?? ContentType('image', 'jpeg');
       response.add(bytes);
+    });
+    _clientHolds.putIfAbsent(request, Queue.new).add(null);
+  }
+
+  void disconnect(String request) {
+    _handlers.putIfAbsent(request, Queue.new).add((response) async {
+      (await response.detachSocket(writeHeaders: false)).destroy();
+      throw const SocketException('Fixture disconnected');
     });
     _clientHolds.putIfAbsent(request, Queue.new).add(null);
   }

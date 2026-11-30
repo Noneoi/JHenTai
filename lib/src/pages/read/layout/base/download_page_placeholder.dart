@@ -97,8 +97,8 @@ class DownloadPagePlaceholder extends StatelessWidget {
     );
   }
 
-  void _retry(GalleryDownloadService service, GalleryDownloadInfo gallery) {
-    switch (service.retryIncompletePage(gallery, index)) {
+  Future<void> _retry(GalleryDownloadService service, GalleryDownloadInfo gallery) async {
+    switch (await service.retryIncompletePage(gallery, index)) {
       case DownloadPageRetryResult.queued:
         toast('downloadPageRetryQueued'.trParams({'page': '${index + 1}'}), isCenter: false);
       case DownloadPageRetryResult.paused:
