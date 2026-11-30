@@ -103,6 +103,7 @@ void main() {
       searchHistoryService = SearchHistoryService();
       preferenceSetting = PreferenceSetting()..defaultTab.value = TabBarIconNameEnum.history;
       userSetting = UserSetting()..ipbMemberId.value = 1;
+      fixture.network.favoriteSession = (isEH: true, revision: fixture.network.favoriteSessionRevision.value);
       favoriteSetting = FavoriteSetting()..favoriteCounts[0] = 0;
       advancedSetting.inNoImageMode.value = true;
       advancedSetting.enableCheckClipboard.value = false;
@@ -153,7 +154,11 @@ void main() {
             return favoriteRefresh.future;
           }
           final gid = query.searchFavoriteCategoryIndex == null ? 510 : 520;
-          return GalleryPageInfo(galleries: [selectionGallery(gid, pages: 2), selectionGallery(gid + 1), selectionGallery(gid + 2)]);
+          return GalleryPageInfo(galleries: [
+            selectionGallery(gid, pages: 2, title: 'Travel Vol 10'),
+            selectionGallery(gid + 1, title: 'Travel Vol 2'),
+            selectionGallery(gid + 2, title: 'Travel Vol 12'),
+          ]);
         }
         if (query.keyword == 'replacement') {
           return GalleryPageInfo(galleries: [selectionGallery(404, title: 'New result'), selectionGallery(409)]);
@@ -350,6 +355,11 @@ void main() {
         await pumpUntil(tester, () => start.evaluate().isNotEmpty);
         await tap(start);
         await tap(row(0, 510));
+        final favoriteLogic = Get.find<FavoritePageLogic>();
+        favoriteLogic.setSortLoadedByTitle(true);
+        await frames();
+        expect(tester.getTopLeft(row(1, 511)).dy, lessThan(tester.getTopLeft(row(0, 510)).dy));
+        expect(find.text('downloadSelectedCount'.trParams({'count': '1'})), findsOneWidget);
         // Both home layouts display the very same retained favorite result set across this resize.
         preferenceSetting.defaultTab.value = TabBarIconNameEnum.favorite;
         tester.view.physicalSize = Size(wide ? 420 : 1240, 800);
@@ -378,7 +388,6 @@ void main() {
         await tap(row(1, 511));
         // A pull refresh can still be returning when a different favorite category is accepted.
         favoriteRefresh = Completer<GalleryPageInfo>();
-        final favoriteLogic = Get.find<FavoritePageLogic>();
         final refreshing = favoriteLogic.handleRefresh();
         await frames();
         expect(confirm, findsNothing);

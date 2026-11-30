@@ -177,15 +177,9 @@ class _MacGalleryDownloadPickerState extends State<MacGalleryDownloadPicker> {
     super.dispose();
   }
 
-  bool _rowIsCurrent(int position, Gallery row) {
-    final index = position - logic.state.firstGalleryIndex;
-    final loaded = logic.state.galleries;
-    return index >= 0 && index < loaded.length && identical(loaded[index], row) && !row.blockedByLocalRules;
-  }
-
   bool _sameRow(MapEntry<int, _SelectedRow> entry) {
     final selected = entry.value;
-    return _rowIsCurrent(entry.key, selected.row) && selected.row.galleryUrl.url == selected.snapshot.galleryUrl.url;
+    return logic.isCurrentGalleryAt(entry.key, selected.row) && selected.row.galleryUrl.url == selected.snapshot.galleryUrl.url;
   }
 
   bool _validSelection(Object session) {
@@ -200,7 +194,7 @@ class _MacGalleryDownloadPickerState extends State<MacGalleryDownloadPicker> {
   }
 
   void _toggle(int position, Gallery row) {
-    if (_session == null || _dialog != null || _operation != null || _report != null || !_rowIsCurrent(position, row)) {
+    if (_session == null || _dialog != null || _operation != null || _report != null || !logic.isCurrentGalleryAt(position, row)) {
       return;
     }
     setState(() {
@@ -276,10 +270,10 @@ class _MacGalleryDownloadPickerState extends State<MacGalleryDownloadPicker> {
   }
 
   Widget _selectableCard(Gallery row, int index, Widget card) {
-    if (row.blockedByLocalRules) {
+    final position = logic.gallerySelectionPosition(row, index);
+    if (position == null) {
       return IgnorePointer(child: ExcludeFocus(child: card));
     }
-    final position = logic.state.firstGalleryIndex + index;
     final selected = identical(_selected[position]?.row, row);
     final colors = Theme.of(context).colorScheme;
     return Stack(children: [
@@ -331,7 +325,7 @@ class _MacGalleryDownloadPickerState extends State<MacGalleryDownloadPicker> {
         focusNode: _focus,
         skipTraversal: true,
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          if (session != null || logic.state.galleries.isNotEmpty)
+          if (session != null || logic.visibleGalleries.isNotEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 8),
               child: Wrap(spacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [

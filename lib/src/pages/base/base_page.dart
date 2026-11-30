@@ -170,7 +170,7 @@ abstract class BasePage<L extends BasePageLogic, S extends BasePageState> extend
   }
 
   Widget buildGalleryCollection(BuildContext context, {GalleryCardBuilder? decorateCard}) {
-    return Obx(() => buildGallerySliver(context, state.galleries, logic.loadMore, decorateCard: decorateCard));
+    return Obx(() => buildGallerySliver(context, logic.visibleGalleries, logic.loadMore, decorateCard: decorateCard));
   }
 
   Widget buildGallerySliver(BuildContext context, List<Gallery> galleries, VoidCallback? handleLoadMore, {int? Function(Gallery)? rankOf, GalleryCardBuilder? decorateCard}) {

@@ -67,8 +67,24 @@ class EHSpiderParser {
   }
 
   static GalleryPageInfo galleryPage2GalleryPageInfo(Headers headers, dynamic data) {
-    final document = parse(data as String);
+    return _galleryPageDocument2GalleryPageInfo(parse(data as String));
+  }
 
+  static GalleryPageInfo favoriteGalleryPage2GalleryPageInfo(Headers headers, dynamic data) {
+    final document = parse(data as String);
+    // A signed-out redirect can return login HTML with status 200 and no cursors.
+    if (document.querySelector('.nosel > .fp') == null) {
+      final needsLogin = document.querySelector('input[type="password"], form[name="ipb_login_form"]') != null;
+      throw EHSiteException(
+        type: EHSiteExceptionType.internalError,
+        message: (needsLogin ? 'needLoginToOperate' : 'ehServerError').tr,
+        shouldPauseAllDownloadTasks: false,
+      );
+    }
+    return _galleryPageDocument2GalleryPageInfo(document);
+  }
+
+  static GalleryPageInfo _galleryPageDocument2GalleryPageInfo(Document document) {
     if (document.querySelector('.itg.gltm') != null) {
       return _minimalGalleryPageDocument2GalleryPageInfo(document);
     }

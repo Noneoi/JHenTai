@@ -21,6 +21,7 @@ import 'package:jhentai/src/model/gallery_url.dart';
 import 'package:jhentai/src/model/search_config.dart';
 import 'package:jhentai/src/network/eh_cache_manager.dart';
 import 'package:jhentai/src/network/eh_request.dart';
+import 'package:jhentai/src/network/favorite_popup.dart' show FavoriteSession;
 import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
 import 'package:jhentai/src/service/isolate_service.dart';
 import 'package:jhentai/src/service/local_config_service.dart';
@@ -205,6 +206,9 @@ class GallerySelectionNetwork extends EHRequest {
   final detailRequests = <String>[];
   FutureOr<String> Function(GalleryUrl gallery)? detailHtml;
   FutureOr<GalleryPageInfo> Function(SearchConfig query, String? next)? page;
+
+  @override
+  FavoriteSession? favoriteSession;
 
   @override
   Future<T> requestGalleryPage<T>(
