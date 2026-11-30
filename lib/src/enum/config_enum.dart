@@ -47,6 +47,7 @@ enum ConfigEnum {
   ranklistCooldown('ranklistCooldown'),
   galleryMetadataCooldown('galleryMetadataCooldown'),
   lastGalleryDownloadGroup('lastGalleryDownloadGroup'),
+  macDownloadNotificationsEnabled('macDownloadNotificationsEnabled'),
 
   /// page config
   downloadPageBodyType('downloadPageGalleryType'),

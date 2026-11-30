@@ -187,6 +187,9 @@ extension GalleryDownloadBatches on GalleryDownloadService {
       ]);
     }
     final restarted = <GalleryDownloadInfo>[];
+    final batchId = action == GalleryBatchAction.resume || action == GalleryBatchAction.reDownload ? _newNotificationBatch(gids.length) : null;
+    final settledBatches = <String>{};
+    Map<int, GalleryQueueEntry> statusEntries = const {};
     try {
       final committed = await db.transaction(() async {
         try {
@@ -222,6 +225,16 @@ extension GalleryDownloadBatches on GalleryDownloadService {
         }
 
         await _writeBatch(db, action, gids, newGroup: newGroup);
+        if (action == GalleryBatchAction.pause || action == GalleryBatchAction.resume) {
+          statusEntries = entries;
+        }
+        if (action == GalleryBatchAction.pause || action.removesFiles) {
+          final batches = await _settleNotificationMembers(
+            entries.values.map((entry) => (taskId: entry.taskId, attempt: entry.attempt)),
+            GalleryDownloadBatchOutcome.skipped,
+          );
+          settledBatches.addAll(batches.values);
+        }
         if (action == GalleryBatchAction.reDownload) {
           for (final row in rows) {
             final prefixBytes = utf8.encode('${row.gid} - ').length;
@@ -233,6 +246,13 @@ extension GalleryDownloadBatches on GalleryDownloadService {
           }
           final replacements = await _readBatchEntries(db, gids);
           restarted.addAll([for (final gid in gids) _createGalleryInfo(replacements[gid]!, images: List.filled(replacements[gid]!.gallery.pageCount, null))]);
+        }
+        if (batchId != null) {
+          await GalleryDownloadBatchDao.addMembers(db, batchId, [
+            for (final gallery in restarted) gallery._downloadRun,
+            for (final entry in statusEntries.values)
+              if (!entry.everDownloaded) (taskId: entry.taskId, attempt: entry.attempt + 1),
+          ]);
         }
         if (!isCurrent()) {
           // The dialog's selection or download root changed while we awaited SQLite.
@@ -264,8 +284,9 @@ extension GalleryDownloadBatches on GalleryDownloadService {
 
     try {
       onCommitted();
-      await _finishGalleryBatch(action, targets, restarted, newGroup);
+      await _finishGalleryBatch(action, targets, restarted, statusEntries, newGroup);
     } finally {
+      await _publishReadyNotificationBatches(settledBatches);
       await staging?.cleanup();
     }
     return true;
@@ -322,6 +343,7 @@ extension GalleryDownloadBatches on GalleryDownloadService {
     GalleryBatchAction action,
     List<GalleryBatchTarget> targets,
     List<GalleryDownloadInfo> restarted,
+    Map<int, GalleryQueueEntry> statusEntries,
     String? newGroup,
   ) async {
     // Publish every committed status before a slow metadata write can yield
@@ -329,6 +351,10 @@ extension GalleryDownloadBatches on GalleryDownloadService {
     final followUp = <Future<void>>[];
     for (final target in targets) {
       final gallery = target.gallery;
+      if (statusEntries[gallery.gid] case final entry?) {
+        gallery._downloadAttempt = entry.attempt;
+        gallery._everDownloaded = entry.everDownloaded;
+      }
       switch (action) {
         case GalleryBatchAction.pause:
           _pauseGalleryInMemory(gallery);

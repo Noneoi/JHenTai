@@ -36,11 +36,17 @@ class _GalleryDownloadTaskRunner {
   final GalleryDownloadService _service;
   final GalleryDownloadInfo gallery;
   final CancelToken _galleryToken;
+  final GalleryDownloadRun _downloadRun;
 
-  _GalleryDownloadTaskRunner(this._service, this.gallery) : _galleryToken = gallery.cancelToken;
+  _GalleryDownloadTaskRunner(this._service, this.gallery)
+      : _galleryToken = gallery.cancelToken,
+        _downloadRun = gallery._downloadRun;
 
   bool get _runIsCurrent =>
-      !_service._downloadClosed && !_galleryToken.isCancelled && _service._liveInfoOrSkip(gallery, DownloadStatus.downloading) != null;
+      !_service._downloadClosed &&
+      !_galleryToken.isCancelled &&
+      _downloadRun.attempt == gallery._downloadAttempt &&
+      _service._liveInfoOrSkip(gallery, DownloadStatus.downloading) != null;
 
   bool _isCurrent(_GalleryPageAttempt attempt) => _runIsCurrent && identical(gallery._pageAttempts?[attempt.serialNo], attempt);
 
@@ -589,6 +595,7 @@ class _GalleryDownloadTaskRunner {
     }
     await _service._pauseOnSiteError(
       gallery: gallery,
+      run: _downloadRun,
       pauseAll: pauseAll,
       message: message,
       isCurrent: () => _isCurrent(attempt),

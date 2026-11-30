@@ -7,10 +7,14 @@ import 'package:get/get.dart';
 import 'package:jhentai/src/model/gallery_image_page_url.dart';
 import 'package:jhentai/src/model/gallery_url.dart';
 import 'package:jhentai/src/pages/details/details_page_logic.dart';
+import 'package:jhentai/src/pages/download/download_base_page.dart';
 import 'package:jhentai/src/pages/gallery_image/gallery_image_page_logic.dart';
 import 'package:jhentai/src/pages/layout/desktop/desktop_layout_page.dart';
+import 'package:jhentai/src/pages/layout/desktop/desktop_layout_page_logic.dart';
 import 'package:jhentai/src/pages/layout/mobile_v2/mobile_layout_page_v2.dart';
+import 'package:jhentai/src/pages/layout/mobile_v2/mobile_layout_page_v2_logic.dart';
 import 'package:jhentai/src/pages/layout/tablet_v2/tablet_layout_page_v2.dart';
+import 'package:jhentai/src/service/gallery_download/mac_download_notification_service.dart';
 import 'package:jhentai/src/setting/style_setting.dart';
 import 'package:jhentai/src/setting/user_setting.dart';
 import 'package:jhentai/src/service/log.dart';
@@ -55,6 +59,8 @@ class _HomePageState extends State<HomePage> with LoginRequiredMixin, WindowList
   String? _lastDetectedText;
 
   late final AppLifecycleListener _listener;
+  bool _checkingDownloadNotification = false;
+  bool _checkDownloadNotificationAgain = false;
 
   @override
   void initState() {
@@ -64,8 +70,22 @@ class _HomePageState extends State<HomePage> with LoginRequiredMixin, WindowList
     _handleUrlInClipBoard();
     _initLaunchArguments();
 
-    _listener = AppLifecycleListener(onResume: _handleUrlInClipBoard);
+    _listener = AppLifecycleListener(onResume: () {
+      _handleUrlInClipBoard();
+      _scheduleDownloadNotificationOpen();
+    });
+    if (macDownloadNotificationService.isListening) {
+      macDownloadNotificationService.openRequests.addListener(_scheduleDownloadNotificationOpen);
+    }
     WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (macDownloadNotificationService.isListening && ModalRoute.isCurrentOf(context) == true) {
+      _scheduleDownloadNotificationOpen();
+    }
   }
 
   /// Window resized or rotated, which may change the layout to apply. Called before rebuilding, when the old layout is still alive.
@@ -77,9 +97,68 @@ class _HomePageState extends State<HomePage> with LoginRequiredMixin, WindowList
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    macDownloadNotificationService.openRequests.removeListener(_scheduleDownloadNotificationOpen);
     super.dispose();
     _intentDataStreamSubscription?.cancel();
     _listener.dispose();
+  }
+
+  void _scheduleDownloadNotificationOpen() {
+    if (!mounted || !macDownloadNotificationService.isListening) {
+      return;
+    }
+    if (_checkingDownloadNotification) {
+      _checkDownloadNotificationAgain = true;
+      return;
+    }
+    _checkingDownloadNotification = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      try {
+        await _openDownloadNotification();
+      } finally {
+        _checkingDownloadNotification = false;
+        if (_checkDownloadNotificationAgain) {
+          _checkDownloadNotificationAgain = false;
+          _scheduleDownloadNotificationOpen();
+        }
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  Future<void> _openDownloadNotification() async {
+    if (!mounted || Get.currentRoute == Routes.lock) {
+      return;
+    }
+    final pending = await macDownloadNotificationService.hasPendingOpenRequest();
+    if (!mounted || !pending) {
+      return;
+    }
+    final home = ModalRoute.of(context);
+    if (home == null || !home.isActive) {
+      return;
+    }
+    // A resumed app can present its lock screen while the channel call is pending.
+    home.navigator?.popUntil((route) => identical(route, home) || route.settings.name == Routes.lock);
+    if (!home.isCurrent) {
+      return;
+    }
+
+    if (styleSetting.isInDesktopLayout) {
+      final logic = Get.find<DesktopLayoutPageLogic>();
+      final index = logic.state.icons.indexWhere((icon) => icon.routeName == Routes.download);
+      if (index < 0) {
+        return;
+      }
+      logic.handleTapTabBarButton(index);
+    } else {
+      if (styleSetting.isInTabletLayout) {
+        Get.nestedKey(leftV2)?.currentState?.popUntil((route) => route.settings.name == Routes.mobileLayoutV2);
+      }
+      Get.find<MobileLayoutPageV2Logic>().handleTapNavigationBarButton(1);
+    }
+    DownloadPage.requestOrdinaryDownloads();
+    macDownloadNotificationService.consumeOpenRequest();
   }
 
   @override

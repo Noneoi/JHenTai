@@ -3,19 +3,26 @@ import 'package:drift/drift.dart';
 
 import '../database.dart';
 
-typedef GalleryQueueEntry = ({GalleryDownloadedData gallery, String taskId, int revision});
+typedef GalleryQueueEntry = ({GalleryDownloadedData gallery, String taskId, int revision, int attempt, bool everDownloaded});
+typedef GalleryDownloadRun = ({String taskId, int attempt});
 
 class GalleryDao {
   static Future<List<GalleryQueueEntry>> selectQueueEntries(AppDb db, {List<int>? gids}) async {
     final where = gids == null ? '' : 'WHERE g.gid IN (${List.filled(gids.length, '?').join(', ')})';
     final rows = await db.customSelect('''
-      SELECT g.*, q.task_id, q.scope_revision
+      SELECT g.*, q.task_id, q.scope_revision, q.download_attempt, q.ever_downloaded
       FROM gallery_downloaded_v2 AS g JOIN gallery_queue_identity AS q USING (gid)
       $where
     ''', variables: [if (gids != null) for (final gid in gids) Variable<int>(gid)]).get();
     return [
       for (final row in rows)
-        (gallery: db.galleryDownloaded.map(row.data), taskId: row.read<String>('task_id'), revision: row.read<int>('scope_revision'))
+        (
+          gallery: db.galleryDownloaded.map(row.data),
+          taskId: row.read<String>('task_id'),
+          revision: row.read<int>('scope_revision'),
+          attempt: row.read<int>('download_attempt'),
+          everDownloaded: row.read<int>('ever_downloaded') != 0,
+        )
     ];
   }
 
@@ -84,19 +91,20 @@ class GalleryDao {
         .write(gallery);
   }
 
-  static Future<int> updateStatusForTask(int gid, String taskId, int fromStatusIndex, int toStatusIndex) {
+  static Future<int> updateStatusForTask(int gid, GalleryDownloadRun run, int fromStatusIndex, int toStatusIndex) {
     final db = appDb;
     return db.customUpdate('''
       UPDATE gallery_downloaded_v2 SET download_status_index = ?
       WHERE gid = ? AND download_status_index = ? AND EXISTS (
-        SELECT 1 FROM gallery_queue_identity WHERE gid = ? AND task_id = ?
+        SELECT 1 FROM gallery_queue_identity WHERE gid = ? AND task_id = ? AND download_attempt = ?
       )
     ''', variables: [
       Variable<int>(toStatusIndex),
       Variable<int>(gid),
       Variable<int>(fromStatusIndex),
       Variable<int>(gid),
-      Variable<String>(taskId),
+      Variable<String>(run.taskId),
+      Variable<int>(run.attempt),
     ], updates: {
       db.galleryDownloaded
     });
@@ -104,20 +112,22 @@ class GalleryDao {
 
   /// Bulk status transition scoped to the live task identities. The caller
   /// updates image rows for the returned GIDs in the same transaction.
-  static Future<Set<int>> updateStatusesForTasks(Map<int, String> identities, int fromStatusIndex, int toStatusIndex) async {
+  static Future<Set<int>> updateStatusesForTasks(Map<int, GalleryDownloadRun> identities, int fromStatusIndex, int toStatusIndex) async {
     final db = appDb;
     final updated = <int>{};
-    for (final chunk in identities.entries.toList().slices(400)) {
-      final tuples = List.filled(chunk.length, '(?, ?)').join(', ');
+    for (final chunk in identities.entries.toList().slices(300)) {
+      final tuples = List.filled(chunk.length, '(?, ?, ?)').join(', ');
       final rows = await db.customWriteReturning('''
-        WITH candidates(gid, task_id) AS (VALUES $tuples)
+        WITH candidates(gid, task_id, download_attempt) AS (VALUES $tuples)
         UPDATE gallery_downloaded_v2 SET download_status_index = ?
         WHERE download_status_index = ? AND gid IN (
-          SELECT q.gid FROM candidates c JOIN gallery_queue_identity q USING (gid, task_id)
+          SELECT q.gid FROM candidates c JOIN gallery_queue_identity q USING (gid, task_id, download_attempt)
         )
         RETURNING gid
       ''', variables: [
-        for (final identity in chunk) ...[Variable<int>(identity.key), Variable<String>(identity.value)],
+        for (final identity in chunk) ...[
+          Variable<int>(identity.key), Variable<String>(identity.value.taskId), Variable<int>(identity.value.attempt),
+        ],
         Variable<int>(toStatusIndex),
         Variable<int>(fromStatusIndex),
       ], updates: {

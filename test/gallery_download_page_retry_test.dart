@@ -8,16 +8,21 @@ import 'package:dio/io.dart';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:extended_image/extended_image.dart' show cacheImageFolderName, keyToMd5;
 import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/database/dao/gallery_dao.dart';
 import 'package:jhentai/src/database/dao/gallery_image_dao.dart';
 import 'package:jhentai/src/database/database.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
+import 'package:jhentai/src/model/gallery.dart';
+import 'package:jhentai/src/model/gallery_image.dart';
 import 'package:jhentai/src/model/gallery_thumbnail.dart';
+import 'package:jhentai/src/model/gallery_url.dart';
 import 'package:jhentai/src/network/eh_request.dart';
 import 'package:jhentai/src/service/gallery_download/download_path_resolver.dart';
 import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
+import 'package:jhentai/src/service/gallery_download/mac_download_notification_service.dart';
 import 'package:jhentai/src/service/local_config_service.dart';
 import 'package:jhentai/src/service/log.dart';
 import 'package:jhentai/src/service/path_service.dart';
@@ -76,7 +81,7 @@ void main() {
       expect(fixture.activity(10), GalleryDownloadActivity.completed);
       expect(fixture.activity(40), GalleryDownloadActivity.paused);
       expect((await GalleryDao.selectGallery(10))!.downloadStatusIndex, DownloadStatus.downloaded.index);
-      expect(outcomes, [(gid: 10, taskId: fixture.service.galleryDownloadInfos[10]!.taskId, result: GalleryDownloadTerminalResult.completed)]);
+      expect(outcomes, [(gid: 10, taskId: fixture.service.galleryDownloadInfos[10]!.taskId, attempt: 0, result: GalleryDownloadTerminalResult.completed)]);
       expect(fixture.network.maxActiveGalleryTransfers, limit);
     });
   }
@@ -257,7 +262,7 @@ void main() {
     expect(fixture.activity(10), GalleryDownloadActivity.completed);
     expect((await GalleryDao.selectGallery(10))!.downloadStatusIndex, DownloadStatus.downloaded.index);
     expect(fixture.network.requests, ['/queue/20/0.jpg']);
-    expect(outcomes, [(gid: 10, taskId: fixture.service.galleryDownloadInfos[10]!.taskId, result: GalleryDownloadTerminalResult.completed)]);
+    expect(outcomes, [(gid: 10, taskId: fixture.service.galleryDownloadInfos[10]!.taskId, attempt: 0, result: GalleryDownloadTerminalResult.completed)]);
   });
 
   test('stopping on an explicit page error releases the slot and emits one durable failure', () async {
@@ -279,7 +284,7 @@ void main() {
     error.finish();
     await Future.wait(next.map((hold) => hold.arrived.future)).timeout(_wait);
     await _until(() => outcomes.isNotEmpty);
-    expect(outcomes, [(gid: 10, taskId: fixture.service.galleryDownloadInfos[10]!.taskId, result: GalleryDownloadTerminalResult.failed)]);
+    expect(outcomes, [(gid: 10, taskId: fixture.service.galleryDownloadInfos[10]!.taskId, attempt: 0, result: GalleryDownloadTerminalResult.failed)]);
     expect(fixture.activity(10), GalleryDownloadActivity.paused);
     expect((await GalleryDao.selectGallery(10))!.downloadStatusIndex, DownloadStatus.paused.index);
     expect(fixture.page(failed, 1).existsSync(), isFalse);
@@ -950,7 +955,7 @@ void main() {
     expect(fixture.activity(30), GalleryDownloadActivity.paused);
     expect(waiting.first.arrived.isCompleted, isFalse);
     await _until(() => outcomes.isNotEmpty);
-    expect(outcomes, [(gid: 10, taskId: fixture.service.galleryDownloadInfos[10]!.taskId, result: GalleryDownloadTerminalResult.failed)]);
+    expect(outcomes, [(gid: 10, taskId: fixture.service.galleryDownloadInfos[10]!.taskId, attempt: 0, result: GalleryDownloadTerminalResult.failed)]);
 
     final resumed = fixture.network.hold('/limited.jpg', [2], ignoreCancellation: true);
     final closing = fixture.network.hold('/limited.jpg', [3], ignoreCancellation: true);
@@ -970,7 +975,7 @@ void main() {
     expect(fixture.page(limited, 0).existsSync(), isFalse);
     expect(fixture.page(other, 0).existsSync(), isFalse);
     expect((await GalleryImageDao.selectImagesByGalleryId(10)).single.downloadStatusIndex, DownloadStatus.downloading.index);
-    expect(outcomes, [(gid: 10, taskId: fixture.service.galleryDownloadInfos[10]!.taskId, result: GalleryDownloadTerminalResult.failed)]);
+    expect(outcomes, [(gid: 10, taskId: fixture.service.galleryDownloadInfos[10]!.taskId, attempt: 0, result: GalleryDownloadTerminalResult.failed)]);
     expect(fixture.stagingFiles, isEmpty);
   });
 
@@ -983,6 +988,8 @@ void main() {
     fixture.network.replyHtml(page, fixture.network.imageHtml('/new.jpg'));
     fixture.network.reply('/new.jpg', [31]);
 
+    final outcomes = <GalleryDownloadTerminalEvent>[];
+    addTearDown(fixture.service.terminalEvents.listen(outcomes.add).cancel);
     await fixture.start();
     final gallery = fixture.service.galleryDownloadInfos[10]!;
     await fixture.service.reDownloadImage(10, 1);
@@ -992,6 +999,7 @@ void main() {
     expect(await fixture.page(row, 0).readAsBytes(), [30]);
     expect(await fixture.page(row, 1).readAsBytes(), [31]);
     expect((await GalleryImageDao.selectImagesByGalleryId(10)).first, neighbor);
+    expect(outcomes, isEmpty);
   });
 
   test('gallery upgrades still reuse matching local images', () async {
@@ -1041,7 +1049,7 @@ void main() {
     final first = await fixture.service.downloadGallery(request, onCreated: creations.add);
     await _until(() => terminal.length == 1);
     expect(first.task, creations.single);
-    expect(terminal.single, (gid: gid, taskId: first.task!.taskId, result: GalleryDownloadTerminalResult.completed));
+    expect(terminal.single, (gid: gid, taskId: first.task!.taskId, attempt: 0, result: GalleryDownloadTerminalResult.completed));
     expect((await GalleryDao.selectGallery(gid, taskId: first.task!.taskId))!.downloadStatusIndex, DownloadStatus.downloaded.index);
 
     await fixture.service.deleteGalleryByGid(gid);
@@ -1052,10 +1060,258 @@ void main() {
     await _until(() => terminal.length == 2);
     expect(replacement.task, creations.last);
     expect(replacement.task!.taskId, isNot(first.task!.taskId));
-    expect(terminal.last, (gid: gid, taskId: replacement.task!.taskId, result: GalleryDownloadTerminalResult.failed));
+    expect(terminal.last, (gid: gid, taskId: replacement.task!.taskId, attempt: 0, result: GalleryDownloadTerminalResult.failed));
     expect(await GalleryDao.selectGallery(gid, taskId: first.task!.taskId), isNull);
     expect((await GalleryDao.selectGallery(gid, taskId: replacement.task!.taskId))!.downloadStatusIndex, DownloadStatus.paused.index);
   });
+
+  test('a late site error cannot pause a newer persisted attempt for the same task', () async {
+    downloadSetting.activeGalleryLimit.value = 1;
+    final row = await fixture.insertGallery(10, 1);
+    await fixture.addImage(row, 0, '/late-quota.jpg');
+    final error = fixture.network.hold('/late-quota.jpg', utf8.encode(_quotaExceeded), type: ContentType.html);
+    await fixture.holdGallery(20, 1);
+    final outcomes = <GalleryDownloadTerminalEvent>[];
+    addTearDown(fixture.service.terminalEvents.listen(outcomes.add).cancel);
+    await fixture.start();
+    await error.arrived.future.timeout(_wait);
+
+    final db = appDb;
+    final entry = (await GalleryDao.selectQueueEntries(db, gids: [row.gid])).single;
+    final run = (taskId: entry.taskId, attempt: entry.attempt);
+    final other = AppDb();
+    try {
+      appDb = other;
+      await other.transaction(() async {
+        expect(await GalleryDao.updateStatusForTask(row.gid, run, DownloadStatus.downloading.index, DownloadStatus.paused.index), 1);
+        expect(await GalleryDao.updateStatusForTask(row.gid, run, DownloadStatus.paused.index, DownloadStatus.downloading.index), 1);
+      });
+    } finally {
+      appDb = db;
+      await other.close();
+    }
+    error.finish();
+    await _until(() => fixture.activity(10) == GalleryDownloadActivity.idle);
+    expect(outcomes, isEmpty);
+    final current = (await GalleryDao.selectQueueEntries(db, gids: [row.gid])).single;
+    expect((current.taskId, current.attempt), (entry.taskId, entry.attempt + 1));
+    expect((await GalleryDao.selectGalleries()).map((gallery) => gallery.downloadStatusIndex), everyElement(DownloadStatus.downloading.index));
+  });
+
+  test('selection sends one 2 completed and 1 failed summary and a user retry gets its own run', () async {
+    downloadSetting.activeGalleryLimit.value = 1;
+    final first = fixture.prepareSelectionItem(51);
+    final second = fixture.prepareSelectionItem(52);
+    final failing = fixture.prepareSelectionItem(53, failure: _quotaExceeded);
+    final summaries = <GalleryDownloadNotificationSummary>[];
+    final outcomes = <GalleryDownloadTerminalEvent>[];
+    addTearDown(fixture.service.notificationSummaries.listen(summaries.add).cancel);
+    addTearDown(fixture.service.terminalEvents.listen(outcomes.add).cancel);
+    await fixture.start();
+
+    final batch = await fixture.service.enqueueGallerySelection(
+      [first.candidate, second.candidate, failing.candidate, second.candidate],
+      group: const GalleryDownloadGroupChoice('Synthetic batch'),
+      downloadOriginalImage: false,
+    );
+    expect(batch.items.map((item) => item.status), [
+      GallerySelectionEnqueueStatus.queued,
+      GallerySelectionEnqueueStatus.queued,
+      GallerySelectionEnqueueStatus.queued,
+      GallerySelectionEnqueueStatus.duplicate,
+    ]);
+    await first.held.arrived.future.timeout(_wait);
+    expect(fixture.activity(53), GalleryDownloadActivity.waiting);
+    first.held.finish();
+    await second.held.arrived.future.timeout(_wait);
+    second.held.finish();
+    await failing.held.arrived.future.timeout(_wait);
+    expect(outcomes.map((event) => event.result), [
+      GalleryDownloadTerminalResult.completed,
+      GalleryDownloadTerminalResult.completed,
+    ]);
+    expect(summaries, isEmpty);
+    failing.held.finish();
+    await _until(() => summaries.isNotEmpty);
+    expect(summaries.single.id, startsWith('batch-'));
+    expect(summaries.single.completed, 2);
+    expect(summaries.single.failed, 1);
+    final failedRun = outcomes.last;
+    expect(failedRun.taskId, batch.items[2].task!.taskId);
+    expect(failedRun.attempt, 0);
+    expect((await GalleryDao.selectGallery(53))!.downloadStatusIndex, DownloadStatus.paused.index);
+
+    await fixture.restart(beforeStart: (service) {
+      addTearDown(service.notificationSummaries.listen(summaries.add).cancel);
+      addTearDown(service.terminalEvents.listen(outcomes.add).cancel);
+    });
+    await fixture.service.executor.join(withWaiting: true).timeout(_wait);
+    expect(summaries, hasLength(1));
+    fixture.network.replyHtml('/queue/53/0.jpg', _quotaExceeded);
+    await fixture.service.resumeDownloadGalleryByGid(53);
+    await _until(() => summaries.length == 2);
+    expect(outcomes.last, (gid: 53, taskId: failedRun.taskId, attempt: 1, result: GalleryDownloadTerminalResult.failed));
+    expect(summaries.last, (id: 'gallery-${failedRun.taskId}-1', completed: 0, failed: 1));
+  }, skip: !Platform.isMacOS);
+
+  test('reopen retains a partial batch and consumes it once after a neutral pause', () async {
+    await downloadSetting.saveActiveGalleryLimit(1);
+    await fixture.insertGallery(50, 1, status: DownloadStatus.downloaded);
+    final first = fixture.prepareSelectionItem(51);
+    final second = fixture.prepareSelectionItem(52);
+    final third = fixture.prepareSelectionItem(53);
+    final cancel = CancelToken();
+    final before = <GalleryDownloadNotificationSummary>[];
+    addTearDown(fixture.service.notificationSummaries.listen(before.add).cancel);
+    await fixture.start();
+    final batch = await fixture.service.enqueueGallerySelection(
+      [first.candidate, second.candidate, third.candidate],
+      group: const GalleryDownloadGroupChoice('Synthetic batch'),
+      downloadOriginalImage: false,
+      cancelToken: cancel,
+      onCreated: (task) {
+        if (task.gid == 52) {
+          cancel.cancel();
+        }
+      },
+    );
+    expect(batch.cancelled, isTrue);
+    expect(batch.items.last.status, GallerySelectionEnqueueStatus.notSubmitted);
+    await first.held.arrived.future.timeout(_wait);
+    first.held.finish();
+    await second.held.arrived.future.timeout(_wait);
+    expect(before, isEmpty);
+
+    final resumedTransfer = fixture.network.hold('/queue/52/0.jpg', _pagePng);
+    final after = <GalleryDownloadNotificationSummary>[];
+    await fixture.restart(beforeStart: (service) => addTearDown(service.notificationSummaries.listen(after.add).cancel));
+    await resumedTransfer.arrived.future.timeout(_wait);
+    expect(after, isEmpty);
+    expect(fixture.service.galleryDownloadInfos[52]!.taskId, batch.items[1].task!.taskId);
+    await fixture.service.pauseAllDownloadGallery();
+    await _until(() => after.isNotEmpty);
+    expect(after.single.completed, 1);
+    expect(after.single.failed, 0);
+    expect((await GalleryDao.selectGallery(52))!.downloadStatusIndex, DownloadStatus.paused.index);
+
+    await fixture.restart(beforeStart: (service) => addTearDown(service.notificationSummaries.listen(after.add).cancel));
+    await fixture.service.executor.join(withWaiting: true).timeout(_wait);
+    expect(after, hasLength(1));
+    expect(before, isEmpty);
+  }, skip: !Platform.isMacOS);
+
+  test('schema 26 upgrades completed rows without changing their persistent task identities', () async {
+    await fixture.insertGallery(10, 1, status: DownloadStatus.downloaded);
+    await fixture.insertGallery(20, 1, status: DownloadStatus.paused);
+    final before = {for (final entry in await GalleryDao.selectQueueEntries(appDb)) entry.gallery.gid: entry.taskId};
+    // Reproduce the notification-independent schema from the preceding version.
+    await appDb.customStatement('DROP TABLE gallery_download_batch_member');
+    await appDb.customStatement('DROP TRIGGER gallery_queue_download_run');
+    await appDb.customStatement('DROP TRIGGER gallery_queue_insert');
+    await appDb.customStatement('ALTER TABLE gallery_queue_identity DROP COLUMN download_attempt');
+    await appDb.customStatement('ALTER TABLE gallery_queue_identity DROP COLUMN ever_downloaded');
+    await appDb.customStatement('''
+      CREATE TRIGGER gallery_queue_insert AFTER INSERT ON gallery_downloaded_v2 BEGIN
+        INSERT INTO gallery_queue_identity (gid, task_id) VALUES (new.gid, hex(randomblob(16)))
+        ON CONFLICT(gid) DO UPDATE SET task_id = excluded.task_id, scope_revision = 0;
+      END
+    ''');
+    await appDb.customStatement('PRAGMA user_version = 26');
+
+    final outcomes = <GalleryDownloadTerminalEvent>[];
+    await fixture.restart(beforeStart: (service) => addTearDown(service.terminalEvents.listen(outcomes.add).cancel));
+    final rows = {for (final entry in await GalleryDao.selectQueueEntries(appDb)) entry.gallery.gid: entry};
+    expect(rows.map((gid, row) => MapEntry(gid, row.taskId)), before);
+    expect(rows[10]!.everDownloaded, isTrue);
+    expect(rows[20]!.everDownloaded, isFalse);
+    expect(rows.values.map((row) => row.attempt), everyElement(0));
+    expect(outcomes, isEmpty);
+  });
+
+  test('notification preference and mocked system failures leave real queue commits independent of the channel', () async {
+    const channel = MacDownloadNotificationService.channel;
+    final calls = <MethodCall>[];
+    var nativeStatus = <String, Object?>{'authorization': 'notDetermined'};
+    var pendingClick = true;
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      switch (call.method) {
+        case 'requestAuthorization':
+          nativeStatus = {'authorization': 'denied'};
+          return nativeStatus;
+        case 'status':
+          return nativeStatus;
+        case 'showSummary':
+          switch (nativeStatus['authorization']) {
+            case 'denied':
+              return {'delivery': 'notAuthorized', 'status': nativeStatus};
+            case 'authorized':
+              if (nativeStatus['alertsEnabled'] != true) {
+                return {'delivery': 'systemDisabled', 'status': nativeStatus};
+              }
+          }
+          throw PlatformException(code: 'test_send_error');
+        case 'takeOpenRequest':
+          final result = pendingClick;
+          pendingClick = false;
+          return result;
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    var notifications = MacDownloadNotificationService(downloads: fixture.service);
+    await notifications.doInitBean();
+    addTearDown(() => notifications.dispose());
+    final frames = <int, _HeldResponse>{};
+    for (final gid in [61, 62, 63, 64, 65]) {
+      frames[gid] = (await fixture.holdGallery(gid, 1, status: DownloadStatus.paused)).single;
+    }
+    await fixture.start();
+
+    Future<void> finish(int gid) async {
+      await fixture.service.resumeDownloadGalleryByGid(gid);
+      await frames[gid]!.arrived.future.timeout(_wait);
+      frames[gid]!.finish();
+      await fixture.service.executor.join(withWaiting: true).timeout(_wait);
+      expect((await GalleryDao.selectGallery(gid))!.downloadStatusIndex, DownloadStatus.downloaded.index);
+    }
+
+    await finish(61);
+    expect(notifications.enabled.value, isFalse);
+    expect(calls.where((call) => call.method == 'requestAuthorization' || call.method == 'showSummary'), isEmpty);
+    expect((await notifications.setEnabled(true)).authorization, MacDownloadNotificationAuthorization.denied);
+    await finish(62);
+    await _until(() => notifications.lastDelivery.value == MacDownloadNotificationDelivery.notAuthorized);
+
+    nativeStatus = {'authorization': 'authorized', 'alertsEnabled': false, 'notificationCenterEnabled': false};
+    await finish(63);
+    await _until(() => notifications.lastDelivery.value == MacDownloadNotificationDelivery.systemDisabled);
+    expect(notifications.status.value.canDisplay, isFalse);
+
+    nativeStatus['alertsEnabled'] = true;
+    await finish(64);
+    await _until(() => notifications.lastDelivery.value == MacDownloadNotificationDelivery.failed);
+    expect(calls.where((call) => call.method == 'requestAuthorization'), hasLength(1));
+    expect(calls.where((call) => call.method == 'showSummary'), hasLength(3));
+    expect(calls.firstWhere((call) => call.method == 'showSummary').arguments.keys, unorderedEquals(['id', 'completed', 'failed', 'language']));
+
+    await notifications.dispose();
+    notifications = MacDownloadNotificationService(downloads: fixture.service);
+    await notifications.doInitBean();
+    expect(notifications.enabled.value, isTrue);
+    expect(calls.where((call) => call.method == 'requestAuthorization'), hasLength(1));
+
+    await notifications.setEnabled(false);
+    await finish(65);
+    expect(await localConfigService.read(configKey: ConfigEnum.macDownloadNotificationsEnabled), 'false');
+    expect(calls.where((call) => call.method == 'showSummary'), hasLength(3));
+    expect(await notifications.hasPendingOpenRequest(), isTrue);
+    expect(await notifications.hasPendingOpenRequest(), isTrue);
+    notifications.consumeOpenRequest();
+    expect(await notifications.hasPendingOpenRequest(), isFalse);
+    expect(calls.where((call) => call.method == 'takeOpenRequest'), hasLength(2));
+  }, skip: !Platform.isMacOS);
 }
 
 Future<void> _until(bool Function() condition) async {
@@ -1110,15 +1366,18 @@ class _DownloadFixture {
     _started = true;
   }
 
-  Future<void> restart() async {
+  Future<void> restart({void Function(GalleryDownloadService)? beforeStart}) async {
     await service.shutdown();
     await Get.delete<GalleryDownloadService>(force: true);
     await appDb.close();
     appDb = AppDb();
     downloadSetting = _settings();
     final config = await localConfigService.read(configKey: ConfigEnum.downloadSetting);
-    downloadSetting.applyBeanConfig(config!);
+    if (config != null) {
+      downloadSetting.applyBeanConfig(config);
+    }
     service = GalleryDownloadService();
+    beforeStart?.call(service);
     await start();
   }
 
@@ -1182,6 +1441,28 @@ class _DownloadFixture {
       priority: priority,
     ));
     return holds;
+  }
+
+  ({GalleryDownloadCandidate candidate, _HeldResponse held}) prepareSelectionItem(int gid, {String? failure}) {
+    final href = imageLink(1, gid: gid).url;
+    final image = '/queue/$gid/0.jpg';
+    network.replyHtml('/gallery/$gid?p=0', network.detailHtml([href]));
+    network.replyHtml(imagePagePath(1, gid: gid), network.imageHtml(image));
+    return (
+      candidate: GalleryDownloadCandidate.snapshot(Gallery(
+        galleryUrl: GalleryUrl(isEH: true, gid: gid, token: '0123456789'),
+        title: 'Synthetic selection $gid',
+        category: 'Manga',
+        cover: GalleryImage(url: '${network.origin}/cover.jpg'),
+        pageCount: 1,
+        rating: 3,
+        hasRated: false,
+        publishTime: '2026-01-01 00:00:00',
+        isExpunged: false,
+        tags: LinkedHashMap(),
+      )),
+      held: network.hold(image, failure == null ? _pagePng : utf8.encode(failure), type: failure == null ? null : ContentType.html),
+    );
   }
 
   Future<GalleryDownloadedData> insertGallery(
@@ -1388,7 +1669,9 @@ class _LoopbackGallery extends EHRequest {
       throw UnsupportedError('ComicInfo uses separate network work');
     }
     detailCacheReads.add(useCacheIfAvailable);
-    final uri = Uri.parse(galleryUrl).replace(queryParameters: {'p': '$thumbnailsPageIndex'});
+    final selected = GalleryUrl.tryParse(galleryUrl);
+    final localUrl = selected == null ? galleryUrl : '$origin/gallery/${selected.gid}';
+    final uri = Uri.parse(localUrl).replace(queryParameters: {'p': '$thumbnailsPageIndex'});
     final held = _takeClientHold(uri);
     held?.token = cancelToken;
     final response = await _client.getUri<String>(uri, cancelToken: held == null ? cancelToken : null);
@@ -1477,6 +1760,9 @@ class _SilentLog extends LogService {
 
   @override
   void info(Object msg, [bool withStack = false]) {}
+
+  @override
+  void warning(Object msg, [Object? error, bool withStack = false]) {}
 
   @override
   void error(Object msg, [Object? error, StackTrace? stackTrace]) {

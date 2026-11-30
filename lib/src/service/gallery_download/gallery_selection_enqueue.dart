@@ -78,7 +78,11 @@ extension GallerySelectionDownloads on GalleryDownloadService {
       });
     }
     _selectionOperations[finished] = token;
-    final operation = _GallerySelectionOperation(this, token, group, downloadOriginalImage, onCreated);
+    final batchId = _newNotificationBatch(entries.length);
+    if (batchId != null) {
+      _enqueuingNotificationBatches.add(batchId);
+    }
+    final operation = _GallerySelectionOperation(this, token, group, downloadOriginalImage, onCreated, batchId);
     try {
       await operation.run(entries.values.toList());
     } catch (error, stack) {
@@ -98,6 +102,10 @@ extension GallerySelectionDownloads on GalleryDownloadService {
         if (pending.isEmpty) {
           _selectionEnqueues.remove(entry.gallery.gid);
         }
+      }
+      if (batchId != null) {
+        _enqueuingNotificationBatches.remove(batchId);
+        await _publishReadyNotificationBatches({batchId});
       }
       _selectionOperations.remove(finished);
       finished.complete();
@@ -155,13 +163,14 @@ class _GallerySelectionEntry {
 }
 
 class _GallerySelectionOperation {
-  _GallerySelectionOperation(this.service, this.token, this.group, this.downloadOriginalImage, this.onCreated);
+  _GallerySelectionOperation(this.service, this.token, this.group, this.downloadOriginalImage, this.onCreated, this.notificationBatch);
 
   final GalleryDownloadService service;
   final CancelToken token;
   final GalleryDownloadGroupChoice group;
   final bool downloadOriginalImage;
   final void Function(GalleryDownloadTaskIdentity)? onCreated;
+  final String? notificationBatch;
   DateTime? retryAfter;
   String? _rememberedGroup;
 
@@ -380,6 +389,7 @@ class _GallerySelectionOperation {
         comicInfo: fields.comicInfo(galleryUrl),
         groupChoice: group,
         canCommit: () => !stopped && !entry.retired,
+        notificationBatch: notificationBatch,
         onCreated: (task) {
           entry.finish(GallerySelectionEnqueueStatus.queued, task: task);
           onCreated?.call(task);

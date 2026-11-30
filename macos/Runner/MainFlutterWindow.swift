@@ -13,6 +13,49 @@ class MainFlutterWindow: NSWindow {
 
     RegisterGeneratedPlugins(registry: flutterViewController)
 
+    let notifications = GalleryDownloadNotifications.shared
+    let notificationsChannel = FlutterMethodChannel(
+      name: "jhentai/gallery_download_notifications",
+      binaryMessenger: flutterViewController.engine.binaryMessenger
+    )
+    notifications.onOpen = { [weak self] in
+      NSApp.unhide(nil)
+      self?.deminiaturize(nil)
+      self?.makeKeyAndOrderFront(nil)
+      NSApp.activate(ignoringOtherApps: true)
+      notificationsChannel.invokeMethod("openDownloads", arguments: nil)
+    }
+    notificationsChannel.setMethodCallHandler { call, result in
+      switch call.method {
+      case "status", "requestAuthorization":
+        notifications.getStatus(requestPermission: call.method == "requestAuthorization") { result($0) }
+      case "setEnabled":
+        guard let enabled = call.arguments as? Bool else {
+          result(FlutterError(code: "invalid_arguments", message: nil, details: nil))
+          return
+        }
+        notifications.setEnabled(enabled)
+        result(nil)
+      case "takeOpenRequest":
+        result(notifications.takeOpenRequest())
+      case "showSummary":
+        guard let arguments = call.arguments as? [String: Any],
+              let id = arguments["id"] as? String, !id.isEmpty,
+              let completed = arguments["completed"] as? Int, completed >= 0,
+              let failed = arguments["failed"] as? Int, failed >= 0,
+              completed > 0 || failed > 0,
+              let language = arguments["language"] as? String else {
+          result(FlutterError(code: "invalid_arguments", message: nil, details: nil))
+          return
+        }
+        notifications.showSummary(id: id, completed: completed, failed: failed, language: language) { delivery, status in
+          result(["delivery": delivery, "status": status])
+        }
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+
     let directoryChannel = FlutterMethodChannel(
       name: "jhentai/single_image_save_directory",
       binaryMessenger: flutterViewController.engine.binaryMessenger

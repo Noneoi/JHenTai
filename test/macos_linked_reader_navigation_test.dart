@@ -8,6 +8,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fluttertoast/fluttertoast.dart' show FToast;
 import 'package:get/get.dart';
 import 'package:html/parser.dart' as html;
 import 'package:jhentai/src/database/database.dart';
@@ -26,6 +27,7 @@ import 'package:jhentai/src/network/eh_request.dart';
 import 'package:jhentai/src/pages/details/comment/comment_page.dart';
 import 'package:jhentai/src/pages/details/details_page.dart';
 import 'package:jhentai/src/pages/details/details_page_logic.dart';
+import 'package:jhentai/src/pages/download/download_base_page.dart';
 import 'package:jhentai/src/pages/gallery_image/gallery_image_page.dart';
 import 'package:jhentai/src/pages/gallery_image/gallery_image_page_logic.dart';
 import 'package:jhentai/src/pages/home_page.dart';
@@ -37,6 +39,7 @@ import 'package:jhentai/src/pages/single_image/single_image.dart';
 import 'package:jhentai/src/routes/routes.dart';
 import 'package:jhentai/src/service/archive_download_service.dart';
 import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
+import 'package:jhentai/src/service/gallery_download/mac_download_notification_service.dart';
 import 'package:jhentai/src/service/local_config_service.dart';
 import 'package:jhentai/src/service/log.dart';
 import 'package:jhentai/src/service/path_service.dart';
@@ -149,6 +152,82 @@ void main() {
       leftRouting = Routing();
     });
   });
+
+  testWidgets('buffered macOS notification opens ordinary downloads after unlock and can switch a live archive tab', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1240, 760);
+    addTearDown(tester.view.reset);
+    preferenceSetting.defaultDownloadTab.value = DownloadPageGalleryType.archive;
+    final savedNotifications = macDownloadNotificationService;
+    final savedToastContext = FToast().context;
+    final notifications = macDownloadNotificationService = MacDownloadNotificationService();
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const channel = MacDownloadNotificationService.channel;
+    var pending = true;
+    var pulls = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method != 'takeOpenRequest') {
+        return null;
+      }
+      pulls++;
+      final result = pending;
+      pending = false;
+      return result;
+    });
+    addTearDown(() async {
+      await notifications.dispose();
+      macDownloadNotificationService = savedNotifications;
+      FToast().context = savedToastContext;
+      messenger.setMockMethodCallHandler(channel, null);
+    });
+    await notifications.doInitBean();
+    final segment = find.byType(DownloadPageSegmentControl);
+    DownloadPageGalleryType activeType() => tester.widget<DownloadPageSegmentControl>(segment).galleryType;
+    Future<void> sendOpenSignal() => messenger.handlePlatformMessage(
+          channel.name,
+          const StandardMethodCodec().encodeMethodCall(const MethodCall('openDownloads')),
+          (_) {},
+        );
+
+    try {
+      await tester.pumpWidget(GetMaterialApp(
+        locale: const Locale('en', 'US'),
+        translations: LocaleText(),
+        initialRoute: Routes.lock,
+        getPages: [
+          ...Routes.pages.where((page) => page.name != Routes.lock),
+          GetPage(name: Routes.lock, page: () => const Scaffold()),
+        ],
+      ));
+      await _frames(tester);
+      expect(pulls, 0);
+      expect(segment, findsNothing);
+
+      unawaited(Get.offNamed<void>(Routes.home));
+      await _frames(tester);
+      expect(activeType(), DownloadPageGalleryType.download);
+      expect(preferenceSetting.defaultDownloadTab.value, DownloadPageGalleryType.archive);
+
+      void selectArchive() =>
+          DownloadPageBodyTypeChangeNotification(galleryType: DownloadPageGalleryType.archive).dispatch(tester.element(segment));
+      selectArchive();
+      await _frames(tester);
+      expect(activeType(), DownloadPageGalleryType.archive);
+      pending = true;
+      await sendOpenSignal();
+      await _frames(tester);
+      expect(activeType(), DownloadPageGalleryType.download);
+
+      selectArchive();
+      await _frames(tester);
+      await sendOpenSignal();
+      await _frames(tester);
+      expect(activeType(), DownloadPageGalleryType.archive);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(closeFixture);
+    }
+  }, variant: mac, skip: !Platform.isMacOS);
 
   for (final desktop in [true, false]) {
     testWidgets('search and an original comment retain their routes in ${desktop ? "desktop columns" : "a narrow Mac window"}', (tester) async {

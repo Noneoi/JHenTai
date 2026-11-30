@@ -23,6 +23,11 @@ import 'mixin/gallery/gallery_download_selection.dart';
 class DownloadPage extends StatefulWidget {
   const DownloadPage({super.key, this.isActive = true});
 
+  static final _ordinaryRequested = ValueNotifier(false);
+
+  /// Select the regular library in the active download tab, including on first mount.
+  static void requestOrdinaryDownloads() => _ordinaryRequested.value = true;
+
   final bool isActive;
 
   @override
@@ -38,6 +43,8 @@ class _DownloadPageState extends State<DownloadPage> {
   @override
   void initState() {
     super.initState();
+    DownloadPage._ordinaryRequested.addListener(_selectRequestedGalleryType);
+    _selectRequestedGalleryType();
 
     localConfigService.read(configKey: ConfigEnum.downloadPageBodyType).then((bodyTypeString) {
       if (bodyTypeString != null) {
@@ -58,12 +65,33 @@ class _DownloadPageState extends State<DownloadPage> {
         _galleryLogic?.leaveDownloadScope();
       }
     }
+    _selectRequestedGalleryType();
   }
 
   @override
   void dispose() {
+    DownloadPage._ordinaryRequested.removeListener(_selectRequestedGalleryType);
     _galleryLogic?.leaveDownloadScope();
     super.dispose();
+  }
+
+  void _selectRequestedGalleryType() {
+    if (widget.isActive && DownloadPage._ordinaryRequested.value) {
+      DownloadPage._ordinaryRequested.value = false;
+      _changeView(DownloadPageGalleryType.download, bodyType);
+    }
+  }
+
+  void _changeView(DownloadPageGalleryType nextGalleryType, DownloadPageBodyType nextBodyType) {
+    if (nextGalleryType == galleryType && nextBodyType == bodyType) {
+      return;
+    }
+    _galleryLogic?.leaveDownloadScope();
+    _galleryLogic = null;
+    setState(() {
+      galleryType = nextGalleryType;
+      bodyType = nextBodyType;
+    });
   }
 
   Widget _buildOrdinaryDownloads() {
@@ -90,16 +118,7 @@ class _DownloadPageState extends State<DownloadPage> {
     return Material(
       child: NotificationListener<DownloadPageBodyTypeChangeNotification>(
         onNotification: (DownloadPageBodyTypeChangeNotification notification) {
-          final nextGalleryType = notification.galleryType ?? galleryType;
-          final nextBodyType = notification.bodyType ?? bodyType;
-          if (nextGalleryType != galleryType || nextBodyType != bodyType) {
-            _galleryLogic?.leaveDownloadScope();
-            _galleryLogic = null;
-          }
-          setState(() {
-            galleryType = nextGalleryType;
-            bodyType = nextBodyType;
-          });
+          _changeView(notification.galleryType ?? galleryType, notification.bodyType ?? bodyType);
           localConfigService.write(configKey: ConfigEnum.downloadPageBodyType, value: bodyType.index.toString());
           return true;
         },

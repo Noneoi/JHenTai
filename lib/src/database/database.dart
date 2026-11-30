@@ -35,6 +35,7 @@ import 'package:sqlite3_flutter_libs/sqlite3_flutter_libs.dart';
 import '../model/gallery.dart';
 import '../model/gallery_history_model.dart';
 import '../service/archive_download_service.dart';
+import '../service/gallery_download/gallery_download_service.dart' show DownloadStatus;
 import '../service/storage_service.dart';
 import 'dao/archive_dao.dart';
 import 'dao/archive_group_dao.dart';
@@ -66,7 +67,7 @@ class AppDb extends _$AppDb {
   AppDb() : super(_openConnection());
 
   @override
-  int get schemaVersion => 26;
+  int get schemaVersion => 27;
 
   @override
   MigrationStrategy get migration {
@@ -74,6 +75,7 @@ class AppDb extends _$AppDb {
       onCreate: (Migrator m) async {
         await m.createAll();
         await _createGalleryQueueIdentity();
+        await _createGalleryDownloadNotificationState();
       },
       beforeOpen: (OpeningDetails details) async {
         log.info('Database version before: ${details.versionBefore}, now: ${details.versionNow}');
@@ -192,6 +194,9 @@ class AppDb extends _$AppDb {
             if (from < 26) {
               await _createGalleryQueueIdentity();
             }
+            if (from < 27) {
+              await _createGalleryDownloadNotificationState();
+            }
           });
         } on Exception catch (e) {
           log.error(e);
@@ -241,6 +246,47 @@ class AppDb extends _$AppDb {
         WHERE gid = new.gid;
       END
     ''');
+  }
+
+  Future<void> _createGalleryDownloadNotificationState() async {
+    final downloading = DownloadStatus.downloading.index;
+    final downloaded = DownloadStatus.downloaded.index;
+    await customStatement('ALTER TABLE gallery_queue_identity ADD COLUMN download_attempt INTEGER NOT NULL DEFAULT 0');
+    await customStatement('ALTER TABLE gallery_queue_identity ADD COLUMN ever_downloaded INTEGER NOT NULL DEFAULT 0');
+    await customStatement('''
+      UPDATE gallery_queue_identity SET ever_downloaded = 1
+      WHERE gid IN (SELECT gid FROM gallery_downloaded_v2 WHERE download_status_index = $downloaded)
+    ''');
+    await customStatement('DROP TRIGGER gallery_queue_insert');
+    await customStatement('''
+      CREATE TRIGGER gallery_queue_insert AFTER INSERT ON gallery_downloaded_v2 BEGIN
+        INSERT INTO gallery_queue_identity (gid, task_id, ever_downloaded)
+        VALUES (new.gid, hex(randomblob(16)), new.download_status_index = $downloaded)
+        ON CONFLICT(gid) DO UPDATE SET task_id = excluded.task_id,
+          scope_revision = 0, download_attempt = 0, ever_downloaded = excluded.ever_downloaded;
+      END
+    ''');
+    await customStatement('''
+      CREATE TRIGGER gallery_queue_download_run AFTER UPDATE OF download_status_index ON gallery_downloaded_v2
+      WHEN old.download_status_index <> new.download_status_index
+        AND new.download_status_index IN ($downloading, $downloaded)
+      BEGIN
+        UPDATE gallery_queue_identity
+        SET download_attempt = download_attempt + (new.download_status_index = $downloading),
+          ever_downloaded = max(ever_downloaded, new.download_status_index = $downloaded)
+        WHERE gid = new.gid;
+      END
+    ''');
+    await customStatement('''
+      CREATE TABLE gallery_download_batch_member (
+        task_id TEXT NOT NULL,
+        attempt INTEGER NOT NULL,
+        batch_id TEXT NOT NULL,
+        outcome INTEGER,
+        PRIMARY KEY (task_id, attempt)
+      )
+    ''');
+    await customStatement('CREATE INDEX gallery_download_batch_outcome ON gallery_download_batch_member (batch_id, outcome)');
   }
 
   Future<void> _updateArchive(Migrator m) async {
