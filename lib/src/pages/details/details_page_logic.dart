@@ -118,9 +118,9 @@ class LinkedDetailsPageArgument extends DetailsPageArgument {
   LinkedGalleryPage? pendingRead;
   bool _claimed = false;
 
-  LinkedDetailsPageArgument(GalleryImagePageUrl link, GalleryDetailsResponse info, {GalleryDownloadInfo? download})
+  LinkedDetailsPageArgument(GalleryImagePageUrl link, GalleryUrl source, GalleryDetailsResponse info, {GalleryDownloadInfo? download})
       : pendingRead = (page: link, download: download),
-        super(galleryUrl: info.galleryDetails.galleryUrl, detailsPageInfo: info);
+        super(galleryUrl: source, detailsPageInfo: info);
 }
 
 class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2TopLogicMixin, UpdateGlobalGalleryStatusLogicMixin {
@@ -160,8 +160,7 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
   CancelToken? _readLaterLoad;
   Future<void>? _readLaterWrite;
   CancelToken? _favoriteOperation;
-  FavoriteWriteItem? _unverifiedFavorite;
-  FavoriteSession? _unverifiedFavoriteSession;
+  ({FavoriteWriteItem item, FavoriteSession session})? _lastFavorite;
   GalleryDownloadInfo? _retainedDownload;
   int _readRequest = 0;
 
@@ -177,7 +176,8 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
     final argument = route.settings.arguments as DetailsPageArgument;
 
     state.galleryUrl = argument.galleryUrl;
-    state.gallery = argument.gallery;
+    final listing = argument.gallery;
+    state.gallery = listing?.galleryUrl.url == argument.galleryUrl.url ? listing : null;
     state.galleryDetails = argument.detailsPageInfo?.galleryDetails;
     state.apikey = argument.detailsPageInfo?.apikey;
     if (argument is ReadLaterDetailsPageArgument) {
@@ -552,6 +552,24 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
     }
   }
 
+  GalleryDetail? get _sourceFavoriteDetails {
+    final details = state.galleryDetails;
+    if (UIConfig.isMacOS && (state.contentUrl.url != state.galleryUrl.url || details?.galleryUrl.url != state.galleryUrl.url)) {
+      return null;
+    }
+    return details;
+  }
+
+  ({int? index, String? name}) get displayedFavorite {
+    final details = _sourceFavoriteDetails;
+    final listing = state.gallery;
+    final last = _lastFavorite;
+    if (details == null && listing == null && last != null && last.item.isConfirmed && ehRequest.favoriteSession == last.session) {
+      return (index: last.item.category, name: last.item.categoryName);
+    }
+    return (index: details?.favoriteTagIndex ?? listing?.favoriteTagIndex, name: details?.favoriteTagName ?? listing?.favoriteTagName);
+  }
+
   Future<void> handleTapFavorite({required bool useDefault}) async {
     if (!checkLogin()) {
       return;
@@ -565,7 +583,7 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
       favoriteSetting.fetchDataFromEH();
     }
 
-    int? currentFavIndex = state.galleryDetails?.favoriteTagIndex ?? state.gallery?.favoriteTagIndex;
+    final currentFavIndex = displayedFavorite.index;
 
     if (UIConfig.isMacOS) {
       return _handleMacFavorite(useDefault: useDefault, currentCategory: currentFavIndex);
@@ -716,11 +734,11 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
     var removing = false;
     try {
       final FavoriteWriteItem item;
-      final pending = _unverifiedFavorite;
-      if (pending != null && _unverifiedFavoriteSession == session && pending.gallery.url == gallery.url) {
+      final last = _lastFavorite;
+      if (last != null && last.session == session && last.item.canVerify && last.item.gallery.url == gallery.url) {
         state.favoriteState = LoadingState.loading;
         updateSafely([favoriteId]);
-        item = await service.verify(pending, cancelToken: token);
+        item = await service.verify(last.item, cancelToken: token);
       } else {
         final FavoriteWriteAction action;
         final defaultCategory = userSetting.defaultFavoriteIndex.value;
@@ -733,13 +751,25 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
               ? FavoriteWriteAction.remove(confirmed: true, expectedCategory: defaultCategory)
               : FavoriteWriteAction.setCategory(defaultCategory);
         } else {
+          String? sourceNote;
+          // Populate the chooser from the source when only the mirror has supplied a favorite.
+          if (currentCategory == null && state.galleryDetails != null && _sourceFavoriteDetails == null) {
+            state.favoriteState = LoadingState.loading;
+            updateSafely([favoriteId]);
+            final popup = await service.readPopup(session, gallery, cancelToken: token);
+            if (!visible() || service.currentSession != session) {
+              return;
+            }
+            currentCategory = popup.category;
+            sourceNote = popup.note;
+          }
           var originalNote = '';
           final choice = await Get.dialog<({bool isDelete, int favIndex, String note, bool remember})>(
             EHFavoriteDialog(
               selectedIndex: currentCategory,
               needInitNote: currentCategory != null,
               initNoteFuture: () async {
-                originalNote = await service.readNote(session, gallery, cancelToken: token);
+                originalNote = sourceNote ?? await service.readNote(session, gallery, cancelToken: token);
                 return GalleryNote(note: originalNote);
               },
             ),
@@ -774,13 +804,14 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
       if (!sameGallery() || service.currentSession != session) {
         return;
       }
-      _unverifiedFavorite = item.canVerify ? item : null;
-      _unverifiedFavoriteSession = item.canVerify ? session : null;
+      if (item.canVerify || item.isConfirmed) {
+        _lastFavorite = (item: item, session: session);
+      }
       if (item.isConfirmed) {
         state.gallery
           ?..favoriteTagIndex = item.category
           ..favoriteTagName = item.categoryName;
-        state.galleryDetails
+        _sourceFavoriteDetails
           ?..favoriteTagIndex = item.category
           ..favoriteTagName = item.categoryName;
         updateGlobalGalleryStatus();
@@ -788,13 +819,11 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
           toast((item.category == null ? 'removeFavoriteSuccess' : 'favoriteGallerySuccess').tr, isCenter: false);
         }
       } else if (visible() && item.issue != FavoriteWriteIssue.cancelled) {
-        state.favoriteState = LoadingState.error;
-        final reason = switch (item.status) {
-          FavoriteWriteStatus.unknown => 'favoriteWriteUnknown',
-          _ when item.issue == FavoriteWriteIssue.authenticationRequired => 'needLoginToOperate',
-          _ => 'getGalleryFavoriteInfoFailed',
-        };
-        snack((removing ? 'removeFavoriteFailed' : 'favoriteGalleryFailed').tr, reason.tr, isShort: true);
+        _showFavoriteFailure(item.issue, removing: removing, unknown: item.status == FavoriteWriteStatus.unknown);
+      }
+    } on FavoriteRequestFailure catch (failure) {
+      if (visible() && service.currentSession == session && failure.issue != FavoriteWriteIssue.cancelled) {
+        _showFavoriteFailure(failure.issue, removing: removing);
       }
     } finally {
       token.cancel();
@@ -804,6 +833,17 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
       }
       updateSafely([favoriteId]);
     }
+  }
+
+  void _showFavoriteFailure(FavoriteWriteIssue? issue, {required bool removing, bool unknown = false}) {
+    state.favoriteState = LoadingState.error;
+    final reason = switch (issue) {
+      _ when unknown => 'favoriteWriteUnknown',
+      FavoriteWriteIssue.authenticationRequired => 'needLoginToOperate',
+      FavoriteWriteIssue.sessionChanged || FavoriteWriteIssue.sourceMismatch => 'favoriteSourceChanged',
+      _ => 'getGalleryFavoriteInfoFailed',
+    };
+    snack((removing ? 'removeFavoriteFailed' : 'favoriteGalleryFailed').tr, reason.tr, isShort: true);
   }
 
   Future<void> handleTapRating() async {
@@ -1088,16 +1128,17 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
   }
 
   Future<void> shareGallery() async {
-    log.info('Share gallery:${state.galleryUrl}');
+    final url = state.contentUrl.url;
+    log.info('Share gallery:$url');
 
     if (GetPlatform.isDesktop) {
-      await FlutterClipboard.copy(state.galleryUrl.url);
+      await FlutterClipboard.copy(url);
       toast('hasCopiedToClipboard'.tr);
       return;
     }
 
     Share.share(
-      state.galleryUrl.url,
+      url,
       sharePositionOrigin: Rect.fromLTWH(0, 0, fullScreenWidth, screenHeight * 2 / 3),
     );
   }
@@ -1377,7 +1418,7 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
           downloadGallery: gallery,
           token: gallery?.token ?? state.galleryUrl.token,
           galleryTitle: gallery?.title ?? mainTitleText,
-          galleryUrl: gallery?.galleryUrl ?? state.galleryUrl.url,
+          galleryUrl: gallery?.galleryUrl ?? state.contentUrl.url,
           initialIndex: index,
           pageCount: count,
           thumbnailGroups: gallery == null ? state.galleryDetails?.thumbnailGroups : null,
@@ -1464,12 +1505,12 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
       useCache: useCache,
       cancelToken: _readLaterLoad,
     );
-    if (_readLaterEntry != null && result.info.galleryDetails.galleryUrl.url != state.galleryUrl.url) {
+    final returned = result.info.galleryDetails.galleryUrl;
+    final source = state.galleryUrl;
+    if (returned.gid != source.gid || returned.token != source.token || (_readLaterEntry != null && returned.isEH != source.isEH)) {
       throw EHSiteException(type: EHSiteExceptionType.ehServerError, message: 'invisibleHints'.tr);
     }
-    state.galleryUrl = result.requested;
-    state.gallery?.galleryUrl = result.requested;
-    state.galleryDetails?.galleryUrl = result.requested;
+    state.contentUrl = result.requested;
     return result.info;
   }
 
@@ -1587,6 +1628,6 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
   }
 
   void removeCache() {
-    ehRequest.removeCacheByGalleryUrlAndPage(state.galleryUrl.url, 0);
+    ehRequest.removeCacheByGalleryUrlAndPage(state.contentUrl.url, 0);
   }
 }

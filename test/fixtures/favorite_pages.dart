@@ -37,7 +37,7 @@ ${rows.indexed.map((entry) {
 }
 
 class FavoriteBrowseSite {
-  FavoriteBrowseSite._(this.server) : _transport = _LoopbackOverrides(server.port);
+  FavoriteBrowseSite._(this.server, bool allowEx) : _transport = _LoopbackOverrides(server.port, allowEx);
 
   final HttpServer server;
   final _LoopbackOverrides _transport;
@@ -48,6 +48,7 @@ class FavoriteBrowseSite {
   final _oldSite = ehSetting;
   final _oldUsers = userSetting;
   late FutureOr<String> Function(Map<String, String>) reply;
+  FutureOr<String> Function(HttpRequest)? favoritePage;
   FutureOr<String> Function(Map<String, String>)? search;
   String? popular;
   String Function(GalleryUrl)? detail;
@@ -60,8 +61,8 @@ class FavoriteBrowseSite {
   final details = <GalleryUrl>[];
   final metadata = <List<int>>[];
 
-  static Future<FavoriteBrowseSite> start() async {
-    final site = FavoriteBrowseSite._(await HttpServer.bind(InternetAddress.loopbackIPv4, 0));
+  static Future<FavoriteBrowseSite> start({bool allowEx = false}) async {
+    final site = FavoriteBrowseSite._(await HttpServer.bind(InternetAddress.loopbackIPv4, 0), allowEx);
     site.server.listen(site._serve);
     try {
       SystemNetworkProxyPlatform.instance = _NoProxy();
@@ -136,10 +137,10 @@ class FavoriteBrowseSite {
       } else if (request.uri.path == '/favorites.php') {
         final query = request.uri.queryParameters;
         queries.add(query);
-        request.response.write(await reply(query));
+        request.response.write(await (favoritePage?.call(request) ?? reply(query)));
       } else {
         expectSync(request.uri.queryParameters, {'p': '0', 'hc': '0'});
-        final gallery = GalleryUrl.parse('https://e-hentai.org${request.uri.path}');
+        final gallery = GalleryUrl.parse('https://${request.requestedUri.host}${request.uri.path}');
         details.add(gallery);
         request.response.write(detail?.call(gallery) ?? detailPageHtml(gallery, pages: 2));
       }
@@ -175,29 +176,34 @@ class _NoProxy extends SystemNetworkProxyPlatform {
 }
 
 class _LoopbackOverrides extends HttpOverrides {
-  _LoopbackOverrides(this.port);
+  _LoopbackOverrides(this.port, this.allowEx);
 
   final int port;
+  final bool allowEx;
   final clients = <HttpClient>[];
 
   @override
   HttpClient createHttpClient(SecurityContext? context) {
     final native = createProxyHttpClient()..findProxy = (_) => 'DIRECT';
     clients.add(native);
-    return _LoopbackClient(native, port);
+    return _LoopbackClient(native, port, allowEx);
   }
 }
 
 class _LoopbackClient implements HttpClient {
-  _LoopbackClient(this.native, this.port);
+  _LoopbackClient(this.native, this.port, this.allowEx);
 
   final HttpClient native;
   final int port;
+  final bool allowEx;
 
   @override
-  Future<HttpClientRequest> openUrl(String method, Uri url) {
-    expectSync(url.host, url.path == '/api.php' ? 'api.e-hentai.org' : 'e-hentai.org');
-    return native.openUrl(method, Uri.http('127.0.0.1:$port', url.path, url.queryParameters));
+  Future<HttpClientRequest> openUrl(String method, Uri url) async {
+    final hosts = ['e-hentai.org', if (allowEx) 'exhentai.org'];
+    expectSync(url.host, url.path == '/api.php' ? 'api.e-hentai.org' : isIn(hosts));
+    final request = await native.openUrl(method, Uri.http('127.0.0.1:$port', url.path, url.queryParameters));
+    request.headers.set(HttpHeaders.hostHeader, url.host);
+    return request;
   }
 
   @override

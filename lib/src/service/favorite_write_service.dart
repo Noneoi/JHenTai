@@ -8,7 +8,7 @@ import '../network/favorite_popup.dart';
 import '../setting/favorite_setting.dart';
 import 'log.dart';
 
-export '../network/favorite_popup.dart' show FavoriteRequestFailure, FavoriteSession, FavoriteWriteIssue;
+export '../network/favorite_popup.dart' show FavoritePopupValue, FavoriteRequestFailure, FavoriteSession, FavoriteWriteIssue;
 
 enum _FavoriteAction { add, move, setCategory, remove }
 
@@ -158,8 +158,11 @@ class FavoriteWriteService {
     });
   }
 
-  Future<String> readNote(FavoriteSession session, GalleryUrl gallery, {CancelToken? cancelToken}) =>
-      _enqueue(() async => (await _request.readFavoritePopup(session, gallery, cancelToken: cancelToken)).note);
+  Future<FavoritePopupValue> readPopup(FavoriteSession session, GalleryUrl gallery, {CancelToken? cancelToken}) =>
+      _enqueue(() => _request.readFavoritePopup(session, gallery, cancelToken: cancelToken));
+
+  Future<String> readNote(FavoriteSession session, GalleryUrl gallery, {CancelToken? cancelToken}) async =>
+      (await readPopup(session, gallery, cancelToken: cancelToken)).note;
 
   /// Checks an ambiguous write with a fresh authenticated GET. If a valid
   /// popup shows a different state, the old outcome stays unknown and the

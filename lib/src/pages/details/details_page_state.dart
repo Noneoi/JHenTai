@@ -8,8 +8,11 @@ import '../../model/gallery_metadata.dart';
 import '../../model/thumbnail_group.dart';
 
 class DetailsPageState with Scroll2TopStateMixin {
-  /// initial param
-  late GalleryUrl galleryUrl;
+  /// Address selected by the reader, including the site that owns its favorite.
+  late final GalleryUrl galleryUrl;
+
+  /// The reader and its page cache follow the site that supplied the content.
+  late GalleryUrl contentUrl = galleryDetails?.galleryUrl ?? galleryUrl;
 
   /// initial param
   /// may be null if we don't enter detail page from gallery list

@@ -904,7 +904,8 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
           child: category == null
               ? const EHGalleryCategoryTag(
                   enabled: false,
-                  category: '               ',
+                  width: 56,
+                  category: '',
                   padding: EdgeInsets.only(top: 2, bottom: 4, left: 4, right: 4),
                   textStyle: TextStyle(fontSize: UIConfig.detailsPageRatingTextSize, color: UIConfig.galleryCategoryTagTextColor, height: 1),
                   borderRadius: 3,
@@ -1092,8 +1093,7 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
       init: logic,
       builder: (_) {
         bool disabled = state.galleryDetails == null && state.gallery == null;
-        int? favoriteTagIndex = state.galleryDetails?.favoriteTagIndex ?? state.gallery?.favoriteTagIndex;
-        String? favoriteTagName = state.galleryDetails?.favoriteTagName ?? state.gallery?.favoriteTagName;
+        final (index: favoriteTagIndex, name: favoriteTagName) = logic.displayedFavorite;
 
         return LoadingStateIndicator(
           loadingState: state.favoriteState,

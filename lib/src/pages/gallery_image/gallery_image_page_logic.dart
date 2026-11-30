@@ -97,5 +97,5 @@ Future<LinkedDetailsPageArgument?> resolveGalleryImageLink(GalleryImagePageUrl l
     return null;
   }
   DetailsPageLogic.colorWatchedTags(detail.tags);
-  return LinkedDetailsPageArgument(link, info, download: download);
+  return LinkedDetailsPageArgument(link, target.gallery, info, download: download);
 }

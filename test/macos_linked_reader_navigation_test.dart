@@ -684,7 +684,7 @@ void main() {
     testWidgets('search and an original comment retain their routes in ${desktop ? "desktop columns" : "a narrow Mac window"}', (tester) async {
       await _mount(tester, desktop: desktop);
       site.pages = 45;
-      final link = imageLink(24);
+      final link = imageLink(24, isEH: !desktop);
       final input = desktop ? find.byKey(const ValueKey('macos-search-input')) : find.byType(TextField).first;
       await tester.enterText(input, link.url);
       await _frames(tester);
@@ -694,14 +694,15 @@ void main() {
       expect(site.detailGroups, [0, 1]);
       final state = Get.find<ReadPageLogic>().state;
       expect(state.readPageInfo.pageCount, 45);
+      expect(state.readPageInfo.galleryUrl, GalleryUrl(isEH: true, gid: link.gid, token: galleryToken).url);
       expect(state.thumbnailsCountPerPage, 20);
       expect(state.thumbnails[0]!.href, imageLink(1).url);
-      expect(state.thumbnails[23]!.href, link.url);
+      expect(state.thumbnails[23]!.href, imageLink(24).url);
       expect(state.thumbnails[39]!.href, imageLink(40).url);
       expect(state.thumbnails[40], isNull);
       await _back(tester, Routes.read);
       expect(find.byType(DetailsPage), findsOneWidget);
-      expect(DetailsPageLogic.current!.state.galleryUrl.gid, link.gid);
+      expect(DetailsPageLogic.current!.state.galleryUrl.url, GalleryUrl(isEH: link.isEH, gid: link.gid, token: galleryToken).url);
       final firstDetails = DetailsPageLogic.current;
 
       final commentLink = imageLink(2);
@@ -774,6 +775,8 @@ void main() {
     await _back(tester, Routes.details);
     expect(shortCopy.imagesRetained, isFalse);
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpOperation(tester, closeFixture());
   }, variant: mac, skip: !Platform.isMacOS);
 
   testWidgets('cover preference restores and keyboard preview stays available alongside resume', (tester) async {
@@ -1487,12 +1490,14 @@ void main() {
     });
     ehSetting.redirect2Eh.value = true;
     var detail = await resolveGalleryImageLink(imageLink(2, isEH: false), CancelToken());
-    expect(detail!.galleryUrl.isEH, isTrue);
+    expect(detail!.galleryUrl.isEH, isFalse);
+    expect(detail.detailsPageInfo!.galleryDetails.galleryUrl.isEH, isTrue);
     expect(detail.pendingRead!.page.pageNo, 2);
     userSetting.ipbMemberId.value = 42;
     site.rejectEh = true;
     detail = await resolveGalleryImageLink(imageLink(4), CancelToken());
-    expect(detail!.galleryUrl.isEH, isFalse);
+    expect(detail!.galleryUrl.isEH, isTrue);
+    expect(detail.detailsPageInfo!.galleryDetails.galleryUrl.isEH, isFalse);
     expect(detail.pendingRead!.page.pageNo, 4);
     expect(site.detailSites, [true, true, false]);
   });

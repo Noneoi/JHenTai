@@ -5,7 +5,7 @@ import 'package:jhentai/src/model/gallery_tag.dart';
 import 'package:jhentai/src/model/gallery_url.dart';
 
 class Gallery {
-  GalleryUrl galleryUrl;
+  final GalleryUrl galleryUrl;
   String title;
   String category;
   GalleryImage cover;
