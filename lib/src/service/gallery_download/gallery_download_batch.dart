@@ -338,13 +338,12 @@ extension GalleryDownloadBatches on GalleryDownloadService {
           _resumeGalleryInMemory(gallery);
           _updateImageStatusesInMemory(gallery, DownloadStatus.paused, DownloadStatus.downloading);
           _saveGalleryMetadataInDisk(gallery);
-          followUp.add(_startDownloadTask(gallery));
+          _submitGalleryDownloadTask(gallery);
         case GalleryBatchAction.changeGroup:
           gallery.group = newGroup!;
           _saveGalleryMetadataInDisk(gallery);
         case GalleryBatchAction.delete || GalleryBatchAction.reDownload:
           _repair.invalidate(gallery);
-          _cancelGalleryTasks(gallery);
           superResolutionService.forgetDeletedGallery(gallery.gid);
           _defaultEnqueues.remove(gallery.gid)?.complete(GalleryEnqueueResult.cancelled);
           _clearGalleryInfoInMemory(gallery);
@@ -359,9 +358,8 @@ extension GalleryDownloadBatches on GalleryDownloadService {
     }
     for (final gallery in restarted) {
       _registerGalleryInfo(gallery);
-      _submitGalleryDownloadTask(gallery);
+      _queueNewGallery(gallery);
       _saveGalleryMetadataInDisk(gallery);
-      unawaited(_generateComicInfoInDisk(gallery));
     }
     await Future.wait(followUp);
   }

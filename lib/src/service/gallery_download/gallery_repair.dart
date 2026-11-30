@@ -157,7 +157,7 @@ class _GalleryRepair {
       gallery.downloadProgress.downloadStatus == DownloadStatus.downloaded;
 
   bool _isBusy(GalleryDownloadInfo gallery) =>
-      _pathChanges != 0 || _active.containsKey(gallery.gid) || _service._queueMutations.containsKey(gallery.gid) || gallery.tasks.isNotEmpty;
+      _pathChanges != 0 || _active.containsKey(gallery.gid) || _service._queueMutations.containsKey(gallery.gid) || gallery._downloadWork != null;
 
   void _requireCurrent(_RepairScope scope) {
     final gallery = scope.gallery;
@@ -167,7 +167,7 @@ class _GalleryRepair {
         _pathRevision != scope.pathRevision ||
         gallery._repairRevision != scope.galleryRevision ||
         gallery.downloadOriginalImage != scope.originals ||
-        gallery.tasks.isNotEmpty) {
+        gallery._downloadWork != null) {
       throw const _RepairTaskChanged();
     }
   }

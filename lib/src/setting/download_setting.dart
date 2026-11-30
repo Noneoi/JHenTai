@@ -29,6 +29,10 @@ class DownloadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCi
   late RxString singleImageSavePath;
   late RxString tempDownloadPath;
   RxInt downloadTaskConcurrency = 6.obs;
+
+  /// Null uses the existing image executor without a separate gallery limit.
+  final RxnInt activeGalleryLimit = RxnInt();
+
   RxInt maximum = 2.obs;
   Rx<Duration> period = const Duration(seconds: 1).obs;
   RxBool downloadAllGalleriesOfSamePriority = false.obs;
@@ -63,9 +67,10 @@ class DownloadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCi
     if (map['recentGalleryGroups'] != null) {
       recentGalleryGroups = map['recentGalleryGroups'].cast<String>();
     }
-    downloadTaskConcurrency.value = map['downloadTaskConcurrency'];
-    maximum.value = map['maximum'];
-    period.value = Duration(milliseconds: map['period']);
+    downloadTaskConcurrency.value = map['downloadTaskConcurrency'] ?? downloadTaskConcurrency.value;
+    activeGalleryLimit.value = _validActiveGalleryLimit(map['activeGalleryLimit']);
+    maximum.value = map['maximum'] ?? maximum.value;
+    period.value = Duration(milliseconds: map['period'] ?? period.value.inMilliseconds);
     downloadAllGalleriesOfSamePriority.value =
         map['downloadAllGalleriesOfSamePriority'] ?? map['downloadAllGallerysOfSamePriority'] ?? downloadAllGalleriesOfSamePriority.value;
     useJH2UpdateGallery.value = map['useJH2UpdateGallery'] ?? useJH2UpdateGallery.value;
@@ -90,6 +95,7 @@ class DownloadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCi
       'prioritizeRecentGalleryGroups': prioritizeRecentGalleryGroups.value,
       'recentGalleryGroups': recentGalleryGroups,
       'downloadTaskConcurrency': downloadTaskConcurrency.value,
+      'activeGalleryLimit': activeGalleryLimit.value,
       'maximum': maximum.value,
       'period': period.value.inMilliseconds,
       'downloadAllGalleriesOfSamePriority': downloadAllGalleriesOfSamePriority.value,
@@ -199,6 +205,13 @@ class DownloadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCi
     this.downloadTaskConcurrency.value = downloadTaskConcurrency;
     await saveBeanConfig();
   }
+
+  Future<void> saveActiveGalleryLimit(int? limit) async {
+    activeGalleryLimit.value = _validActiveGalleryLimit(limit);
+    await saveBeanConfig();
+  }
+
+  static int? _validActiveGalleryLimit(Object? value) => value is int && value > 0 ? value : null;
 
   Future<void> saveMaximum(int maximum) async {
     log.debug('saveMaximum:$maximum');

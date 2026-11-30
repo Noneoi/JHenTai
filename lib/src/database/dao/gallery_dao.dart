@@ -1,3 +1,4 @@
+import 'package:collection/collection.dart';
 import 'package:drift/drift.dart';
 
 import '../database.dart';
@@ -86,6 +87,32 @@ class GalleryDao {
     ], updates: {
       db.galleryDownloaded
     });
+  }
+
+  /// Bulk status transition scoped to the live task identities. The caller
+  /// updates image rows for the returned GIDs in the same transaction.
+  static Future<Set<int>> updateStatusesForTasks(Map<int, String> identities, int fromStatusIndex, int toStatusIndex) async {
+    final db = appDb;
+    final updated = <int>{};
+    for (final chunk in identities.entries.toList().slices(400)) {
+      final tuples = List.filled(chunk.length, '(?, ?)').join(', ');
+      final rows = await db.customWriteReturning('''
+        WITH candidates(gid, task_id) AS (VALUES $tuples)
+        UPDATE gallery_downloaded_v2 SET download_status_index = ?
+        WHERE download_status_index = ? AND gid IN (
+          SELECT q.gid FROM candidates c JOIN gallery_queue_identity q USING (gid, task_id)
+        )
+        RETURNING gid
+      ''', variables: [
+        for (final identity in chunk) ...[Variable<int>(identity.key), Variable<String>(identity.value)],
+        Variable<int>(toStatusIndex),
+        Variable<int>(fromStatusIndex),
+      ], updates: {
+        db.galleryDownloaded,
+      });
+      updated.addAll(rows.map((row) => row.read<int>('gid')));
+    }
+    return updated;
   }
 
   static Future<int> updateGalleryTags(int gid, String tags) {

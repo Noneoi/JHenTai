@@ -13,10 +13,12 @@ import 'package:get/get.dart';
 import 'package:jhentai/src/database/dao/gallery_dao.dart';
 import 'package:jhentai/src/database/dao/gallery_image_dao.dart';
 import 'package:jhentai/src/database/database.dart';
+import 'package:jhentai/src/enum/config_enum.dart';
 import 'package:jhentai/src/model/gallery_thumbnail.dart';
 import 'package:jhentai/src/network/eh_request.dart';
 import 'package:jhentai/src/service/gallery_download/download_path_resolver.dart';
 import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
+import 'package:jhentai/src/service/local_config_service.dart';
 import 'package:jhentai/src/service/log.dart';
 import 'package:jhentai/src/service/path_service.dart';
 import 'package:jhentai/src/setting/download_setting.dart';
@@ -32,6 +34,7 @@ import 'fixtures/linked_gallery_pages.dart';
 final _pagePng = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGOY/B8AAigBk9fAOzkAAAAASUVORK5CYII=');
 final _bluePng = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPQ8r34HwAENQJI6uOmaAAAAABJRU5ErkJggg==');
 const _wait = Duration(seconds: 8);
+const _quotaExceeded = 'You have reached the image limit, and do not have sufficient GP to buy a download quota.';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -41,6 +44,272 @@ void main() {
   setUp(() async {
     fixture = await _DownloadFixture.create();
     addTearDown(fixture.close);
+  });
+
+  for (final limit in [1, 2]) {
+    test('gallery limit $limit leaves image concurrency independent and admits the next gallery on completion', () async {
+      downloadSetting.activeGalleryLimit.value = limit;
+      downloadSetting.downloadTaskConcurrency.value = 4;
+      final holds = <int, List<_HeldResponse>>{};
+      for (final gid in [10, 20, 30, 40]) {
+        holds[gid] = await fixture.holdGallery(gid, 2, status: gid == 40 ? DownloadStatus.paused : DownloadStatus.downloading);
+      }
+      final outcomes = <GalleryDownloadTerminalEvent>[];
+      addTearDown(fixture.service.terminalEvents.listen(outcomes.add).cancel);
+
+      await fixture.start();
+      await Future.wait([
+        for (final hold in holds[10]!) hold.arrived.future,
+        if (limit == 2)
+          for (final hold in holds[20]!) hold.arrived.future
+      ]).timeout(_wait);
+      expect(fixture.activity(10), GalleryDownloadActivity.active);
+      expect(fixture.activity(20), limit == 2 ? GalleryDownloadActivity.active : GalleryDownloadActivity.waiting);
+      expect(fixture.activity(30), GalleryDownloadActivity.waiting);
+      expect(fixture.activity(40), GalleryDownloadActivity.paused);
+      expect(fixture.network.activeGalleryTransfers, limit == 1 ? {10: 2} : {10: 2, 20: 2});
+
+      for (final hold in holds[10]!) {
+        hold.finish();
+      }
+      await Future.wait(holds[limit == 1 ? 20 : 30]!.map((hold) => hold.arrived.future)).timeout(_wait);
+      expect(fixture.activity(10), GalleryDownloadActivity.completed);
+      expect(fixture.activity(40), GalleryDownloadActivity.paused);
+      expect((await GalleryDao.selectGallery(10))!.downloadStatusIndex, DownloadStatus.downloaded.index);
+      expect(outcomes, [(gid: 10, result: GalleryDownloadTerminalResult.completed)]);
+      expect(fixture.network.maxActiveGalleryTransfers, limit);
+    });
+  }
+
+  test('a lower limit drains running transfers, then uses the saved order and priority for admission', () async {
+    downloadSetting.activeGalleryLimit.value = 2;
+    downloadSetting.downloadTaskConcurrency.value = 3;
+    final first = await fixture.holdGallery(10, 2, priority: 2);
+    final draining = await fixture.holdGallery(20, 2, sortOrder: 1);
+    final reprioritized = await fixture.holdGallery(30, 2, sortOrder: 2);
+    final reordered = await fixture.holdGallery(40, 2, sortOrder: 3);
+    final last = await fixture.holdGallery(50, 2, sortOrder: 4);
+    await fixture.start();
+    await Future.wait([for (final hold in first) hold.arrived.future, draining.first.arrived.future]).timeout(_wait);
+    expect(fixture.network.activeGalleryTransfers, {10: 2, 20: 1});
+
+    await downloadSetting.saveActiveGalleryLimit(1);
+    expect(fixture.activity(20), GalleryDownloadActivity.active);
+    draining.first.finish();
+    await _until(() => fixture.activity(20) == GalleryDownloadActivity.waiting);
+    expect((await GalleryImageDao.selectImagesByGalleryId(20)).first.downloadStatusIndex, DownloadStatus.downloaded.index);
+    expect(draining.last.arrived.isCompleted, isFalse);
+    expect(fixture.network.activeGalleryTransfers, {10: 2});
+
+    final gallery20 = fixture.service.galleryDownloadInfos[20]!;
+    expect(fixture.service.retryIncompletePage(gallery20, 1), DownloadPageRetryResult.queued);
+    expect(fixture.service.retryIncompletePage(gallery20, 1), DownloadPageRetryResult.alreadyQueued);
+    expect(fixture.service.isPageRetryInProgress(gallery20, 1), isTrue);
+    final gallery40 = fixture.service.galleryDownloadInfos[40]!..sortOrder = 0;
+    await fixture.service.updateGalleryOrder([gallery40]);
+    for (final hold in first) {
+      hold.finish();
+    }
+    await Future.wait(reordered.map((hold) => hold.arrived.future)).timeout(_wait);
+    expect(fixture.activity(20), GalleryDownloadActivity.waiting);
+    expect(fixture.network.activeGalleryTransfers, {40: 2});
+
+    await fixture.service.assignPriority(fixture.service.galleryDownloadInfos[30]!, 1);
+    await downloadSetting.saveActiveGalleryLimit(2);
+    await reprioritized.first.arrived.future.timeout(_wait);
+    expect(fixture.activity(20), GalleryDownloadActivity.waiting);
+    expect(fixture.network.activeGalleryTransfers, {40: 2, 30: 1});
+    expect(last.first.arrived.isCompleted, isFalse);
+
+    await fixture.service.pauseDownloadGalleryByGid(40);
+    await draining.last.arrived.future.timeout(_wait);
+    expect(fixture.activity(50), GalleryDownloadActivity.waiting);
+    await downloadSetting.saveActiveGalleryLimit(null);
+    expect(fixture.activity(50), GalleryDownloadActivity.active);
+    draining.last.finish();
+    await _until(() => fixture.activity(20) == GalleryDownloadActivity.completed);
+    expect(fixture.service.isPageRetryInProgress(gallery20, 1), isFalse);
+    expect(fixture.network.requests.where((request) => request.startsWith('/queue/20/')), ['/queue/20/0.jpg', '/queue/20/1.jpg']);
+    await last.first.arrived.future.timeout(_wait);
+  });
+
+  test('a draining gallery defers a fresh transfer attempt after a partial timeout', () async {
+    await downloadSetting.saveActiveGalleryLimit(1);
+    final first = await fixture.holdGallery(10, 1, priority: 2);
+    final second = await fixture.insertGallery(20, 1);
+    await fixture.addImage(second, 0, '/queue/20/0.jpg');
+    final partial = fixture.network.hold('/queue/20/0.jpg', [1, 2, 3], sendFirstByte: true, ignoreCancellation: true);
+    final recovered = fixture.network.hold('/queue/20/0.jpg', _pagePng);
+    await fixture.start();
+    await first.single.arrived.future.timeout(_wait);
+    fixture.network._client.options.receiveTimeout = const Duration(milliseconds: 500);
+    await downloadSetting.saveActiveGalleryLimit(2);
+    await partial.writing.future.timeout(_wait);
+    await downloadSetting.saveActiveGalleryLimit(1);
+    expect(partial.token?.isCancelled, isFalse);
+    await _until(() => fixture.activity(20) == GalleryDownloadActivity.waiting);
+    expect(recovered.arrived.isCompleted, isFalse);
+    expect(fixture.page(second, 0).existsSync(), isFalse);
+    first.single.finish();
+    await recovered.arrived.future.timeout(_wait);
+    recovered.finish();
+    await _until(() => fixture.activity(20) == GalleryDownloadActivity.completed);
+    expect(await fixture.page(second, 0).readAsBytes(), _pagePng);
+  });
+
+  test('lowering the limit parks admitted galleries with no started work until transfers drain', () async {
+    downloadSetting.activeGalleryLimit.value = 2;
+    downloadSetting.downloadTaskConcurrency.value = 2;
+    final first = await fixture.holdGallery(10, 3);
+    await fixture.start();
+    await Future.wait([first[0].arrived.future, first[1].arrived.future]).timeout(_wait);
+    final higher = await fixture.enqueueWithHeldPages(20, priority: 1);
+    expect(fixture.activity(20), GalleryDownloadActivity.active);
+
+    await downloadSetting.saveActiveGalleryLimit(1);
+    expect(fixture.activity(20), GalleryDownloadActivity.waiting);
+    first[0].finish();
+    await _until(() => fixture.service.galleryDownloadInfos[10]!.downloadProgress.curCount == 1);
+    expect(fixture.network.comicRequests, isNot(contains(20)));
+    expect(fixture.network.activeGalleryTransfers, {10: 1});
+
+    first[1].finish();
+    await Future.wait(higher.map((hold) => hold.arrived.future)).timeout(_wait);
+    expect(fixture.activity(10), GalleryDownloadActivity.waiting);
+    expect(first[2].arrived.isCompleted, isFalse);
+    expect(fixture.network.maxActiveGalleryTransfers, 1);
+  });
+
+  test('ordinary enqueues wait before requesting details and rebuild behind eligible galleries', () async {
+    downloadSetting.activeGalleryLimit.value = 1;
+    final first = await fixture.holdGallery(10, 2, priority: 2);
+    final followUp = await fixture.holdGallery(20, 2, priority: 3);
+    await fixture.start();
+    await first.first.arrived.future.timeout(_wait);
+    final pending = await fixture.enqueueWithHeldPages(30);
+    expect(fixture.activity(30), GalleryDownloadActivity.waiting);
+    expect(fixture.service.executor.waitingCount, 0);
+    expect(fixture.network.comicRequests, isNot(contains(30)));
+    final before = (await GalleryDao.selectQueueEntries(appDb, gids: [10])).single;
+
+    await fixture.service.reDownloadGalleryByGid(10);
+    final after = (await GalleryDao.selectQueueEntries(appDb, gids: [10])).single;
+    expect(after.taskId, isNot(before.taskId));
+    // The new task keeps its priority. It is not an old task that reappeared.
+    expect(after.gallery.priority, 2);
+    await Future.wait(followUp.map((hold) => hold.arrived.future)).timeout(_wait);
+    expect(fixture.activity(10), GalleryDownloadActivity.waiting);
+    await fixture.service.deleteGalleryByGid(10);
+    expect(fixture.activity(10), isNull);
+    expect(fixture.activity(30), GalleryDownloadActivity.waiting);
+    expect(fixture.network.comicRequests, isNot(contains(30)));
+    await fixture.service.deleteGalleryByGid(20);
+    await Future.wait(pending.map((hold) => hold.arrived.future)).timeout(_wait);
+    expect(fixture.network.comicRequests, contains(30));
+  });
+
+  test('restart restores the saved limit and task identity, and bulk pause includes waiting galleries', () async {
+    downloadSetting.downloadTaskConcurrency.value = 4;
+    await downloadSetting.saveActiveGalleryLimit(1);
+    final first = await fixture.holdGallery(10, 2);
+    final second = await fixture.holdGallery(20, 2);
+    await fixture.holdGallery(30, 2, status: DownloadStatus.paused);
+    await fixture.start();
+    await Future.wait(first.map((hold) => hold.arrived.future)).timeout(_wait);
+    final identities = {for (final entry in await GalleryDao.selectQueueEntries(appDb)) entry.gallery.gid: entry.taskId};
+    final firstRun = <GalleryDownloadTerminalEvent>[];
+    addTearDown(fixture.service.terminalEvents.listen(firstRun.add).cancel);
+    final restartedFirst = [for (var i = 0; i < 2; i++) fixture.network.hold('/queue/10/$i.jpg', _pagePng)];
+    await fixture.restart();
+    await Future.wait(restartedFirst.map((hold) => hold.arrived.future)).timeout(_wait);
+    expect(firstRun, isEmpty);
+    expect(downloadSetting.activeGalleryLimit.value, 1);
+    expect(fixture.activity(20), GalleryDownloadActivity.waiting);
+    expect(fixture.activity(30), GalleryDownloadActivity.paused);
+    expect({for (final entry in await GalleryDao.selectQueueEntries(appDb)) entry.gallery.gid: entry.taskId}, identities);
+
+    final outcomes = <GalleryDownloadTerminalEvent>[];
+    addTearDown(fixture.service.terminalEvents.listen(outcomes.add).cancel);
+    await fixture.service.pauseAllDownloadGallery();
+    expect([for (final gid in identities.keys) fixture.activity(gid)], everyElement(GalleryDownloadActivity.paused));
+    expect((await GalleryDao.selectGalleries()).map((row) => row.downloadStatusIndex), everyElement(DownloadStatus.paused.index));
+    expect(second.first.arrived.isCompleted, isFalse);
+
+    await fixture.service.assignPriority(fixture.service.galleryDownloadInfos[20]!, 1);
+    await fixture.service.resumeAllDownloadGallery();
+    await Future.wait(second.map((hold) => hold.arrived.future)).timeout(_wait);
+    expect(fixture.activity(10), GalleryDownloadActivity.waiting);
+    expect(fixture.activity(30), GalleryDownloadActivity.waiting);
+    expect(outcomes, isEmpty);
+  });
+
+  test('startup completes a gallery whose pages were committed before its final status', () async {
+    downloadSetting.activeGalleryLimit.value = 1;
+    final row = await fixture.insertGallery(10, 2);
+    for (var i = 0; i < row.pageCount; i++) {
+      await fixture.addImage(row, i, '/queue/10/$i.jpg', complete: true);
+    }
+    final next = await fixture.holdGallery(20, 1);
+    final outcomes = <GalleryDownloadTerminalEvent>[];
+    addTearDown(fixture.service.terminalEvents.listen(outcomes.add).cancel);
+    await fixture.start();
+    await next.single.arrived.future.timeout(_wait);
+    expect(fixture.activity(10), GalleryDownloadActivity.completed);
+    expect((await GalleryDao.selectGallery(10))!.downloadStatusIndex, DownloadStatus.downloaded.index);
+    expect(fixture.network.requests, ['/queue/20/0.jpg']);
+    expect(outcomes, [(gid: 10, result: GalleryDownloadTerminalResult.completed)]);
+  });
+
+  test('stopping on an explicit page error releases the slot and emits one durable failure', () async {
+    downloadSetting.activeGalleryLimit.value = 1;
+    final failed = await fixture.insertGallery(10, 2);
+    await fixture.addImage(failed, 0, '/queue/10/0.jpg', complete: true);
+    await fixture.addImage(failed, 1, '/queue/10/1.jpg');
+    final error = fixture.network.hold('/queue/10/1.jpg', utf8.encode('<html>invalid image response</html>'), type: ContentType.html);
+    final next = await fixture.holdGallery(20, 2);
+    await fixture.holdGallery(30, 2);
+    final outcomes = <GalleryDownloadTerminalEvent>[];
+    addTearDown(fixture.service.terminalEvents.listen(outcomes.add).cancel);
+    await fixture.start();
+    await error.arrived.future.timeout(_wait);
+    await fixture.service.pauseDownloadGalleryByGid(30);
+    expect(fixture.activity(30), GalleryDownloadActivity.paused);
+    expect(outcomes, isEmpty);
+
+    error.finish();
+    await Future.wait(next.map((hold) => hold.arrived.future)).timeout(_wait);
+    await _until(() => outcomes.isNotEmpty);
+    expect(outcomes, [(gid: 10, result: GalleryDownloadTerminalResult.failed)]);
+    expect(fixture.activity(10), GalleryDownloadActivity.paused);
+    expect((await GalleryDao.selectGallery(10))!.downloadStatusIndex, DownloadStatus.paused.index);
+    expect(fixture.page(failed, 1).existsSync(), isFalse);
+  });
+
+  test('work that runs out of pages releases the slot and remains available for targeted retry', () async {
+    downloadSetting.activeGalleryLimit.value = 1;
+    final row = await fixture.insertGallery(10, 2);
+    await fixture.addImage(row, 0, '/queue/10/0.jpg', complete: true);
+    await fixture.addImage(row, 1, '/queue/10/1.jpg');
+    fixture.network.reply('/queue/10/1.jpg', []);
+    final next = await fixture.holdGallery(20, 1);
+    final retry = fixture.network.hold('/queue/10/1.jpg', _pagePng);
+    final outcomes = <GalleryDownloadTerminalEvent>[];
+    addTearDown(fixture.service.terminalEvents.listen(outcomes.add).cancel);
+    await fixture.start();
+    await next.single.arrived.future.timeout(_wait);
+    expect(fixture.activity(10), GalleryDownloadActivity.idle);
+    expect((await GalleryDao.selectGallery(10))!.downloadStatusIndex, DownloadStatus.downloading.index);
+    expect(outcomes, isEmpty);
+    expect(fixture.service.retryIncompletePage(fixture.service.galleryDownloadInfos[10]!, 1), DownloadPageRetryResult.queued);
+    expect(fixture.activity(10), GalleryDownloadActivity.waiting);
+    expect(retry.arrived.isCompleted, isFalse);
+
+    next.single.finish();
+    await retry.arrived.future.timeout(_wait);
+    retry.finish();
+    await _until(() => fixture.activity(10) == GalleryDownloadActivity.completed);
+    expect(await fixture.page(row, 0).readAsBytes(), [30]);
+    expect(await fixture.page(row, 1).readAsBytes(), _pagePng);
   });
 
   for (final manual in [true, false]) {
@@ -292,12 +561,20 @@ void main() {
     expect(await fixture.page(row, 1).readAsBytes(), [4, 5, 6]);
   });
 
-  for (final status in [HttpStatus.ok, HttpStatus.forbidden]) {
-    test('a late HTTP $status cannot modify a replacement task from another SQLite connection', () async {
+  for (final (label, status, type) in [
+    ('HTTP 200', HttpStatus.ok, null),
+    ('HTTP 403', HttpStatus.forbidden, null),
+    ('site quota response', HttpStatus.ok, ContentType.html),
+  ]) {
+    test('a late $label cannot modify a replacement task from another SQLite connection', () async {
+      downloadSetting.activeGalleryLimit.value = 1;
       final row = await fixture.insertGallery(10, 2);
       await fixture.addImage(row, 0, '/neighbor.jpg', complete: true);
       await fixture.addImage(row, 1, '/old.jpg');
-      final transfer = fixture.network.hold('/old.jpg', [4, 5, 6], status: status, ignoreCancellation: true);
+      final bytes = type == null ? [4, 5, 6] : utf8.encode(_quotaExceeded);
+      final transfer = fixture.network.hold('/old.jpg', bytes, status: status, type: type, ignoreCancellation: true);
+      final outcomes = <GalleryDownloadTerminalEvent>[];
+      addTearDown(fixture.service.terminalEvents.listen(outcomes.add).cancel);
 
       await fixture.start();
       await transfer.arrived.future;
@@ -333,6 +610,7 @@ void main() {
       expect((await GalleryImageDao.selectImagesByGalleryId(10)).last, newImage);
       expect(await fixture.page(row, 1).exists(), isFalse);
       expect(gallery.downloadProgress.curCount, 1);
+      expect(outcomes, isEmpty);
       expect(fixture.stagingFiles, isEmpty);
       expect(fixture.network.requests, ['/old.jpg']);
     });
@@ -646,13 +924,17 @@ void main() {
   });
 
   test('site quota still pauses the queue and there are no more writes after close', () async {
+    downloadSetting.activeGalleryLimit.value = 2;
     final limited = await fixture.insertGallery(10, 1);
     final other = await fixture.insertGallery(20, 1);
+    final waiting = await fixture.holdGallery(30, 2);
     await fixture.addImage(limited, 0, '/limited.jpg');
     await fixture.addImage(other, 0, '/other.jpg');
     final pending = fixture.network.hold('/limited.jpg', [1], ignoreCancellation: true);
     final unaffected = fixture.network.hold('/other.jpg', [8], ignoreCancellation: true);
-    fixture.network.replyHtml('/limited.jpg', 'You have reached the image limit, and do not have sufficient GP to buy a download quota.');
+    fixture.network.replyHtml('/limited.jpg', _quotaExceeded);
+    final outcomes = <GalleryDownloadTerminalEvent>[];
+    addTearDown(fixture.service.terminalEvents.listen(outcomes.add).cancel);
 
     await fixture.start();
     await Future.wait([pending.arrived.future, unaffected.arrived.future]);
@@ -665,6 +947,10 @@ void main() {
     expect(fixture.service.retryIncompletePage(otherGallery, 0), DownloadPageRetryResult.paused);
     expect((await GalleryDao.selectGalleries()).map((row) => row.downloadStatusIndex), everyElement(DownloadStatus.paused.index));
     expect(fixture.page(limited, 0).existsSync(), isFalse);
+    expect(fixture.activity(30), GalleryDownloadActivity.paused);
+    expect(waiting.first.arrived.isCompleted, isFalse);
+    await _until(() => outcomes.isNotEmpty);
+    expect(outcomes, [(gid: 10, result: GalleryDownloadTerminalResult.failed)]);
 
     final resumed = fixture.network.hold('/limited.jpg', [2], ignoreCancellation: true);
     final closing = fixture.network.hold('/limited.jpg', [3], ignoreCancellation: true);
@@ -678,12 +964,13 @@ void main() {
     unaffected.finish();
     resumed.finish();
     closing.finish();
-    await fixture.service.executor.join(withWaiting: true);
+    await fixture.service.shutdown();
 
     expect(gallery.downloadProgress.curCount, 0);
     expect(fixture.page(limited, 0).existsSync(), isFalse);
     expect(fixture.page(other, 0).existsSync(), isFalse);
     expect((await GalleryImageDao.selectImagesByGalleryId(10)).single.downloadStatusIndex, DownloadStatus.downloading.index);
+    expect(outcomes, [(gid: 10, result: GalleryDownloadTerminalResult.failed)]);
     expect(fixture.stagingFiles, isEmpty);
   });
 
@@ -708,6 +995,7 @@ void main() {
   });
 
   test('gallery upgrades still reuse matching local images', () async {
+    downloadSetting.activeGalleryLimit.value = 1;
     final old = await fixture.insertGallery(10, 1, status: DownloadStatus.downloaded);
     final next = await fixture.insertGallery(20, 1, oldGalleryUrl: old.galleryUrl);
     await fixture.addImage(old, 0, '/old.jpg', complete: true, hash: 'matching-page');
@@ -738,7 +1026,7 @@ class _DownloadFixture {
   final Directory root;
   final Directory downloads;
   final _LoopbackGallery network;
-  final service = GalleryDownloadService();
+  GalleryDownloadService service = GalleryDownloadService();
   final previousDb = appDb;
   final previousPathService = pathService;
   final previousSettings = downloadSetting;
@@ -753,14 +1041,18 @@ class _DownloadFixture {
       ..tempDir = root;
     PathProviderPlatform.instance = _TestPaths(root.path);
     appDb = AppDb();
-    downloadSetting = DownloadSetting()
-      ..defaultDownloadPath = downloads.path
-      ..downloadPath = downloads.path.obs;
+    downloadSetting = _settings();
     downloadSetting.maximum.value = 100;
     downloadSetting.period.value = const Duration(milliseconds: 1);
     ehRequest = network;
     log = _SilentLog();
   }
+
+  DownloadSetting _settings() => DownloadSetting()
+    ..defaultDownloadPath = downloads.path
+    ..downloadPath = downloads.path.obs
+    ..extraGalleryScanPath = <String>[].obs
+    ..singleImageSavePath = path.join(root.path, 'save').obs;
 
   static Future<_DownloadFixture> create() async {
     final root = await Directory.systemTemp.createTemp('jhentai-page-retry-');
@@ -770,6 +1062,18 @@ class _DownloadFixture {
   Future<void> start() async {
     await service.doInitBean();
     _started = true;
+  }
+
+  Future<void> restart() async {
+    await service.shutdown();
+    await Get.delete<GalleryDownloadService>(force: true);
+    await appDb.close();
+    appDb = AppDb();
+    downloadSetting = _settings();
+    final config = await localConfigService.read(configKey: ConfigEnum.downloadSetting);
+    downloadSetting.applyBeanConfig(config!);
+    service = GalleryDownloadService();
+    await start();
   }
 
   Future<void> close() async {
@@ -790,7 +1094,58 @@ class _DownloadFixture {
     await root.delete(recursive: true);
   }
 
-  Future<GalleryDownloadedData> insertGallery(int gid, int pages, {DownloadStatus status = DownloadStatus.downloading, String? oldGalleryUrl}) async {
+  GalleryDownloadActivity? activity(int gid) => service.galleryDownloadActivity(gid);
+
+  Future<List<_HeldResponse>> holdGallery(
+    int gid,
+    int pages, {
+    DownloadStatus status = DownloadStatus.downloading,
+    int priority = 4,
+    int sortOrder = 0,
+  }) async {
+    final row = await insertGallery(gid, pages, status: status, priority: priority, sortOrder: sortOrder);
+    final holds = <_HeldResponse>[];
+    for (var page = 0; page < pages; page++) {
+      final request = '/queue/$gid/$page.jpg';
+      await addImage(row, page, request);
+      holds.add(network.hold(request, _pagePng));
+    }
+    return holds;
+  }
+
+  Future<List<_HeldResponse>> enqueueWithHeldPages(int gid, {int priority = 4}) async {
+    final thumbnails = [for (var page = 1; page <= 2; page++) imagePagePath(page, gid: gid)];
+    final holds = <_HeldResponse>[];
+    for (var page = 0; page < thumbnails.length; page++) {
+      final request = '/queue/$gid/$page.jpg';
+      network.replyHtml('/gallery/$gid?p=0', network.detailHtml(thumbnails));
+      network.replyHtml(thumbnails[page], network.imageHtml(request));
+      holds.add(network.hold(request, _pagePng));
+    }
+    await service.downloadGallery(GalleryDownloadRequest(
+      gid: gid,
+      token: '0123456789',
+      title: 'Synthetic gallery $gid',
+      category: 'Manga',
+      pageCount: thumbnails.length,
+      galleryUrl: '${network.origin}/gallery/$gid',
+      publishTime: '2026-01-01 00:00:00',
+      downloadOriginalImage: false,
+      group: 'Test group',
+      tags: '',
+      priority: priority,
+    ));
+    return holds;
+  }
+
+  Future<GalleryDownloadedData> insertGallery(
+    int gid,
+    int pages, {
+    DownloadStatus status = DownloadStatus.downloading,
+    String? oldGalleryUrl,
+    int priority = 4,
+    int sortOrder = 0,
+  }) async {
     final row = GalleryDownloadedData(
       gid: gid,
       token: '0123456789',
@@ -803,8 +1158,8 @@ class _DownloadFixture {
       downloadStatusIndex: status.index,
       insertTime: '2026-01-02 00:00:00',
       downloadOriginalImage: false,
-      priority: 4,
-      sortOrder: 0,
+      priority: priority,
+      sortOrder: sortOrder,
       groupName: 'Test group',
       tags: '',
       sanitizedTitle: 'Synthetic gallery $gid',
@@ -868,6 +1223,9 @@ class _LoopbackGallery extends EHRequest {
   final Dio _client = Dio(BaseOptions(connectTimeout: const Duration(seconds: 3), receiveTimeout: const Duration(seconds: 5)));
   final List<String> requests = [];
   final detailCacheReads = <bool>[];
+  final comicRequests = <int>[];
+  final activeGalleryTransfers = <int, int>{};
+  int maxActiveGalleryTransfers = 0;
   final Map<String, Queue<Future<void> Function(HttpResponse)>> _handlers = {};
   final Map<String, Queue<_HeldResponse?>> _clientHolds = {};
   final List<_HeldResponse> _holds = [];
@@ -980,6 +1338,7 @@ class _LoopbackGallery extends EHRequest {
     required HtmlParser<T> parser,
   }) async {
     if (parser == EHSpiderParser.detailPage2GalleryAndDetailAndApikey) {
+      comicRequests.add(int.parse(Uri.parse(galleryUrl).pathSegments.last));
       throw UnsupportedError('ComicInfo uses separate network work');
     }
     detailCacheReads.add(useCacheIfAvailable);
@@ -1020,19 +1379,38 @@ class _LoopbackGallery extends EHRequest {
     final held = _takeClientHold(Uri.parse(url));
     held?.token = cancelToken;
     held?.destination = path;
-    final response = await _client.download(
-      url,
-      path,
-      cancelToken: held == null ? cancelToken : null,
-      deleteOnError: deleteOnError,
-      onReceiveProgress: (count, total) {
-        if (held != null && count > 0 && !held.writing.isCompleted) {
-          held.writing.complete();
+    final segments = Uri.parse(url).pathSegments;
+    final gid = segments.firstOrNull == 'queue' ? int.parse(segments[1]) : null;
+    if (gid != null) {
+      activeGalleryTransfers.update(gid, (pages) => pages + 1, ifAbsent: () => 1);
+      if (activeGalleryTransfers.length > maxActiveGalleryTransfers) {
+        maxActiveGalleryTransfers = activeGalleryTransfers.length;
+      }
+    }
+    try {
+      final response = await _client.download(
+        url,
+        path,
+        cancelToken: held == null ? cancelToken : null,
+        deleteOnError: deleteOnError,
+        onReceiveProgress: (count, total) {
+          if (held != null && count > 0 && !held.writing.isCompleted) {
+            held.writing.complete();
+          }
+          onReceiveProgress?.call(count, total);
+        },
+      );
+      return parser == null ? response as T : parser(response.headers, response.data);
+    } finally {
+      if (gid != null) {
+        final remaining = activeGalleryTransfers[gid]! - 1;
+        if (remaining == 0) {
+          activeGalleryTransfers.remove(gid);
+        } else {
+          activeGalleryTransfers[gid] = remaining;
         }
-        onReceiveProgress?.call(count, total);
-      },
-    );
-    return parser == null ? response as T : parser(response.headers, response.data);
+      }
+    }
   }
 }
 

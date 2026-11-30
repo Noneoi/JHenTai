@@ -542,7 +542,6 @@ void main() {
       category: 'Misc',
       pageCount: 3,
       thumbnailsCountPerPage: 20,
-      tasks: [],
       cancelToken: CancelToken(),
       downloadProgress: GalleryDownloadProgress(curCount: 0, totalCount: 3, downloadStatus: DownloadStatus.paused),
       imageHrefs: [],

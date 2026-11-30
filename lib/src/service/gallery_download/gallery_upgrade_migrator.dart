@@ -13,7 +13,7 @@ class _GalleryUpgradeMigrator {
       return;
     }
 
-    for (int serialNo = 0; serialNo < runner.gallery.pageCount && runner._runIsCurrent; serialNo++) {
+    for (int serialNo = 0; serialNo < runner.gallery.pageCount && runner._runIsCurrent && !runner._isDraining; serialNo++) {
       final attempt = runner._newImageAttempt(serialNo);
       if (attempt == null) {
         continue;

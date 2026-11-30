@@ -7,6 +7,11 @@ class _PagePublicationRejected implements Exception {
   const _PagePublicationRejected();
 }
 
+/// Preserves pending work when a draining stage would start another request.
+class _GalleryStageDeferred implements Exception {
+  const _GalleryStageDeferred();
+}
+
 /// Tracks one queued or running attempt, including its next parser/transfer stage.
 class _GalleryPageAttempt {
   final int serialNo;
@@ -14,7 +19,7 @@ class _GalleryPageAttempt {
   bool refreshUrl;
   bool refreshedAfterTransfer = false;
   String? reloadKey;
-  AsyncTask<void>? task;
+  _GalleryWorkItem? task;
   CancelToken? _cancelToken;
 
   _GalleryPageAttempt(this.serialNo, {this.prioritized = false, this.refreshUrl = false, this.reloadKey});
@@ -39,12 +44,46 @@ class _GalleryDownloadTaskRunner {
 
   bool _isCurrent(_GalleryPageAttempt attempt) => _runIsCurrent && identical(gallery._pageAttempts?[attempt.serialNo], attempt);
 
-  AsyncTask<void> downloadGalleryTask() {
-    return () async {
-      if (!_runIsCurrent) {
-        return;
+  bool get _isDraining => gallery._downloadWork?.draining ?? false;
+
+  void _deferIfDraining() {
+    if (_isDraining) {
+      throw const _GalleryStageDeferred();
+    }
+  }
+
+  Future<void> downloadGallery() async {
+    if (!_runIsCurrent) {
+      return;
+    }
+    await gallery.ensureImagesLoaded();
+    if (!_runIsCurrent) {
+      return;
+    }
+
+    final progress = gallery.downloadProgress;
+    if (gallery.pageCount > 0 && progress.curCount == gallery.pageCount && progress.hasDownloaded.every((downloaded) => downloaded)) {
+      await _service._mutateQueue(gallery.gid, pageWrite: true, () async {
+        if (_runIsCurrent) {
+          await _service._finishGalleryIfComplete(gallery);
+        }
+      });
+      return;
+    }
+
+    try {
+      if (gallery._checkComicInfoOnStart) {
+        final directory = DownloadPathResolver.computeGalleryDownloadAbsolutePath(gallery.toGalleryDownloadedData());
+        if (!io.File(path.join(directory, 'ComicInfo.xml')).existsSync()) {
+          await _service._generateComicInfoInDisk(gallery, cancelToken: _galleryToken);
+        }
+        if (!_runIsCurrent) {
+          return;
+        }
+        gallery._checkComicInfoOnStart = false;
       }
 
+      _deferIfDraining();
       if (gallery.oldVersionGalleryUrl != null && downloadSetting.useJH2UpdateGallery.isTrue) {
         final imageHashes = await fetchImageHashesFromJHenTaiServer();
         if (!_runIsCurrent) {
@@ -56,17 +95,20 @@ class _GalleryDownloadTaskRunner {
           log.error('Image hashes count mismatch, gid: ${gallery.gid}, expected: ${gallery.pageCount}, actual: ${imageHashes.length}');
         }
       }
+      _deferIfDraining();
+    } on _GalleryStageDeferred {
+      if (_runIsCurrent) {
+        _service._submitGalleryDownloadTask(gallery);
+      }
+      return;
+    }
 
-      if (!_runIsCurrent) {
-        return;
+    for (int serialNo = 0; serialNo < gallery.pageCount && _runIsCurrent; serialNo++) {
+      final attempt = _newImageAttempt(serialNo);
+      if (attempt != null) {
+        _submit(attempt, _nextStage(attempt));
       }
-      for (int serialNo = 0; serialNo < gallery.pageCount; serialNo++) {
-        final attempt = _newImageAttempt(serialNo);
-        if (attempt != null) {
-          _submit(attempt, _nextStage(attempt));
-        }
-      }
-    };
+    }
   }
 
   Future<List<String>> fetchImageHashesFromJHenTaiServer() async {
@@ -80,12 +122,15 @@ class _GalleryDownloadTaskRunner {
 
     try {
       final response = await retry(
-        () => jhRequest.requestGalleryImageHashes(
-          gid: gallery.gid,
-          token: gallery.token,
-          cancelToken: _galleryToken,
-          parser: JHResponseParser.commonParse,
-        ),
+        () {
+          _deferIfDraining();
+          return jhRequest.requestGalleryImageHashes(
+            gid: gallery.gid,
+            token: gallery.token,
+            cancelToken: _galleryToken,
+            parser: JHResponseParser.commonParse,
+          );
+        },
         retryIf: _canRetryRequest,
         onRetry: (e) => log.download('Failed to fetch image hashes, retry. Reason: ${(e as DioException).message}'),
         maxAttempts: _maxRetryTimes4FetchImageHashes,
@@ -97,6 +142,8 @@ class _GalleryDownloadTaskRunner {
       final hashes = FetchImageHashesVO.fromResponse(response.data).hashes;
       localConfigService.write(configKey: ConfigEnum.galleryImageHash, subConfigKey: gallery.gid.toString(), value: jsonEncode(hashes));
       return hashes;
+    } on _GalleryStageDeferred {
+      rethrow;
     } catch (e, stack) {
       log.error('Failed to fetch image hashes', e, stack);
       return [];
@@ -122,11 +169,11 @@ class _GalleryDownloadTaskRunner {
     );
     (gallery._pageAttempts ??= {})[serialNo] = attempt;
     previous?.cancel();
-    if (previous?.task case final task?) {
-      _service.executor.cancelTask(task);
-    }
     gallery._speedComputer?.resetProgress(serialNo);
     _submit(attempt, null);
+    if (previous?.task case final task?) {
+      _service._downloadQueue.cancelItem(gallery, task);
+    }
   }
 
   void _finish(_GalleryPageAttempt attempt) {
@@ -178,17 +225,19 @@ class _GalleryDownloadTaskRunner {
       }
     }
 
-    attempt.task = task;
-    _service._submitTask(
-      gid: gallery.gid,
-      priority: _service._computeGalleryTaskPriority(gallery) + (attempt.prioritized ? -1 : attempt.serialNo),
-      task: task,
-      onDone: () {
-        if (identical(attempt.task, task)) {
+    attempt.task = _service._downloadQueue.submit(
+      gallery,
+      attempt.prioritized ? -1 : attempt.serialNo,
+      task,
+      onDone: (item) {
+        if (identical(attempt.task, item)) {
           _finish(attempt);
         }
       },
     );
+    if (attempt.task == null) {
+      _finish(attempt);
+    }
   }
 
   _GalleryPageStage _nextStage(_GalleryPageAttempt attempt) {
@@ -227,13 +276,16 @@ class _GalleryDownloadTaskRunner {
           }
           requestedGroup = index;
           final info = await retry(
-            () => ehRequest.requestDetailPage(
-              galleryUrl: gallery.galleryUrl,
-              thumbnailsPageIndex: index,
-              useCacheIfAvailable: !refresh,
-              cancelToken: attempt.cancelToken,
-              parser: EHSpiderParser.detailPage2RangeAndThumbnails,
-            ),
+            () {
+              _deferIfDraining();
+              return ehRequest.requestDetailPage(
+                galleryUrl: gallery.galleryUrl,
+                thumbnailsPageIndex: index,
+                useCacheIfAvailable: !refresh,
+                cancelToken: attempt.cancelToken,
+                parser: EHSpiderParser.detailPage2RangeAndThumbnails,
+              );
+            },
             retryIf: (e) => _isCurrent(attempt) && _canRetryRequest(e),
             onRetry: (e) => log.download('Parse image hrefs failed, retry. Reason: ${(e as DioException).errorMsg}'),
             maxAttempts: _maxRetryTimes,
@@ -258,6 +310,8 @@ class _GalleryDownloadTaskRunner {
           }
         },
       );
+    } on _GalleryStageDeferred {
+      return _GalleryPageStage.href;
     } on DioException catch (e) {
       return _canRetryRequest(e) ? _continueInBackground(attempt, _GalleryPageStage.href) : null;
     } on EHSiteException catch (e) {
@@ -301,18 +355,23 @@ class _GalleryDownloadTaskRunner {
     final GalleryImage image;
     try {
       image = await retry(
-        () => _requestImageForDownload(
-          thumbnail,
-          serialNo,
-          galleryUrl: gallery.galleryUrl,
-          reloadKey: attempt.reloadKey,
-          cancelToken: attempt.cancelToken,
-          useCacheIfAvailable: !(attempt.refreshUrl || attempt.prioritized),
-        ),
+        () {
+          _deferIfDraining();
+          return _requestImageForDownload(
+            thumbnail,
+            serialNo,
+            galleryUrl: gallery.galleryUrl,
+            reloadKey: attempt.reloadKey,
+            cancelToken: attempt.cancelToken,
+            useCacheIfAvailable: !(attempt.refreshUrl || attempt.prioritized),
+          );
+        },
         retryIf: (e) => _isCurrent(attempt) && _canRetryRequest(e),
         onRetry: (e) => log.download('Parse image URL failed, retry. Reason: ${(e as DioException).errorMsg}'),
         maxAttempts: _maxRetryTimes,
       );
+    } on _GalleryStageDeferred {
+      return _GalleryPageStage.url;
     } on DioException catch (e) {
       attempt.refreshUrl = true;
       return _canRetryRequest(e) ? _continueInBackground(attempt, _GalleryPageStage.url) : null;
@@ -401,6 +460,9 @@ class _GalleryDownloadTaskRunner {
       }
     }
 
+    if (_isDraining) {
+      return _GalleryPageStage.transfer;
+    }
     final staged = _StagedGalleryImage.open(root, destination);
     final token = attempt.cancelToken;
     final speed = gallery.speedComputer;
@@ -413,6 +475,7 @@ class _GalleryDownloadTaskRunner {
             if (!_isCurrent(attempt) || root != downloadSetting.downloadPath.value || (retrying && !staged.isInCurrentAlbum)) {
               throw CancelException();
             }
+            _deferIfDraining();
             if (retrying) {
               staged.reset();
             }
@@ -445,6 +508,8 @@ class _GalleryDownloadTaskRunner {
             speed.resetProgress(serialNo);
           },
         );
+      } on _GalleryStageDeferred {
+        return _GalleryPageStage.transfer;
       } on DioException catch (e) {
         if (!_canRetryRequest(e) || !_isCurrent(attempt) || !staged.isInCurrentAlbum) {
           return null;
@@ -522,12 +587,12 @@ class _GalleryDownloadTaskRunner {
     if (!_isCurrent(attempt)) {
       return null;
     }
-    // A stale site response from another database owner must not pause its
-    // replacement task. This lookup only runs on errors that request a pause.
-    final saved = await GalleryDao.selectGallery(gallery.gid, taskId: gallery._databaseTaskId);
-    if (_isCurrent(attempt) && saved?.downloadStatusIndex == DownloadStatus.downloading.index) {
-      await _service._pauseOnSiteError(gallery: gallery, pauseAll: pauseAll, message: message);
-    }
+    await _service._pauseOnSiteError(
+      gallery: gallery,
+      pauseAll: pauseAll,
+      message: message,
+      isCurrent: () => _isCurrent(attempt),
+    );
     return null;
   }
 
@@ -542,6 +607,9 @@ class _GalleryDownloadTaskRunner {
   }) async {
     if (!_isCurrent(attempt)) {
       return true;
+    }
+    if (_isDraining) {
+      return false;
     }
     final staged = _StagedGalleryImage.open(downloadSetting.downloadPath.value, destination);
     try {

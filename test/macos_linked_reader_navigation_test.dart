@@ -1030,7 +1030,6 @@ GalleryDownloadInfo _download(int pages, {int gid = 42, bool isEH = true, String
       pageCount: pages,
       galleryUrl: GalleryUrl(isEH: isEH, gid: gid, token: galleryToken).url,
       thumbnailsCountPerPage: 20,
-      tasks: [],
       cancelToken: CancelToken(),
       downloadProgress: GalleryDownloadProgress(curCount: pages, totalCount: pages, downloadStatus: DownloadStatus.downloaded),
       imageHrefs: List.filled(pages, null),

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:get/get_rx/get_rx.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
 import 'package:jhentai/src/service/local_config_service.dart';
 import 'package:jhentai/src/service/log.dart';
@@ -21,6 +22,26 @@ void main() {
 
     setting.prioritizeRecentGalleryGroups.value = false;
     expect(setting.preferredGalleryGroups, isEmpty);
+  });
+
+  test('the gallery limit accepts positive integers and old configs use the existing policy', () {
+    final setting = DownloadSetting()
+      ..downloadPath = 'download'.obs
+      ..extraGalleryScanPath = <String>[].obs
+      ..singleImageSavePath = 'save'.obs;
+    final stored = jsonDecode(setting.toConfigString()) as Map<String, dynamic>;
+    expect(stored.remove('activeGalleryLimit'), isNull);
+    setting.activeGalleryLimit.value = 2;
+    setting.applyBeanConfig(jsonEncode(stored));
+    expect(setting.activeGalleryLimit.value, isNull);
+
+    for (final limit in [1, 2, 19, 0, -1, '1', 1.5, true, null]) {
+      setting.applyBeanConfig(jsonEncode({...stored, 'activeGalleryLimit': limit}));
+      final expected = limit is int && limit > 0 ? limit : null;
+      expect(setting.activeGalleryLimit.value, expected);
+      expect(jsonDecode(setting.toConfigString())['activeGalleryLimit'], expected);
+    }
+    expect(setting.downloadTaskConcurrency.value, 6);
   });
 
   group('macOS single image save directory', () {
