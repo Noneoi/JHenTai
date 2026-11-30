@@ -425,6 +425,38 @@ void main() {
     expect(restored.lastGalleryDownloadGroup, 'Manual group');
   });
 
+  test('one gdata POST queues both valid selections around a row without filesize', () async {
+    final selected = [selectionGallery(801), selectionGallery(802), selectionGallery(803, isEH: false)];
+    final posts = <List<List<dynamic>>>[];
+    await fixture.withLoopback((request, list) async {
+      posts.add(list);
+      _jsonResponse(request, [
+        selectionMetadata(803, pages: '11'),
+        Map<String, Object>.of(selectionMetadata(802))..remove('filesize'),
+        selectionMetadata(801, pages: '2'),
+        {'gid': 999, 'filesize': []},
+        ['malformed response entry'],
+        {'gid': '803', 'token': galleryToken},
+      ]);
+    }, () async {
+      final result = await fixture.enqueue(selected).timeout(_wait);
+      expect(posts, [
+        [for (final gallery in selected) [gallery.gid, galleryToken]],
+      ]);
+      expect(result.items.map((item) => item.gallery.gid), [801, 802, 803]);
+      expect(result.items.map((item) => item.status), [_Status.queued, _Status.failed, _Status.queued]);
+      expect(result.items[1].failure, GallerySelectionEnqueueFailure.metadataUnavailable);
+      expect(fixture.network.detailRequests, isEmpty);
+      final queued = {for (final row in await GalleryDao.selectGalleries()) row.gid: row};
+      expect(queued.keys, unorderedEquals([801, 803]));
+      expect(queued[801]!.pageCount, 2);
+      expect(queued[803]!.pageCount, 11);
+      expect(queued[803]!.galleryUrl, selected[2].galleryUrl.url);
+      expect(queued.values.map((row) => row.groupName), everyElement('Selected group'));
+      expect(queued.values.map((row) => row.downloadOriginalImage), everyElement(true));
+    });
+  });
+
   test('gdata uses spaced requests of 25 and 3 identities with no account headers and isolates bad rows', () async {
     final gids = List.generate(28, (i) => 220 - i);
     final received = <List<int>>[];
@@ -439,23 +471,30 @@ void main() {
       _jsonResponse(request, [
         for (final gid in selected.reversed)
           if (gid != 219)
-            selectionMetadata(
-              gid,
-              token: gid == 217 ? '0123345678' : galleryToken,
-              pages: switch (gid) { 216 => '2001', 215 => '0x20', 214 => 'bad', _ => '2' },
-            ),
+            switch (gid) {
+              217 => selectionMetadata(gid, token: '0123345678'),
+              216 => selectionMetadata(gid, pages: '2001'),
+              215 => selectionMetadata(gid, pages: '0x20'),
+              214 => selectionMetadata(gid, pages: '999999999999999999999999'),
+              213 => selectionMetadata(gid)..['posted'] = 'invalid',
+              212 => selectionMetadata(gid)..['tags'] = ['language:english', 1],
+              211 => selectionMetadata(gid)..['filecount'] = 2,
+              210 => selectionMetadata(gid)..['filesize'] = -1,
+              209 => selectionMetadata(gid)..['filesize'] = '100',
+              _ => selectionMetadata(gid),
+            },
         if (selected.contains(218)) selectionMetadata(218),
         if (selected.contains(220)) {'gid': 999, 'error': 'Synthetic unrelated row'},
       ]);
     }, () async {
       final result = await fixture.enqueue(gids.map(selectionGallery)).timeout(_wait);
       expect(result.items.map((item) => item.gallery.gid), gids);
-      expect(result.items.where((item) => item.status == _Status.failed).map((item) => item.gallery.gid), [219, 218, 217, 216, 215, 214]);
-      expect(result.items.where((item) => item.status == _Status.queued).length, 22);
+      expect(result.items.where((item) => item.status == _Status.failed).map((item) => item.gallery.gid), [for (var gid = 219; gid >= 209; gid--) gid]);
+      expect(result.items.where((item) => item.status == _Status.queued).length, 17);
       expect(received, [gids.take(25).toList(), gids.skip(25).toList()]);
       expect(arrivals.last - arrivals.first, greaterThanOrEqualTo(const Duration(seconds: 1)));
       expect(ehRequest.cookies.singleWhere((cookie) => cookie.name == 'ipb_pass_hash').value, 'synthetic-test-hash');
-      expect((await GalleryDao.selectGalleries()).length, 22);
+      expect((await GalleryDao.selectGalleries()).length, 17);
     });
   });
 

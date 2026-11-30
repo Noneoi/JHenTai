@@ -579,7 +579,11 @@ class EHSpiderParser {
     return entries;
   }
 
-  static GalleryMetadata _parseGalleryMetadata(Map item) {
+  static GalleryMetadata _parseGalleryMetadata(Map<Object?, Object?> item) {
+    final filesize = item['filesize'] as num;
+    if (!filesize.isFinite || filesize < 0) {
+      throw const FormatException('Invalid gallery file size');
+    }
     final tags = (item['tags'] as List).cast<String>().map((str) {
       final list = str.split(':');
       final namespace = list.length == 2 ? list[0] : 'temp';
@@ -590,19 +594,19 @@ class EHSpiderParser {
     final language = tagsMap['language']?.firstWhereOrNull((tag) => tag.tagData.key != 'translated')?.tagData.key;
 
     return GalleryMetadata(
-      galleryUrl: GalleryUrl(isEH: true, gid: item['gid'], token: item['token']),
-      title: item['title'],
-      japaneseTitle: item['title_jpn'],
-      category: item['category'],
-      cover: GalleryImage(url: item['thumb']),
-      pageCount: int.parse(item['filecount']),
-      rating: double.parse(item['rating']),
+      galleryUrl: GalleryUrl(isEH: true, gid: item['gid'] as int, token: item['token'] as String),
+      title: item['title'] as String,
+      japaneseTitle: item['title_jpn'] as String,
+      category: item['category'] as String,
+      cover: GalleryImage(url: item['thumb'] as String),
+      pageCount: int.parse(item['filecount'] as String),
+      rating: double.parse(item['rating'] as String),
       language: language ?? 'Japanese',
-      uploader: item['uploader'] != '(Disowned)' ? item['uploader'] : null,
-      publishTime: DateTime.fromMillisecondsSinceEpoch(int.parse(item['posted']) * 1000, isUtc: true).toString(),
-      isExpunged: item['expunged'],
-      size: byte2String(item['filesize'].toDouble()),
-      torrentCount: int.parse(item['torrentcount']),
+      uploader: item['uploader'] != '(Disowned)' ? item['uploader'] as String? : null,
+      publishTime: DateTime.fromMillisecondsSinceEpoch(int.parse(item['posted'] as String) * 1000, isUtc: true).toString(),
+      isExpunged: item['expunged'] as bool,
+      size: byte2String(filesize.toDouble()),
+      torrentCount: int.parse(item['torrentcount'] as String),
       tags: tagsMap,
     );
   }

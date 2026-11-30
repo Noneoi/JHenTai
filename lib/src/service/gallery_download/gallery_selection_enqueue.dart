@@ -79,9 +79,6 @@ extension GallerySelectionDownloads on GalleryDownloadService {
     }
     _selectionOperations[finished] = token;
     final batchId = _newNotificationBatch(entries.length);
-    if (batchId != null) {
-      _enqueuingNotificationBatches.add(batchId);
-    }
     final operation = _GallerySelectionOperation(this, token, group, downloadOriginalImage, onCreated, batchId);
     try {
       await operation.run(entries.values.toList());
@@ -103,12 +100,12 @@ extension GallerySelectionDownloads on GalleryDownloadService {
           _selectionEnqueues.remove(entry.gallery.gid);
         }
       }
-      if (batchId != null) {
-        _enqueuingNotificationBatches.remove(batchId);
-        await _publishReadyNotificationBatches({batchId});
+      try {
+        await operation.sealNotificationBatch();
+      } finally {
+        _selectionOperations.remove(finished);
+        finished.complete();
       }
-      _selectionOperations.remove(finished);
-      finished.complete();
     }
 
     final reported = <int>{};
@@ -163,20 +160,28 @@ class _GallerySelectionEntry {
 }
 
 class _GallerySelectionOperation {
-  _GallerySelectionOperation(this.service, this.token, this.group, this.downloadOriginalImage, this.onCreated, this.notificationBatch);
+  _GallerySelectionOperation(this.service, this.token, this.group, this.downloadOriginalImage, this.onCreated, this._pendingNotificationBatchId);
 
   final GalleryDownloadService service;
   final CancelToken token;
   final GalleryDownloadGroupChoice group;
   final bool downloadOriginalImage;
   final void Function(GalleryDownloadTaskIdentity)? onCreated;
-  final String? notificationBatch;
+  String? _pendingNotificationBatchId;
+  _GalleryNotificationRegistration? _notificationRegistration;
   DateTime? retryAfter;
   String? _rememberedGroup;
 
   bool get stopped => token.isCancelled || service._downloadClosed;
 
   Future<T> _wait<T>(Future<T> future) => Future.any([future, token.whenCancel.then<T>((error) => throw error)]);
+
+  Future<void> sealNotificationBatch() async {
+    if (_notificationRegistration case final registration?) {
+      await registration.seal();
+      await service._publishReadyNotificationBatches({registration.id}, database: registration.db);
+    }
+  }
 
   Future<void> run(List<_GallerySelectionEntry> entries) async {
     if (stopped || entries.isEmpty) {
@@ -371,6 +376,15 @@ class _GallerySelectionOperation {
         return;
       }
 
+      if (_pendingNotificationBatchId case final id?) {
+        _pendingNotificationBatchId = null;
+        try {
+          _notificationRegistration = await _GalleryNotificationRegistration.open(appDb, id);
+        } catch (error, stack) {
+          // Download submissions can still proceed with individual summaries.
+          log.error('Could not register a gallery download batch', error, stack);
+        }
+      }
       final submission = await service._enqueueGallery(
         GalleryDownloadRequest(
           gid: galleryUrl.gid,
@@ -389,7 +403,7 @@ class _GallerySelectionOperation {
         comicInfo: fields.comicInfo(galleryUrl),
         groupChoice: group,
         canCommit: () => !stopped && !entry.retired,
-        notificationBatch: notificationBatch,
+        notificationBatch: _notificationRegistration?.id,
         onCreated: (task) {
           entry.finish(GallerySelectionEnqueueStatus.queued, task: task);
           onCreated?.call(task);

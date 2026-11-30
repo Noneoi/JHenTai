@@ -67,7 +67,7 @@ class AppDb extends _$AppDb {
   AppDb() : super(_openConnection());
 
   @override
-  int get schemaVersion => 27;
+  int get schemaVersion => 28;
 
   @override
   MigrationStrategy get migration {
@@ -76,6 +76,7 @@ class AppDb extends _$AppDb {
         await m.createAll();
         await _createGalleryQueueIdentity();
         await _createGalleryDownloadNotificationState();
+        await _createGalleryDownloadBatchRegistration();
       },
       beforeOpen: (OpeningDetails details) async {
         log.info('Database version before: ${details.versionBefore}, now: ${details.versionNow}');
@@ -197,6 +198,9 @@ class AppDb extends _$AppDb {
             if (from < 27) {
               await _createGalleryDownloadNotificationState();
             }
+            if (from < 28) {
+              await _createGalleryDownloadBatchRegistration();
+            }
           });
         } on Exception catch (e) {
           log.error(e);
@@ -288,6 +292,14 @@ class AppDb extends _$AppDb {
     ''');
     await customStatement('CREATE INDEX gallery_download_batch_outcome ON gallery_download_batch_member (batch_id, outcome)');
   }
+
+  // A row exists only while a selection can enroll more members. Existing
+  // v27 batches and ones enrolled in a single transaction are already sealed.
+  Future<void> _createGalleryDownloadBatchRegistration() => customStatement('''
+      CREATE TABLE IF NOT EXISTS gallery_download_batch_registration (
+        batch_id TEXT PRIMARY KEY NOT NULL
+      )
+    ''');
 
   Future<void> _updateArchive(Migrator m) async {
     try {

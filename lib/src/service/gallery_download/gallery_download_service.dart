@@ -107,7 +107,6 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
   final _completedGalleryChanges = StreamController<int>.broadcast(sync: true);
   final _terminalEvents = StreamController<GalleryDownloadTerminalEvent>.broadcast();
   final _notificationSummaries = StreamController<GalleryDownloadNotificationSummary>.broadcast();
-  final _enqueuingNotificationBatches = <String>{};
 
   /// Membership changes in the set of completed ordinary downloads.
   Stream<int> get completedGalleryChanges => _completedGalleryChanges.stream;
@@ -214,6 +213,9 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
     Get.put(this, permanent: true);
 
     await _instantiateFromDB();
+    if (io.Platform.isMacOS && !_downloadClosed) {
+      await _recoverNotificationBatches(appDb);
+    }
     if (_downloadClosed) {
       _completer.complete(false);
       return;

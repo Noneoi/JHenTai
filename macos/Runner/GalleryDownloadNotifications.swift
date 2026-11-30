@@ -75,9 +75,9 @@ final class GalleryDownloadNotifications: NSObject, UNUserNotificationCenterDele
           return
         }
         let content = UNMutableNotificationContent()
-        let (title, doneLabel, failedLabel) = Self.labels(language)
+        let (title, body) = Self.summaryText(language, completed: completed, failed: failed)
         content.title = title
-        content.body = "\(completed) \(doneLabel) · \(failed) \(failedLabel)"
+        content.body = body
         content.categoryIdentifier = Self.category
         content.threadIdentifier = Self.category
         self.center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) { error in
@@ -110,8 +110,14 @@ final class GalleryDownloadNotifications: NSObject, UNUserNotificationCenterDele
     case "zh-TW": return ("下載", "已完成", "失敗")
     case "ko-KR": return ("다운로드", "완료", "실패")
     case "pt-BR": return ("Transferências", "com sucesso", "com falha")
+    case "ru-RU": return ("Загрузки", "завершено", "с ошибкой")
     default: return ("Downloads", "completed", "failed")
     }
+  }
+
+  private static func summaryText(_ language: String, completed: Int, failed: Int) -> (String, String) {
+    let (title, doneLabel, failedLabel) = labels(language)
+    return (title, "\(completed) \(doneLabel) · \(failed) \(failedLabel)")
   }
 
   func userNotificationCenter(

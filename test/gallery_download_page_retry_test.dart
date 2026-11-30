@@ -12,6 +12,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/database/dao/gallery_dao.dart';
+import 'package:jhentai/src/database/dao/gallery_download_batch_dao.dart';
 import 'package:jhentai/src/database/dao/gallery_image_dao.dart';
 import 'package:jhentai/src/database/database.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
@@ -34,6 +35,7 @@ import 'package:path/path.dart' as path;
 // ignore: depend_on_referenced_packages
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
+import 'fixtures/gallery_selection.dart' show selectionGallery, selectionMetadata;
 import 'fixtures/linked_gallery_pages.dart';
 
 final _pagePng = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGOY/B8AAigBk9fAOzkAAAAASUVORK5CYII=');
@@ -1436,6 +1438,100 @@ void main() {
     expect(summaries.last, (id: 'gallery-${failedRun.taskId}-1', completed: 0, failed: 1));
   }, skip: !Platform.isMacOS);
 
+  test('a second service settles an independent batch while a selection is open, and shutdown seals only submitted members', () async {
+    final first = fixture.prepareSelectionItem(81);
+    final firstFromOther = fixture.network.hold('/queue/81/0.jpg', _bluePng);
+    final parallel = [fixture.prepareSelectionItem(83), fixture.prepareSelectionItem(84)];
+    await fixture.insertGallery(85, 1, status: DownloadStatus.downloaded);
+    final waitingForMetadata = fixture.network.hold(
+      '/api.php',
+      utf8.encode(jsonEncode({'gmetadata': [selectionMetadata(82, pages: '1')]})),
+      type: ContentType.json,
+    );
+    final summaries = <GalleryDownloadNotificationSummary>[];
+    addTearDown(fixture.service.notificationSummaries.listen(summaries.add).cancel);
+    await fixture.start();
+
+    final selection = fixture.service.enqueueGallerySelection(
+      [first.candidate, GalleryDownloadCandidate.snapshot(selectionGallery(82)), GalleryDownloadCandidate.snapshot(selectionGallery(85))],
+      group: const GalleryDownloadGroupChoice('First batch'),
+      downloadOriginalImage: false,
+    );
+    await waitingForMetadata.arrived.future.timeout(_wait);
+    await first.held.arrived.future.timeout(_wait);
+    late final String firstBatch;
+    await _withSecondDownloadService(fixture, (firstDb, secondDb, otherService) async {
+      addTearDown(otherService.notificationSummaries.listen(summaries.add).cancel);
+      firstBatch = (await GalleryDownloadBatchDao.openRegistrations(secondDb)).single;
+      await firstFromOther.arrived.future.timeout(_wait);
+      firstFromOther.finish();
+      await otherService.executor.join(withWaiting: true).timeout(_wait);
+      expect((await GalleryDao.selectGallery(81))!.downloadStatusIndex, DownloadStatus.downloaded.index);
+      expect(summaries, isEmpty);
+
+      final independent = await otherService.enqueueGallerySelection(
+        parallel.map((item) => item.candidate),
+        group: const GalleryDownloadGroupChoice('Parallel batch'),
+        downloadOriginalImage: false,
+      );
+      expect(independent.items.map((item) => item.status), everyElement(GallerySelectionEnqueueStatus.queued));
+      for (final item in parallel) {
+        await item.held.arrived.future.timeout(_wait);
+        item.held.finish();
+      }
+      await _until(() => summaries.isNotEmpty);
+      expect(summaries.map((s) => (s.completed, s.failed)), [(2, 0)]);
+      expect(summaries.single.id, isNot('batch-$firstBatch'));
+      expect(await GalleryDownloadBatchDao.openRegistrations(secondDb), [firstBatch]);
+
+      appDb = firstDb;
+      await fixture.service.shutdown().timeout(_wait);
+      final cancelled = await selection.timeout(_wait);
+      expect(cancelled.cancelled, isTrue);
+      expect(cancelled.items.map((item) => item.status), [
+        GallerySelectionEnqueueStatus.queued,
+        GallerySelectionEnqueueStatus.notSubmitted,
+        GallerySelectionEnqueueStatus.alreadyExists,
+      ]);
+      expect(await GalleryDao.selectGallery(82), isNull);
+      expect(await GalleryDownloadBatchDao.openRegistrations(secondDb), isEmpty);
+      expect(await GalleryDownloadBatchDao.readyBatchIds(secondDb), {firstBatch});
+      expect(summaries, hasLength(1));
+    });
+    void subscribe(GalleryDownloadService service) => addTearDown(service.notificationSummaries.listen(summaries.add).cancel);
+    await fixture.restart(beforeStart: subscribe);
+    await _until(() => summaries.length == 2);
+    expect(summaries.last, (id: 'batch-$firstBatch', completed: 1, failed: 0));
+    expect(await GalleryDownloadBatchDao.readyBatchIds(appDb), isEmpty);
+    await fixture.restart(beforeStart: subscribe);
+    expect(summaries, hasLength(2));
+    expect(fixture.network.requests.where((request) => request == '/api.php'), hasLength(1));
+  }, skip: !Platform.isMacOS);
+
+  test('startup seals and consumes a batch left behind by an exited registrar', () async {
+    const id = '42558ce8-8d9a-4139-8f13-e46c7477c540';
+    final lock = await Directory(path.join(fixture.root.path, '.gallery-download-batch-$id')).create();
+    await fixture.insertGallery(86, 1, status: DownloadStatus.downloaded);
+    final entry = (await GalleryDao.selectQueueEntries(appDb, gids: [86])).single;
+    final run = (taskId: entry.taskId, attempt: entry.attempt);
+    await GalleryDownloadBatchDao.openRegistration(appDb, id);
+    await GalleryDownloadBatchDao.addMembers(appDb, id, [run]);
+    await GalleryDownloadBatchDao.settleMembers(appDb, [run], GalleryDownloadBatchOutcome.completed);
+    expect(await GalleryDownloadBatchDao.readyBatchIds(appDb), isEmpty);
+
+    final summaries = <GalleryDownloadNotificationSummary>[];
+    void subscribe(GalleryDownloadService service) => addTearDown(service.notificationSummaries.listen(summaries.add).cancel);
+    subscribe(fixture.service);
+    await fixture.start();
+    await _until(() => summaries.isNotEmpty);
+    expect(summaries.single, (id: 'batch-$id', completed: 1, failed: 0));
+    expect(await GalleryDownloadBatchDao.openRegistrations(appDb), isEmpty);
+    expect(await lock.exists(), isFalse);
+    await fixture.restart(beforeStart: subscribe);
+    expect(summaries, hasLength(1));
+    expect(fixture.network.requests, isEmpty);
+  }, skip: !Platform.isMacOS);
+
   test('reopen retains a partial batch and consumes it once after a neutral pause', () async {
     await downloadSetting.saveActiveGalleryLimit(1);
     await fixture.insertGallery(50, 1, status: DownloadStatus.downloaded);
@@ -1487,6 +1583,7 @@ void main() {
     await fixture.insertGallery(20, 1, status: DownloadStatus.paused);
     final before = {for (final entry in await GalleryDao.selectQueueEntries(appDb)) entry.gallery.gid: entry.taskId};
     // Reproduce the notification-independent schema from the preceding version.
+    await appDb.customStatement('DROP TABLE gallery_download_batch_registration');
     await appDb.customStatement('DROP TABLE gallery_download_batch_member');
     await appDb.customStatement('DROP TRIGGER gallery_queue_download_run');
     await appDb.customStatement('DROP TRIGGER gallery_queue_insert');
@@ -1957,6 +2054,20 @@ class _LoopbackGallery extends EHRequest {
 
   @override
   Future<void> removeCacheByGalleryUrlAndPage(String galleryUrl, int pageIndex) async {}
+
+  @override
+  Future<T> requestGalleryMetadatas<T>({
+    required List<({int gid, String token})> list,
+    required HtmlParser<T> parser,
+    CancelToken? cancelToken,
+  }) async {
+    final response = await _client.post<Object?>(
+      '$origin/api.php',
+      data: {'gidlist': [for (final item in list) [item.gid, item.token]]},
+      cancelToken: cancelToken,
+    );
+    return parser(response.headers, response.data);
+  }
 
   @override
   Future<T> requestDetailPage<T>({
