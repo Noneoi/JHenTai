@@ -62,6 +62,7 @@ import '../../model/gallery_note.dart';
 import '../../model/search_config.dart';
 import '../../model/tag_set.dart';
 import '../../model/thumbnail_group.dart';
+import '../../service/favorite_write_service.dart';
 import '../../service/history_service.dart';
 import '../../service/gallery_download/download_path_resolver.dart';
 import '../../service/gallery_download/gallery_download_service.dart';
@@ -158,6 +159,9 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
   ReadLaterEntry? _readLaterEntry;
   CancelToken? _readLaterLoad;
   Future<void>? _readLaterWrite;
+  CancelToken? _favoriteOperation;
+  FavoriteWriteItem? _unverifiedFavorite;
+  FavoriteSession? _unverifiedFavoriteSession;
   GalleryDownloadInfo? _retainedDownload;
   int _readRequest = 0;
 
@@ -240,6 +244,7 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
   @override
   void onClose() {
     _readLaterLoad?.cancel();
+    _favoriteOperation?.cancel();
     _retainedDownload?.releaseImages(owner: runtimeType.toString());
     super.onClose();
     _stack.remove(this);
@@ -562,6 +567,10 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
 
     int? currentFavIndex = state.galleryDetails?.favoriteTagIndex ?? state.gallery?.favoriteTagIndex;
 
+    if (UIConfig.isMacOS) {
+      return _handleMacFavorite(useDefault: useDefault, currentCategory: currentFavIndex);
+    }
+
     ({bool isDelete, int favIndex, String note, bool remember}) operation;
     if (useDefault && userSetting.defaultFavoriteIndex.value != null) {
       state.favoriteState = LoadingState.loading;
@@ -687,6 +696,114 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
       operation.isDelete ? 'removeFavoriteSuccess'.tr : 'favoriteGallerySuccess'.tr,
       isCenter: false,
     );
+  }
+
+  Future<void> _handleMacFavorite({required bool useDefault, required int? currentCategory}) async {
+    if (_favoriteOperation != null) {
+      return;
+    }
+    final service = ehRequest.favoriteWrites;
+    final session = service.currentSession;
+    if (session == null) {
+      toast('needLoginToOperate'.tr);
+      return;
+    }
+    final gallery = state.galleryUrl;
+    final route = _route;
+    bool sameGallery() => !isClosed && state.galleryUrl.url == gallery.url;
+    bool visible() => sameGallery() && (route == null || isRouteVisible(route));
+    final token = _favoriteOperation = CancelToken();
+    var removing = false;
+    try {
+      final FavoriteWriteItem item;
+      final pending = _unverifiedFavorite;
+      if (pending != null && _unverifiedFavoriteSession == session && pending.gallery.url == gallery.url) {
+        state.favoriteState = LoadingState.loading;
+        updateSafely([favoriteId]);
+        item = await service.verify(pending, cancelToken: token);
+      } else {
+        final FavoriteWriteAction action;
+        final defaultCategory = userSetting.defaultFavoriteIndex.value;
+        var remember = false;
+        int chosenCategory;
+        if (useDefault && defaultCategory != null) {
+          removing = currentCategory == defaultCategory;
+          chosenCategory = defaultCategory;
+          action = removing
+              ? FavoriteWriteAction.remove(confirmed: true, expectedCategory: defaultCategory)
+              : FavoriteWriteAction.setCategory(defaultCategory);
+        } else {
+          var originalNote = '';
+          final choice = await Get.dialog<({bool isDelete, int favIndex, String note, bool remember})>(
+            EHFavoriteDialog(
+              selectedIndex: currentCategory,
+              needInitNote: currentCategory != null,
+              initNoteFuture: () async {
+                originalNote = await service.readNote(session, gallery, cancelToken: token);
+                return GalleryNote(note: originalNote);
+              },
+            ),
+          );
+          if (choice == null || !visible() || service.currentSession != session) {
+            return;
+          }
+          removing = choice.isDelete;
+          chosenCategory = choice.favIndex;
+          remember = choice.remember;
+          action = removing
+              ? FavoriteWriteAction.remove(confirmed: true, expectedCategory: chosenCategory)
+              : FavoriteWriteAction.setCategory(
+                  chosenCategory,
+                  noteEdit: choice.note == originalNote ? null : (original: originalNote, replacement: choice.note),
+                );
+        }
+
+        if (remember) {
+          userSetting.saveDefaultFavoriteIndex(chosenCategory);
+        }
+        state.favoriteState = LoadingState.loading;
+        updateSafely([favoriteId]);
+        item = (await service.change(
+          [gallery],
+          session: session,
+          action: action,
+          cancelToken: token,
+          canStart: visible,
+        )).items.single;
+      }
+      if (!sameGallery() || service.currentSession != session) {
+        return;
+      }
+      _unverifiedFavorite = item.canVerify ? item : null;
+      _unverifiedFavoriteSession = item.canVerify ? session : null;
+      if (item.isConfirmed) {
+        state.gallery
+          ?..favoriteTagIndex = item.category
+          ..favoriteTagName = item.categoryName;
+        state.galleryDetails
+          ?..favoriteTagIndex = item.category
+          ..favoriteTagName = item.categoryName;
+        updateGlobalGalleryStatus();
+        if (visible()) {
+          toast((item.category == null ? 'removeFavoriteSuccess' : 'favoriteGallerySuccess').tr, isCenter: false);
+        }
+      } else if (visible() && item.issue != FavoriteWriteIssue.cancelled) {
+        state.favoriteState = LoadingState.error;
+        final reason = switch (item.status) {
+          FavoriteWriteStatus.unknown => 'favoriteWriteUnknown',
+          _ when item.issue == FavoriteWriteIssue.authenticationRequired => 'needLoginToOperate',
+          _ => 'getGalleryFavoriteInfoFailed',
+        };
+        snack((removing ? 'removeFavoriteFailed' : 'favoriteGalleryFailed').tr, reason.tr, isShort: true);
+      }
+    } finally {
+      token.cancel();
+      _favoriteOperation = null;
+      if (!isClosed && state.favoriteState == LoadingState.loading) {
+        state.favoriteState = LoadingState.idle;
+      }
+      updateSafely([favoriteId]);
+    }
   }
 
   Future<void> handleTapRating() async {

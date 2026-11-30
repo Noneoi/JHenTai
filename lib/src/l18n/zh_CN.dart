@@ -168,6 +168,7 @@ class zh_CN {
       'failToGetThumbnails': "获取画廊缩略图数据失败",
       'favoriteGallerySuccess': "收藏画廊成功",
       'favoriteGalleryFailed': "收藏画廊失败",
+      'favoriteWriteUnknown': '无法确认收藏是否已变更。请先回读当前状态，再决定是否重试。',
       'removeFavoriteSuccess': "取消收藏成功",
       'removeFavoriteFailed': "取消收藏失败",
       'getGalleryFavoriteInfoFailed': '获取画廊收藏信息失败',

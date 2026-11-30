@@ -15,37 +15,46 @@ class RanklistHttpAdapter extends IOHttpClientAdapter {
     HttpClient Function()? createClient,
     _ResponseHeaders? onResponseHeaders,
     _ResponseHeaders? onGalleryMetadataResponseHeaders,
+    _ResponseHeaders? onFavoriteResponseHeaders,
   })
       : _onResponseHeaders = onResponseHeaders,
         _onGalleryMetadataResponseHeaders = onGalleryMetadataResponseHeaders,
+        _onFavoriteResponseHeaders = onFavoriteResponseHeaders,
         super(createHttpClient: () => _RanklistHttpClient(createClient?.call() ?? (HttpClient()..idleTimeout = const Duration(seconds: 3))));
 
   static const requestExtraKey = 'ranklistRequest';
   static const galleryMetadataRequestExtraKey = 'galleryMetadataRequest';
+  static const favoriteSendGuardExtraKey = 'favoriteSendGuard';
   static const headerObservationKey = 'ranklistHeaderObservation';
   static final _transferKey = Object();
   final _ResponseHeaders? _onResponseHeaders;
   final _ResponseHeaders? _onGalleryMetadataResponseHeaders;
+  final _ResponseHeaders? _onFavoriteResponseHeaders;
 
   @override
   Future<ResponseBody> fetch(RequestOptions options, Stream<Uint8List>? requestStream, Future<void>? cancelFuture) {
     final isRanklist = options.extra[requestExtraKey] == true;
     final isGalleryMetadata = options.extra[galleryMetadataRequestExtraKey] == true;
-    final token = isRanklist || isGalleryMetadata ? options.cancelToken : null;
+    final favoriteSendGuard = options.extra[favoriteSendGuardExtraKey] as void Function()?;
+    final token = isRanklist || isGalleryMetadata || favoriteSendGuard != null ? options.cancelToken : null;
     if (token == null) {
       return super.fetch(options, requestStream, cancelFuture);
     }
     if (token.isCancelled) {
       return Future.error(token.cancelError!);
     }
-    final observeHeaders = isGalleryMetadata ? _onGalleryMetadataResponseHeaders : _onResponseHeaders;
-    return _fetchWithEarlyHeaders(options, requestStream, token, observeHeaders);
+    final observeHeaders = favoriteSendGuard != null
+        ? _onFavoriteResponseHeaders
+        : isGalleryMetadata
+            ? _onGalleryMetadataResponseHeaders
+            : _onResponseHeaders;
+    return _fetchWithEarlyHeaders(options, requestStream, token, observeHeaders, favoriteSendGuard);
   }
 
   Future<ResponseBody> _fetchWithEarlyHeaders(
-    RequestOptions options, Stream<Uint8List>? requestStream, CancelToken token, _ResponseHeaders? observeHeaders,
+    RequestOptions options, Stream<Uint8List>? requestStream, CancelToken token, _ResponseHeaders? observeHeaders, void Function()? beforeSend,
   ) async {
-    final transfer = _RanklistTransfer(token, observeHeaders);
+    final transfer = _RanklistTransfer(token, observeHeaders, beforeSend);
     // This layer owns native cancellation so we can reclaim a response that
     // Dio's cancellation race would otherwise discard before exposing its body.
     final response = await runZoned(() => super.fetch(options, requestStream, null), zoneValues: {_transferKey: transfer});
@@ -64,10 +73,11 @@ class RanklistHttpAdapter extends IOHttpClientAdapter {
 }
 
 class _RanklistTransfer {
-  _RanklistTransfer(this.token, this.observeHeaders);
+  _RanklistTransfer(this.token, this.observeHeaders, this.beforeSend);
 
   final CancelToken token;
   final _ResponseHeaders? observeHeaders;
+  final void Function()? beforeSend;
   RanklistHeaderObservation? headers;
 }
 
@@ -87,6 +97,9 @@ class _RanklistHttpClient implements HttpClient {
     }
     final token = transfer.token;
     return opening.then((request) {
+      // For favorites, recheck the captured account, site and cancellation
+      // after socket open and before Dio sends headers or form bytes.
+      transfer.beforeSend?.call();
       if (token.isCancelled) {
         final error = token.cancelError!;
         request.done.ignore();

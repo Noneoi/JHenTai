@@ -11,6 +11,7 @@ import 'package:jhentai/src/utils/toast_util.dart';
 import 'package:jhentai/src/widget/loading_state_indicator.dart';
 
 import '../exception/eh_site_exception.dart';
+import '../network/favorite_popup.dart';
 import '../setting/favorite_setting.dart';
 import '../service/log.dart';
 import '../utils/route_util.dart';
@@ -181,6 +182,9 @@ class _EHFavoriteDialogState extends State<EHFavoriteDialog> {
     GalleryNote note;
     try {
       note = await widget.initNoteFuture!();
+      if (!mounted) {
+        return;
+      }
       _controller.text = note.note;
       setState(() {
         if (_controller.text.isNotEmpty) {
@@ -188,17 +192,33 @@ class _EHFavoriteDialogState extends State<EHFavoriteDialog> {
         }
         _loadingState = LoadingState.success;
       });
+    } on FavoriteRequestFailure catch (failure) {
+      if (!mounted) {
+        return;
+      }
+      final reason = failure.issue == FavoriteWriteIssue.authenticationRequired ? 'needLoginToOperate' : 'ehServerError';
+      snack('getGalleryFavoriteInfoFailed'.tr, reason.tr, isShort: true);
+      setState(() => _loadingState = LoadingState.error);
     } on DioException catch (e) {
+      if (!mounted) {
+        return;
+      }
       log.error('getGalleryFavoriteInfoFailed'.tr, e.errorMsg);
       snack('getGalleryFavoriteInfoFailed'.tr, e.errorMsg ?? '', isShort: true);
       setState(() => _loadingState = LoadingState.error);
       return;
     } on EHSiteException catch (e) {
+      if (!mounted) {
+        return;
+      }
       log.error('getGalleryFavoriteInfoFailed'.tr, e.message);
       snack('getGalleryFavoriteInfoFailed'.tr, e.message, isShort: true);
       setState(() => _loadingState = LoadingState.error);
       return;
     } catch (e, s) {
+      if (!mounted) {
+        return;
+      }
       log.error('getGalleryFavoriteInfoFailed'.tr, e, s);
       snack('getGalleryFavoriteInfoFailed'.tr, e.toString(), isShort: true);
       setState(() => _loadingState = LoadingState.error);

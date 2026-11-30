@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:get/get.dart';
+import 'package:jhentai/src/config/ui_config.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
 import 'package:jhentai/src/extension/dio_exception_extension.dart';
 import 'package:jhentai/src/network/eh_request.dart';
@@ -10,37 +11,38 @@ import 'package:jhentai/src/service/log.dart';
 import 'package:retry/retry.dart';
 
 import '../exception/eh_site_exception.dart';
+import '../network/favorite_popup.dart';
 import '../service/jh_service.dart';
 import '../utils/eh_spider_parser.dart';
 
 FavoriteSetting favoriteSetting = FavoriteSetting();
 
 class FavoriteSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircleBean {
-  RxList<String> favoriteTagNames = [
-    'Favorite 0',
-    'Favorite 1',
-    'Favorite 2',
-    'Favorite 3',
-    'Favorite 4',
-    'Favorite 5',
-    'Favorite 6',
-    'Favorite 7',
-    'Favorite 8',
-    'Favorite 9',
-  ].obs;
+  static List<String> _defaultNames() => List.generate(10, (index) => 'Favorite $index');
+  static List<int> _unknownCounts() => List.filled(10, -1);
 
-  List<int> favoriteCounts = [-1, -1, -1, -1, -1, -1, -1, -1, -1, -1];
+  RxList<String> favoriteTagNames = _defaultNames().obs;
+  List<int> favoriteCounts = _unknownCounts();
+  FavoriteSession? _managedSession;
+  int _managedStatsVersion = 0;
+
+  int get managedStatsVersion => _managedStatsVersion;
 
   bool get inited => favoriteTagNames[0] != 'Favorite 0' || favoriteCounts[0] != -1;
 
   @override
-  List<JHLifeCircleBean> get initDependencies => super.initDependencies..add(userSetting);
+  List<JHLifeCircleBean> get initDependencies => super.initDependencies..addAll([userSetting, if (UIConfig.isMacOS) ehRequest]);
 
   @override
   ConfigEnum get configEnum => ConfigEnum.favoriteSetting;
 
   @override
   void applyBeanConfig(String configString) {
+    // The legacy disk record has no account or site. Mac counts come from
+    // the active session and are reset synchronously when it changes.
+    if (UIConfig.isMacOS) {
+      return;
+    }
     Map map = jsonDecode(configString);
 
     favoriteTagNames.value = (jsonDecode(map['favoriteTagNames']) as List).cast<String>();
@@ -50,31 +52,31 @@ class FavoriteSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCi
   @override
   String toConfigString() {
     return jsonEncode({
-      'favoriteTagNames': jsonEncode(favoriteTagNames.value),
+      'favoriteTagNames': jsonEncode(favoriteTagNames),
       'favoriteCounts': jsonEncode(favoriteCounts),
     });
   }
 
   @override
   Future<void> doInitBean() async {
+    if (UIConfig.isMacOS) {
+      ever(ehRequest.favoriteSessionRevision, (_) {
+        _managedSession = null;
+        _managedStatsVersion++;
+        favoriteCounts = _unknownCounts();
+        favoriteTagNames.value = _defaultNames();
+        fetchDataFromEH();
+      });
+      return;
+    }
+
     /// listen to login and logout
     ever(userSetting.ipbMemberId, (v) {
       if (userSetting.hasLoggedIn()) {
         fetchDataFromEH();
       } else {
-        favoriteTagNames.value = [
-          'Favorite 0',
-          'Favorite 1',
-          'Favorite 2',
-          'Favorite 3',
-          'Favorite 4',
-          'Favorite 5',
-          'Favorite 6',
-          'Favorite 7',
-          'Favorite 8',
-          'Favorite 9',
-        ];
-        favoriteCounts = [-1, -1, -1, -1, -1, -1, -1, -1, -1, -1];
+        favoriteTagNames.value = _defaultNames();
+        favoriteCounts = _unknownCounts();
         super.clearBeanConfig();
       }
     });
@@ -86,6 +88,13 @@ class FavoriteSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCi
   }
 
   Future<void> fetchDataFromEH() async {
+    if (UIConfig.isMacOS) {
+      if (ehRequest.favoriteSession case final session?) {
+        await ehRequest.favoriteWrites.refreshCounts(session);
+      }
+      return;
+    }
+
     /// only refresh when logged in
     if (!userSetting.hasLoggedIn()) {
       return;
@@ -115,6 +124,26 @@ class FavoriteSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCi
 
     log.info('Fetch favorite setting from EH success');
     await saveBeanConfig();
+  }
+
+  void replaceManagedStats(FavoriteSession session, FavoriteStats stats) {
+    _managedSession = session;
+    _managedStatsVersion++;
+    favoriteCounts = List.of(stats.counts);
+    favoriteTagNames.value = List.of(stats.names);
+  }
+
+  void applyManagedChange(FavoriteSession session, int? previous, int? current) {
+    if (_managedSession != session || previous == current) {
+      return;
+    }
+    if (previous != null && favoriteCounts[previous] >= 0) {
+      favoriteCounts[previous]--;
+    }
+    if (current != null && favoriteCounts[current] >= 0) {
+      favoriteCounts[current]++;
+    }
+    favoriteTagNames.refresh();
   }
 
   void incrementFavByIndex(int? index) async {

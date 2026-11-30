@@ -168,6 +168,7 @@ class ko_KR {
       'failToGetThumbnails': "섬네일 가져오기 실패",
       'favoriteGallerySuccess': "즐겨찾기 저장 성공",
       'favoriteGalleryFailed': "즐겨찾기 저장 실패",
+      'favoriteWriteUnknown': '즐겨찾기 변경을 확인할 수 없습니다. 다시 시도하기 전에 현재 상태를 확인하세요.',
       'removeFavoriteSuccess': "Remove Favorite Success",
       'removeFavoriteFailed': "Remove Favorite Failed",
       'getGalleryFavoriteInfoFailed': 'Get gallery favorite info failed',

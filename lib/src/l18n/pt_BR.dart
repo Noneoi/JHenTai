@@ -169,6 +169,7 @@ class pt_BR {
       'failToGetThumbnails': "Falha ao obter miniaturas",
       'favoriteGallerySuccess': "Favorite Gallery Success",
       'favoriteGalleryFailed': "Falha na galeria Favorita",
+      'favoriteWriteUnknown': 'Não foi possível confirmar a alteração nos favoritos. Verifique o estado atual antes de tentar novamente.',
       'removeFavoriteSuccess': "Remove Favorite Success",
       'removeFavoriteFailed': "Remove Favorite Failed",
       'getGalleryFavoriteInfoFailed': 'Get gallery favorite info failed',

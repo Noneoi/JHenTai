@@ -10,15 +10,18 @@ import 'package:get/get_utils/src/extensions/internacionalization.dart';
 import 'package:get/get_utils/src/platform/platform.dart';
 import 'package:intl/intl.dart';
 import 'package:j_downloader/j_downloader.dart';
+import 'package:jhentai/src/config/ui_config.dart';
 import 'package:jhentai/src/consts/eh_consts.dart';
 import 'package:jhentai/src/database/database.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
 import 'package:jhentai/src/exception/eh_site_exception.dart';
 import 'package:jhentai/src/model/gallery_page.dart';
+import 'package:jhentai/src/model/gallery_url.dart';
 import 'package:jhentai/src/model/search_config.dart';
 import 'package:jhentai/src/network/eh_ip_provider.dart';
 import 'package:jhentai/src/network/eh_timeout_translator.dart';
 import 'package:jhentai/src/pages/ranklist/ranklist_page_state.dart';
+import 'package:jhentai/src/service/favorite_write_service.dart';
 import 'package:jhentai/src/service/isolate_service.dart';
 import 'package:jhentai/src/service/path_service.dart';
 import 'package:jhentai/src/setting/eh_setting.dart';
@@ -37,6 +40,7 @@ import '../service/local_config_service.dart';
 import '../setting/network_setting.dart';
 import 'eh_cache_manager.dart';
 import 'eh_cookie_manager.dart';
+import 'favorite_popup.dart';
 import 'ranklist_cooldown_store.dart';
 import 'ranklist_http_adapter.dart';
 import 'ranklist_request_gate.dart';
@@ -51,6 +55,13 @@ class EHRequest with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
     siteWarning: _galleryMetadataLimitWarning,
     endpointName: 'gallery metadata',
   );
+  final _favoriteGate = SiteRequestGate(
+    defaultTiming: const (requestInterval: Duration(milliseconds: 250), fallbackCooldown: Duration(minutes: 5)),
+    siteWarning: _favoriteSiteRateWarning,
+    endpointName: 'favorites',
+  );
+  late final favoriteWrites = FavoriteWriteService(this);
+  final favoriteSessionRevision = 0.obs;
 
   static const galleryMetadataRequestLimit = 25;
 
@@ -69,6 +80,13 @@ class EHRequest with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
   late final String systemProxyAddress;
 
   List<Cookie> get cookies => List.unmodifiable(_cookieManager.cookies);
+
+  FavoriteSession? get favoriteSession {
+    if (!_cookieManager.matchesAccount(userSetting.ipbMemberId.value, userSetting.ipbPassHash.value)) {
+      return null;
+    }
+    return (isEH: ehSetting.site.value == 'EH', revision: favoriteSessionRevision.value);
+  }
 
   static const String domainFrontingExtraKey = 'JHDF';
 
@@ -92,6 +110,7 @@ class EHRequest with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
     _dio.httpClientAdapter = RanklistHttpAdapter(
       onResponseHeaders: RanklistSetting.isSupported ? _ranklistGate.observeResponseHeaders : null,
       onGalleryMetadataResponseHeaders: _galleryMetadataGate.observeResponseHeaders,
+      onFavoriteResponseHeaders: _favoriteGate.observeResponseHeaders,
     );
 
     await _initCookieManager();
@@ -106,8 +125,11 @@ class EHRequest with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
     _initTimeOutTranslator();
 
     ever(ehSetting.site, (_) {
+      _advanceFavoriteSession();
       _cookieManager.removeCookies(['sp']);
     });
+    ever(userSetting.ipbMemberId, (_) => _advanceFavoriteSession());
+    ever(userSetting.ipbPassHash, (_) => _advanceFavoriteSession());
     ever(networkSetting.connectTimeout, (_) {
       setConnectTimeout(networkSetting.connectTimeout.value);
     });
@@ -129,9 +151,22 @@ class EHRequest with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
   }
 
   Future<void> _initCookieManager() async {
-    _cookieManager = EHCookieManager(localConfigService, onAccountChanged: () => ranklistAccountRevision.value++);
+    _cookieManager = EHCookieManager(
+      localConfigService,
+      onAccountChanged: () => ranklistAccountRevision.value++,
+      onFavoriteSessionChanged: (accountChanged) {
+        if (accountChanged || ehSetting.site.value != 'EH') {
+          _advanceFavoriteSession();
+        }
+      },
+    );
     await _cookieManager.initCookies();
     _dio.interceptors.add(_cookieManager);
+  }
+
+  void _advanceFavoriteSession() {
+    favoriteWrites.resetSession();
+    favoriteSessionRevision.value++;
   }
 
   void _initCacheManager() {
@@ -234,7 +269,7 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
   }
 
   Future<bool> removeAllCookies() {
-    return _cookieManager.removeAllCookies();
+    return _cookieManager.removeAllCookies(clearImmediately: UIConfig.isMacOS);
   }
 
   Future<void> removeCacheByUrl(String url) {
@@ -568,17 +603,8 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
     Response response = await _postWithErrorHandler(
       EHConsts.EPopup,
       options: Options(contentType: Headers.formUrlEncodedContentType),
-      queryParameters: {
-        'gid': gid,
-        't': token,
-        'act': 'addfav',
-      },
-      data: {
-        'favcat': favcat,
-        'favnote': note,
-        'apply': 'Add to Favorites',
-        'update': 1,
-      },
+      queryParameters: _favoriteParameters(gid, token),
+      data: _favoriteForm(favcat, note, editing: false),
     );
     return _parseResponse(response, parser);
   }
@@ -588,19 +614,134 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
     Response response = await _postWithErrorHandler(
       EHConsts.EPopup,
       options: Options(contentType: Headers.formUrlEncodedContentType),
-      queryParameters: {
-        'gid': gid,
-        't': token,
-        'act': 'addfav',
-      },
-      data: {
-        'favcat': 'favdel',
-        'favnote': '',
-        'apply': 'Apply Changes',
-        'update': 1,
-      },
+      queryParameters: _favoriteParameters(gid, token),
+      data: _favoriteForm(null, '', editing: true),
     );
     return _parseResponse(response, parser);
+  }
+
+  static Map<String, dynamic> _favoriteParameters(int gid, String token) => {'gid': gid, 't': token, 'act': 'addfav'};
+
+  static Map<String, dynamic> _favoriteForm(int? category, String note, {required bool editing}) => {
+        'favcat': category ?? 'favdel',
+        'favnote': note,
+        'apply': editing ? 'Apply Changes' : 'Add to Favorites',
+        'update': 1,
+      };
+
+  Uri _favoriteUri(FavoriteSession session, String path) => Uri.parse(session.isEH ? EHConsts.EHIndex : EHConsts.EXIndex).replace(path: path);
+
+  Uri _favoritePopupUri(FavoriteSession session, GalleryUrl gallery) {
+    if (gallery.isEH != session.isEH) {
+      throw const FavoriteRequestFailure(FavoriteWriteIssue.sourceMismatch);
+    }
+    if (gallery.gid <= 0 || !GalleryUrl.isValidToken(gallery.token)) {
+      throw const FavoriteRequestFailure(FavoriteWriteIssue.invalidGallery);
+    }
+    return _favoriteUri(session, '/gallerypopups.php').replace(queryParameters: {
+      for (final entry in _favoriteParameters(gallery.gid, gallery.token).entries) entry.key: entry.value.toString(),
+    });
+  }
+
+  Future<FavoritePopupValue> readFavoritePopup(FavoriteSession session, GalleryUrl gallery, {CancelToken? cancelToken}) async {
+    final uri = _favoritePopupUri(session, gallery);
+    final response = await _requestManagedFavorite(session, uri, cancelToken: cancelToken);
+    return parseFavoriteForm(validateFavoriteResponse(response, isEH: session.isEH), uri, response.data ?? '');
+  }
+
+  Future<void> submitFavoritePopup(
+    FavoriteSession session,
+    GalleryUrl gallery,
+    FavoritePopupValue target, {
+    required bool editing,
+    required void Function() onSubmitted,
+    CancelToken? cancelToken,
+    bool Function()? canStart,
+  }) async {
+    final response = await _requestManagedFavorite(
+      session,
+      _favoritePopupUri(session, gallery),
+      form: _favoriteForm(target.category, target.note, editing: editing),
+      onSubmitted: onSubmitted,
+      cancelToken: cancelToken,
+      canStart: canStart,
+    );
+    validateFavoriteResponse(response, isEH: session.isEH, isSubmission: true);
+  }
+
+  Future<FavoriteStats> readFavoriteStats(FavoriteSession session) async {
+    final response = await _requestManagedFavorite(session, _favoriteUri(session, '/favorites.php'));
+    return parseFavoriteStats(validateFavoriteResponse(response, isEH: session.isEH));
+  }
+
+  Future<Response<String>> _requestManagedFavorite(
+    FavoriteSession session,
+    Uri uri, {
+    Map<String, dynamic>? form,
+    void Function()? onSubmitted,
+    CancelToken? cancelToken,
+    bool Function()? canStart,
+  }) async {
+    final isWrite = form != null;
+    // Cancellation can prevent submission. Once a POST has started, let the
+    // captured request settle and verify it without the caller's cancel token.
+    final token = isWrite ? CancelToken() : cancelToken ?? CancelToken();
+    bool canSend() => favoriteSession == session && cancelToken?.isCancelled != true && canStart?.call() != false;
+    final watcher = isWrite ? null : ever(favoriteSessionRevision, (_) {
+      if (favoriteSession != session && !token.isCancelled) {
+        token.cancel();
+      }
+    });
+    try {
+      final response = await _favoriteGate.request<String>(
+        cancelToken: token,
+        canStart: canSend,
+        allowAfterCooldown: true,
+        send: () => _dio.requestUri<String>(
+          uri,
+          data: form,
+          cancelToken: token,
+          options: Options(
+            method: isWrite ? 'POST' : 'GET',
+            contentType: isWrite ? Headers.formUrlEncodedContentType : null,
+            responseType: ResponseType.plain,
+            responseDecoder: (bytes, _, __) => utf8.decode(bytes),
+            followRedirects: false,
+            persistentConnection: !isWrite,
+            validateStatus: (_) => true,
+            headers: {HttpHeaders.cacheControlHeader: 'no-cache, no-store', HttpHeaders.pragmaHeader: 'no-cache'},
+            extra: {
+              ...const CacheOptions(policy: CachePolicy.disable, expire: Duration.zero).toExtra(),
+              EHCookieManager.preserveCookieJarExtraKey: true,
+              RanklistHttpAdapter.favoriteSendGuardExtraKey: () {
+                if (!canSend() && !token.isCancelled) {
+                  token.cancel();
+                }
+                if (!token.isCancelled) {
+                  onSubmitted?.call();
+                }
+              },
+            },
+          ),
+        ),
+      );
+      if (favoriteSession != session) {
+        throw const FavoriteRequestFailure(FavoriteWriteIssue.sessionChanged);
+      }
+      return response;
+    } on SiteRequestCooldown catch (error) {
+      throw FavoriteRequestFailure(FavoriteWriteIssue.rateLimited, retryAfter: error.until);
+    } on DioException catch (error) {
+      if (favoriteSession != session) {
+        throw const FavoriteRequestFailure(FavoriteWriteIssue.sessionChanged);
+      }
+      throw FavoriteRequestFailure(error.type == DioExceptionType.cancel ? FavoriteWriteIssue.cancelled : FavoriteWriteIssue.connection);
+    } finally {
+      watcher?.dispose();
+      if (isWrite && !token.isCancelled) {
+        token.cancel();
+      }
+    }
   }
 
   Future<T> requestImagePage<T>(
@@ -1186,3 +1327,14 @@ String? _galleryMetadataLimitWarning(Object? data) {
 String? _galleryMetadataLimitWarningText(String text) =>
     siteRateLimitWarning(text) ??
     (_galleryMetadataLimit.hasMatch(text) || text.startsWith('Your IP address') || text.startsWith('This IP address') ? text : null);
+
+String? _favoriteSiteRateWarning(Object? data) {
+  if (data is! String) {
+    return null;
+  }
+  final text = data.trimLeft();
+  if (text.startsWith('Your IP address') || text.startsWith('This IP address') || text.startsWith('You have exceeded your image')) {
+    return text;
+  }
+  return siteRateLimitWarning(text, extraExcludedElements: 'textarea, select, .nosel');
+}
