@@ -286,10 +286,11 @@ class GalleryListDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
   }
 
   Widget _buildCard(BuildContext context, GalleryDownloadInfo gallery, Widget? cover, bool showDetails) {
+    final textScale = usesMacosDownloadSelection ? MediaQuery.textScalerOf(context).scale(UIConfig.downloadPageCardTitleSize) / UIConfig.downloadPageCardTitleSize : 1.0;
     return GetBuilder<GalleryListDownloadPageLogic>(
       id: '${logic.itemCardId}::${gallery.gid}',
       builder: (_) => Container(
-        height: UIConfig.downloadPageCardHeight,
+        height: UIConfig.downloadPageCardHeight * textScale.clamp(1.0, double.infinity),
         decoration: state.selectedGids.contains(gallery.gid)
             ? BoxDecoration(
                 color: UIConfig.downloadPageCardSelectedColor(context),
@@ -505,6 +506,7 @@ class GalleryListDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
   Widget _buildButton(BuildContext context, GalleryDownloadInfo gallery) {
     return GetBuilder<GalleryDownloadService>(
       id: '${logic.downloadService.galleryDownloadProgressId}::${gallery.gid}',
+      filter: (service) => service.galleryDownloadInfos[gallery.gid]?.downloadProgress.downloadStatus ?? DownloadStatus.none,
       builder: (_) {
         DownloadStatus downloadStatus = logic.downloadService.galleryDownloadInfos[gallery.gid]!.downloadProgress.downloadStatus;
         if (!state.inMultiSelectMode && logic.canCheckPageFiles(gallery)) {
@@ -515,6 +517,9 @@ class GalleryListDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
               buildGalleryMenuButton(gallery),
             ],
           );
+        }
+        if (usesMacosDownloadSelection && downloadStatus != DownloadStatus.downloaded) {
+          return GalleryTransferButton(gallery: gallery, service: logic.downloadService, grid: false, interactive: !state.inMultiSelectMode);
         }
         return GestureDetector(
           onTap: () {
@@ -556,20 +561,27 @@ class GalleryListDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
             child: GalleryLastReadPage(pageIndex: pageIndex, pageCount: gallery.pageCount, color: UIConfig.downloadPageCardTextColor(context)),
           );
         }
-        GalleryDownloadSpeedComputer speedComputer = logic.downloadService.galleryDownloadInfos[gallery.gid]!.speedComputer;
         return Column(
           children: [
             Row(
               children: [
-                if (downloadProgress.downloadStatus == DownloadStatus.downloading)
+                if (usesMacosDownloadSelection)
+                  Expanded(
+                    child: GalleryDownloadActivityLabel(
+                      service: logic.downloadService,
+                      gid: gallery.gid,
+                      style: TextStyle(fontSize: UIConfig.downloadPageCardTextSize, color: UIConfig.downloadPageCardTextColor(context)),
+                    ),
+                  )
+                else if (downloadProgress.downloadStatus == DownloadStatus.downloading)
                   GetBuilder<GalleryDownloadService>(
                     id: '${logic.downloadService.galleryDownloadSpeedComputerId}::${gallery.gid}',
                     builder: (_) => Text(
-                      speedComputer.speed,
+                      gallery.speedComputer.speed,
                       style: TextStyle(fontSize: UIConfig.downloadPageCardTextSize, color: UIConfig.downloadPageCardTextColor(context)),
                     ),
                   ),
-                const Expanded(child: SizedBox()),
+                if (!usesMacosDownloadSelection) const Spacer(),
                 Text(
                   '${downloadProgress.curCount}/${downloadProgress.totalCount}',
                   style: TextStyle(fontSize: UIConfig.downloadPageCardTextSize, color: UIConfig.downloadPageCardTextColor(context)),

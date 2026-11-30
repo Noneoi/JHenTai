@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'package:dio/dio.dart' show Headers;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/cupertino.dart' show CupertinoTextField;
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -31,6 +32,7 @@ import 'package:jhentai/src/pages/search/desktop/desktop_search_page.dart';
 import 'package:jhentai/src/pages/search/desktop/desktop_search_page_logic.dart';
 import 'package:jhentai/src/pages/search/quick_search/quick_search_page.dart';
 import 'package:jhentai/src/routes/routes.dart';
+import 'package:jhentai/src/service/archive_download_service.dart';
 import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
 import 'package:jhentai/src/service/local_block_rule_service.dart';
 import 'package:jhentai/src/service/local_config_service.dart';
@@ -44,6 +46,7 @@ import 'package:jhentai/src/setting/style_setting.dart';
 import 'package:jhentai/src/utils/eh_spider_parser.dart';
 import 'package:jhentai/src/utils/toast_util.dart';
 import 'package:jhentai/src/widget/eh_gallery_list_card_.dart';
+import 'package:jhentai/src/widget/eh_gallery_waterflow_card.dart';
 import 'package:jhentai/src/widget/eh_search_config_dialog.dart';
 import 'package:jhentai/src/widget/loading_state_indicator.dart';
 
@@ -145,6 +148,97 @@ void main() {
     }, variant: macOS);
   }
 
+  testWidgets('all seven search card modes distinguish regular and archive tasks and their completion', (tester) async {
+    final downloads = galleryDownloadService;
+    final archives = archiveDownloadService;
+    final oldMode = styleSetting.listMode.value;
+    final ordinary = _BadgeDownload();
+    final archive = _BadgeArchive();
+    addTearDown(() {
+      downloads.galleryDownloadInfos.remove(1);
+      archives.archiveDownloadInfos.remove(1);
+      styleSetting.listMode.value = oldMode;
+    });
+    requests.favorite = true;
+    await _pumpWorkspace(tester);
+    await tester.enterText(_control('input'), 'atlas');
+    await _tap(tester, 'submit');
+    final card = find.byWidgetPredicate((w) => w is EHGalleryListCard && w.gallery.gid == 1 || w is EHGalleryWaterFlowCard && w.gallery.gid == 1, skipOffstage: false);
+    Finder badge(String key) => find.descendant(of: card, matching: find.byTooltip(key.tr, skipOffstage: false), skipOffstage: false);
+    void regularChanged() => downloads.update(['${downloads.galleryDownloadSuccessId}::1']);
+    void archiveChanged() => archives.update(['${ArchiveDownloadService.archiveStatusId}::1']);
+
+    for (final mode in ListMode.values) {
+      styleSetting.listMode.value = mode;
+      await _renderFrames(tester);
+      // The sliver inserts its children during layout; start and finish their entry fades.
+      await tester.pump(const Duration(milliseconds: 16));
+      await tester.pump(const Duration(milliseconds: 550));
+      final before = tester.widget(card);
+      downloads.galleryDownloadInfos[1] = ordinary;
+      downloads.update([downloads.galleryCountChangedId]);
+      await tester.pump();
+      expect(tester.widget(card), same(before));
+      expect(badge('galleryDownloadIncomplete'), findsOneWidget);
+      expect(badge('galleryArchiveComplete'), findsNothing);
+      for (final unfinished in [DownloadStatus.downloading, DownloadStatus.downloadFailed]) {
+        ordinary.downloadProgress.downloadStatus = unfinished;
+        regularChanged();
+        await tester.pump();
+        expect(badge('galleryDownloadComplete'), findsNothing);
+        expect(badge('galleryDownloadIncomplete'), findsOneWidget);
+      }
+      archives.archiveDownloadInfos[1] = archive;
+      archives.update([archives.galleryCountChangedId]);
+      await tester.pump();
+      for (final unfinished in [ArchiveStatus.paused, ArchiveStatus.downloaded, ArchiveStatus.unpacking]) {
+        archive.archiveStatus = unfinished;
+        archiveChanged();
+        await tester.pump();
+        expect(badge('galleryArchiveIncomplete'), findsOneWidget);
+        expect(badge('galleryArchiveComplete'), findsNothing);
+      }
+      ordinary.downloadProgress.downloadStatus = DownloadStatus.downloaded;
+      archive.archiveStatus = ArchiveStatus.completed;
+      regularChanged();
+      archiveChanged();
+      await tester.pump();
+      expect(badge('galleryDownloadComplete'), findsOneWidget);
+      expect(badge('galleryArchiveComplete'), findsOneWidget);
+      expect(find.bySemanticsLabel(RegExp('galleryDownloadComplete'.tr), skipOffstage: false), findsWidgets);
+      expect(find.bySemanticsLabel(RegExp('galleryArchiveComplete'.tr), skipOffstage: false), findsWidgets);
+      expect(find.descendant(of: card, matching: find.byIcon(Icons.download_done, skipOffstage: false), skipOffstage: false), findsOneWidget);
+      expect(find.descendant(of: card, matching: find.byIcon(Icons.archive, skipOffstage: false), skipOffstage: false), findsOneWidget);
+      if (mode == ListMode.listWithTags) {
+        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        await mouse.addPointer(location: Offset.zero);
+        await mouse.moveTo(tester.getCenter(badge('galleryArchiveComplete')));
+        await tester.pump(const Duration(seconds: 1));
+        await tester.pump(const Duration(milliseconds: 200));
+        final tooltipText = find.text('galleryArchiveComplete'.tr, findRichText: true, skipOffstage: false);
+        expect(tooltipText, findsOneWidget);
+        expect(tester.getRect(_control('results')).contains(tester.getCenter(tooltipText)), isTrue);
+        await mouse.removePointer();
+        await tester.pump(const Duration(seconds: 1));
+      }
+      if (mode != ListMode.waterfallFlowSmall) {
+        expect(find.descendant(of: card, matching: find.byIcon(Icons.favorite, skipOffstage: false), skipOffstage: false), findsOneWidget);
+      }
+      downloads.galleryDownloadInfos.remove(1);
+      downloads.update([downloads.galleryCountChangedId]);
+      await tester.pump();
+      expect(badge('galleryDownloadComplete'), findsNothing);
+      expect(badge('galleryArchiveComplete'), findsOneWidget);
+      archives.archiveDownloadInfos.remove(1);
+      archives.update([archives.galleryCountChangedId]);
+      await tester.pump();
+      expect(badge('galleryArchiveComplete'), findsNothing);
+      ordinary.downloadProgress.downloadStatus = DownloadStatus.paused;
+    }
+    expect(requests.keywords, ['atlas']);
+    expect(tester.takeException(), isNull);
+  }, variant: macOS);
+
   for (final (layout, width, mode, platform) in [
     (LayoutMode.mobileV2, 320.0, ListMode.listWithTags, TargetPlatform.macOS),
     (LayoutMode.mobileV2, 320.0, ListMode.waterfallFlowBig, TargetPlatform.macOS),
@@ -165,6 +259,9 @@ void main() {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = Size(width, 720);
       addTearDown(tester.view.reset);
+      if (platform != TargetPlatform.macOS) {
+        queue.galleryDownloadInfos[1] = _BadgeDownload();
+      }
       await tester.pumpWidget(GetMaterialApp(
         locale: const Locale('en', 'US'),
         translations: LocaleText(),
@@ -188,6 +285,8 @@ void main() {
         expect(find.textContaining('addedToDownloads'.tr), findsOneWidget);
       } else {
         expect(button, findsNothing);
+        expect(find.byIcon(Icons.downloading, skipOffstage: false), findsOneWidget);
+        expect(find.byTooltip('galleryDownloadIncomplete'.tr), findsNothing);
       }
       expect(tester.takeException(), isNull);
     }, variant: TargetPlatformVariant.only(platform));
@@ -1092,6 +1191,16 @@ String _datedPage(_GalleryRequest page) => datedResultsPage(
       seek: page.seek,
     );
 
+class _BadgeDownload extends Fake implements GalleryDownloadInfo {
+  @override
+  final downloadProgress = GalleryDownloadProgress(curCount: 1, totalCount: 2, downloadStatus: DownloadStatus.paused);
+}
+
+class _BadgeArchive extends Fake implements ArchiveDownloadInfo {
+  @override
+  ArchiveStatus archiveStatus = ArchiveStatus.unlocking;
+}
+
 class _ControlledGalleryQueue extends GalleryDownloadService {
   final requests = <Gallery>[];
   late Completer<GalleryEnqueueResult> response;
@@ -1111,6 +1220,7 @@ class _GalleryRequests extends EHRequest {
   late final lookup = Completer<String>();
   final uploadedNames = <String>[];
   bool hasNextPage = false;
+  bool favorite = false;
   Completer<void>? firstPage;
   final pendingTags = <String, Completer<List<EHRawTag>>>{};
   final requestedTags = <String>[];
@@ -1139,6 +1249,7 @@ class _GalleryRequests extends EHRequest {
         galleryUrl: GalleryUrl(isEH: true, gid: id, token: '0123456789'),
         title: '${searchConfig?.keyword} $id',
         category: 'Non-H',
+        favoriteTagIndex: favorite && id == 1 ? 2 : null,
         cover: GalleryImage(url: 'https://example.invalid/$id.jpg'),
         rating: 4,
         hasRated: false,

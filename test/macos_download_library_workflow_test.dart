@@ -20,6 +20,8 @@ import 'package:jhentai/src/database/database.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
 import 'package:jhentai/src/model/gallery_read_progress.dart';
 import 'package:jhentai/src/model/jh_layout.dart';
+import 'package:jhentai/src/model/read_page_info.dart';
+import 'package:jhentai/src/routes/routes.dart';
 import 'package:jhentai/src/network/eh_request.dart';
 import 'package:jhentai/src/l18n/locale_text.dart';
 import 'package:jhentai/src/pages/download/download_base_page.dart';
@@ -223,6 +225,77 @@ void main() {
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
 
   for (final layout in DownloadPageBodyType.values) {
+    testWidgets('$layout transfer controls accept edge, speed and keyboard activation while the adjacent card opens its reader', (tester) async {
+      final ui = _Library(tester);
+      final grid = layout == DownloadPageBodyType.grid;
+      Future<void> expectActivity(int gid, GalleryDownloadActivity activity) async {
+        await ui.until(() => service.galleryDownloadActivity(gid) == activity);
+        await tester.pump();
+        expect(find.text((activity == GalleryDownloadActivity.active ? 'galleryActivityActive' : 'galleryActivityWaiting').tr), findsWidgets);
+      }
+
+      try {
+        downloadSetting.activeGalleryLimit.value = 1;
+        await ui.open(layout);
+        if (grid) {
+          await ui.openFolder(_second, 2);
+        }
+        final transfer = ui.button('gallery-transfer-22');
+        await tester.ensureVisible(transfer);
+        final rect = tester.getRect(transfer);
+        expect(rect.width, greaterThanOrEqualTo(44));
+        expect(rect.height, greaterThanOrEqualTo(44));
+        final resume = find.descendant(of: transfer, matching: find.byIcon(Icons.play_arrow));
+        expect(tester.getSize(resume).width, grid ? 24 : 26);
+        await tester.tapAt(rect.topLeft + const Offset(2, 2), kind: PointerDeviceKind.mouse);
+        await expectActivity(22, GalleryDownloadActivity.waiting);
+        await expectActivity(21, GalleryDownloadActivity.active);
+        expect((await ui.rows())[22], DownloadStatus.downloading);
+
+        final active = ui.button('gallery-transfer-21');
+        final speed = find.descendant(of: active, matching: find.text(service.galleryDownloadInfos[21]!.speedComputer.speed));
+        await ui.tap(speed);
+        await expectActivity(22, GalleryDownloadActivity.active);
+        expect((await ui.rows())[21], DownloadStatus.paused);
+        final icon = find.descendant(of: active, matching: find.byIcon(Icons.play_arrow));
+        Focus.of(tester.element(icon)).requestFocus();
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await expectActivity(21, GalleryDownloadActivity.waiting);
+        expect((await ui.rows())[21], DownloadStatus.downloading);
+        expect(find.text('Reader 21'), findsNothing);
+
+        final pauseEdge = tester.getRect(transfer).bottomRight - const Offset(2, 2);
+        await tester.tapAt(pauseEdge, kind: PointerDeviceKind.mouse);
+        await expectActivity(21, GalleryDownloadActivity.active);
+        expect((await ui.rows())[22], DownloadStatus.paused);
+
+        final outside = tester.getRect(active).centerLeft - const Offset(4, 0);
+        await tester.tapAt(outside, kind: PointerDeviceKind.mouse);
+        await ui.until(() => find.text('Reader 21').evaluate().isNotEmpty);
+        expect((Get.arguments as ReadPageInfo).downloadGallery, same(service.galleryDownloadInfos[21]));
+        expect(service.galleryDownloadActivity(21), GalleryDownloadActivity.active);
+        expect(service.galleryDownloadActivity(22), GalleryDownloadActivity.paused);
+
+        Get.back<void>();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        if (grid) {
+          await ui.tap(find.byIcon(Icons.keyboard_return));
+          await ui.openFolder(_first, 2);
+        }
+        final completed = grid ? ui.card(layout, 12) : find.ancestor(of: ui.card(layout, 12), matching: find.byType(Slidable));
+        expect(find.descendant(of: completed, matching: ui.button('gallery-transfer-12')), findsNothing);
+        final done = find.descendant(of: completed, matching: find.byIcon(Icons.done));
+        await ui.tap(done);
+        await ui.until(() => find.text('Reader 12').evaluate().isNotEmpty);
+        expect((Get.arguments as ReadPageInfo).downloadGallery, same(service.galleryDownloadInfos[12]));
+        expect(tester.takeException(), isNull);
+      } finally {
+        await closeFixture(tester);
+      }
+    }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
     testWidgets('the $layout reading filter shows original pages and protects files when a second window starts reading', (tester) async {
       final ui = _Library(tester);
       Finder tile(int gid) {
@@ -632,7 +705,12 @@ class _Library {
     galleryDownloadService.executor = _HeldExecutor();
     await pumpOperation(tester, galleryDownloadService.resumeDownloadGalleryByGid(21));
     await pumpOperation(tester, localConfigService.write(configKey: ConfigEnum.downloadPageBodyType, value: layout.index.toString()));
-    await tester.pumpWidget(GetMaterialApp(locale: const Locale('en', 'US'), translations: LocaleText(), home: const DownloadPage()));
+    await tester.pumpWidget(GetMaterialApp(
+      locale: const Locale('en', 'US'),
+      translations: LocaleText(),
+      home: const DownloadPage(),
+      getPages: [GetPage(name: Routes.read, page: () => Scaffold(body: Text('Reader ${(Get.arguments as ReadPageInfo).gid}')))],
+    ));
     await until(() => button('download-status-filter').evaluate().isNotEmpty);
   }
 

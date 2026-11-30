@@ -7,6 +7,7 @@ import 'package:dio/dio.dart';
 import 'package:drift/drift.dart' show Value, driftRuntimeOptions;
 import 'package:executor/executor.dart';
 import 'package:flutter_socks_proxy/socks_proxy.dart' show createProxyHttpClient;
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart' hide Value;
 import 'package:integral_isolates/integral_isolates.dart';
@@ -16,17 +17,27 @@ import 'package:jhentai/src/database/dao/gallery_dao.dart';
 import 'package:jhentai/src/database/dao/gallery_group_dao.dart';
 import 'package:jhentai/src/database/database.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
+import 'package:jhentai/src/l18n/locale_text.dart';
 import 'package:jhentai/src/model/gallery.dart';
+import 'package:jhentai/src/model/jh_layout.dart';
 import 'package:jhentai/src/model/gallery_image.dart';
 import 'package:jhentai/src/model/gallery_url.dart';
 import 'package:jhentai/src/network/eh_cache_manager.dart';
 import 'package:jhentai/src/network/eh_request.dart';
+import 'package:jhentai/src/pages/details/details_page.dart';
+import 'package:jhentai/src/pages/details/details_page_logic.dart';
+import 'package:jhentai/src/pages/setting/download/setting_download_page.dart';
+import 'package:jhentai/src/routes/routes.dart';
+import 'package:jhentai/src/service/archive_download_service.dart';
 import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
 import 'package:jhentai/src/service/isolate_service.dart';
 import 'package:jhentai/src/service/local_config_service.dart';
 import 'package:jhentai/src/service/log.dart';
 import 'package:jhentai/src/service/path_service.dart';
+import 'package:jhentai/src/setting/advanced_setting.dart';
 import 'package:jhentai/src/setting/download_setting.dart';
+import 'package:jhentai/src/setting/style_setting.dart';
+import 'package:jhentai/src/setting/user_setting.dart';
 import 'package:jhentai/src/setting/network_setting.dart';
 import 'package:jhentai/src/utils/eh_executor.dart';
 import 'package:jhentai/src/utils/eh_spider_parser.dart';
@@ -34,6 +45,7 @@ import 'package:path/path.dart';
 import 'package:system_network_proxy_platform_interface/system_network_proxy_platform_interface.dart';
 
 import 'fixtures/linked_gallery_pages.dart';
+import 'fixtures/pump_io.dart';
 
 typedef _Status = GallerySelectionEnqueueStatus;
 typedef _Lookup = ({List<({int gid, String token})> list, CancelToken? token, Completer<List<Object?>> response});
@@ -292,6 +304,95 @@ void main() {
     expect(entry.gallery.pageCount, 2);
     expect(entry.gallery.groupName, 'Details group');
   });
+
+  testWidgets('download settings and successive detail dialogs remember only committed groups and handle a removed choice', (tester) async {
+    final savedService = galleryDownloadService;
+    final savedLayout = styleSetting.actualLayout;
+    final savedUser = userSetting;
+    final savedNoImage = advancedSetting.inNoImageMode.value;
+    galleryDownloadService = fixture.service;
+    Get.put<ArchiveDownloadService>(archiveDownloadService, permanent: true);
+    styleSetting.actualLayout = LayoutMode.mobileV2;
+    advancedSetting.inNoImageMode.value = true;
+    userSetting = UserSetting()..ipbMemberId.value = 1;
+    addTearDown(() {
+      galleryDownloadService = savedService;
+      styleSetting.actualLayout = savedLayout;
+      userSetting = savedUser;
+      advancedSetting.inNoImageMode.value = savedNoImage;
+    });
+    Future<void> frames() async {
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump();
+    }
+    Future<void> tap(String text) async {
+      final button = find.text(text);
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await frames();
+    }
+    final field = find.byType(TextField);
+    String chosen() => tester.widget<TextField>(field).controller!.text;
+    Future<void> detail(int gid) async {
+      final gallery = _gallery(gid, pages: 2);
+      final info = EHSpiderParser.detailPage2GalleryAndDetailAndApikey(Headers(), detailPageHtml(gallery.galleryUrl, pages: 2));
+      unawaited(Get.toNamed<void>(Routes.details, arguments: DetailsPageArgument(gallery: gallery, galleryUrl: gallery.galleryUrl, detailsPageInfo: info)));
+      await frames();
+      await tap('download'.tr);
+    }
+    Future<void> closeDetail() async {
+      Get.back<void>();
+      await frames();
+    }
+    try {
+      await tester.pumpWidget(GetMaterialApp(
+        locale: const Locale('en', 'US'), translations: LocaleText(), home: const SettingDownloadPage(),
+        getPages: [GetPage(name: Routes.details, page: DetailsPage.new)],
+      ));
+      await frames();
+      await tap('defaultGalleryGroup'.tr);
+      await tap('fixedGalleryGroup'.tr);
+      await tester.enterText(field, 'Fixed');
+      await tap('OK'.tr);
+      expect(downloadSetting.galleryDownloadGroupMode, GalleryDownloadGroupMode.fixed);
+      await tap('defaultGalleryGroup'.tr);
+      await tap('lastUsedGalleryGroup'.tr);
+      expect(downloadSetting.galleryDownloadGroupMode, GalleryDownloadGroupMode.lastUsed);
+      await detail(151);
+      expect(chosen(), 'default'.tr);
+      await tester.enterText(field, 'Cancelled');
+      await tap('cancel'.tr);
+      expect(downloadSetting.lastGalleryDownloadGroup, isNull);
+      expect(await pumpOperation(tester, GalleryDao.containsGallery(151)), isFalse);
+      await tap('download'.tr);
+      await tester.enterText(field, 'First shelf');
+      await tester.tap(find.byType(Checkbox));
+      await tap('OK'.tr);
+      await pumpUntil(tester, () => downloadSetting.lastGalleryDownloadGroup == 'First shelf');
+      expect((await pumpOperation(tester, GalleryDao.selectGallery(151)))!.downloadOriginalImage, isTrue);
+      await closeDetail();
+      await detail(152);
+      expect(chosen(), 'First shelf');
+      await tester.enterText(field, 'Second shelf');
+      await tap('OK'.tr);
+      await pumpUntil(tester, () => downloadSetting.lastGalleryDownloadGroup == 'Second shelf');
+      await closeDetail();
+      await detail(153);
+      expect(chosen(), 'Second shelf');
+      await pumpOperation(tester, fixture.service.updateGroup(fixture.service.galleryDownloadInfos[152]!, 'First shelf'));
+      await pumpOperation(tester, fixture.service.deleteGroup('Second shelf'));
+      await tap('OK'.tr);
+      await pumpUntil(tester, () => downloadSetting.lastGalleryDownloadGroup == 'default'.tr);
+      expect((await pumpOperation(tester, GalleryDao.selectGallery(153)))!.groupName, 'default'.tr);
+      expect(fixture.service.allGroups, isNot(contains('Second shelf')));
+      expect(downloadSetting.defaultGalleryGroup.value, 'Fixed');
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await pumpOperation(tester, fixture.close());
+      await tester.pump(const Duration(seconds: 6));
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
   test('the last confirmed ordinary group persists independently of sorting and stale choices fall back without recreating a group', () async {
     await downloadSetting.saveDefaultGalleryGroup('Fixed setting');
@@ -631,7 +732,12 @@ class _Fixture {
     }
   }
 
+  bool _closed = false;
   Future<void> close() async {
+    if (_closed) {
+      return;
+    }
+    _closed = true;
     await service.shutdown();
     await network.lookups.close();
     await appDb.close();

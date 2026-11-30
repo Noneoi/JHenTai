@@ -400,7 +400,7 @@ class DownloadSearchLogic extends GetxController with UpdateGlobalGalleryStatusL
     state.galleries.remove(gallery);
     await galleryDownloadService.deleteGalleryByGid(gallery.gid);
     update([bodyId]);
-    updateGlobalGalleryStatus();
+    updateGalleryDownloadBadges();
   }
 
   Future<void> handleChangeArchiveGroup(ArchiveSearchVO archive) async {
@@ -437,6 +437,6 @@ class DownloadSearchLogic extends GetxController with UpdateGlobalGalleryStatusL
     state.archives.remove(archive);
     await archiveDownloadService.deleteArchive(archive.gid);
     update([bodyId]);
-    updateGlobalGalleryStatus();
+    updateGalleryDownloadBadges();
   }
 }

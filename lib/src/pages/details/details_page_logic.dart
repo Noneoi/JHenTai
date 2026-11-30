@@ -471,7 +471,7 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
       );
       final submission = await galleryDownloadService.downloadGallery(galleryDownloadRequest, confirmedGroup: choices.confirm(result.group));
       if (submission.status == GalleryEnqueueResult.queued) {
-        updateGlobalGalleryStatus();
+        updateGalleryDownloadBadges();
         toast('${'beginToDownload'.tr}： ${galleryDownloadRequest.gid}', isCenter: false);
       }
       return;
@@ -759,7 +759,7 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
       );
       archiveDownloadService.downloadArchive(archive);
 
-      updateGlobalGalleryStatus();
+      updateGalleryDownloadBadges();
 
       log.info('${'beginToDownloadArchive'.tr}: ${archive.title}');
       toast('${'beginToDownloadArchive'.tr}:  ${archive.title}', isCenter: false);
@@ -953,7 +953,7 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
       await archiveDownloadService.deleteArchive(gid);
     }
 
-    updateGlobalGalleryStatus();
+    updateGalleryDownloadBadges();
   }
 
   void showTagDialog(GalleryTag tag) {

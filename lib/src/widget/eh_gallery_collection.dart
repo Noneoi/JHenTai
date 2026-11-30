@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_list_view/flutter_list_view.dart';
-import 'package:get/get.dart';
 import 'package:jhentai/src/config/ui_config.dart';
 import 'package:jhentai/src/service/archive_download_service.dart';
 import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
@@ -27,6 +26,9 @@ Widget EHGalleryCollection({
   CardContextMenuCallback? handleSecondaryTapCard,
   VoidCallback? handleLoadMore,
 }) {
+  bool hasLegacyDownload(Gallery gallery) =>
+      !UIConfig.isMacOS && (galleryDownloadService.containGallery(gallery.gid) || archiveDownloadService.containArchive(gallery.gid));
+
   Widget _buildGalleryList() {
     /// use FlutterSliverList to [keepPosition] when insert items at top
     return FlutterSliverList(
@@ -47,7 +49,7 @@ Widget EHGalleryCollection({
             child: EHGalleryListCard(
               gallery: galleries[index],
               rank: rankOf?.call(galleries[index]),
-              downloaded: galleryDownloadService.containGallery(galleries[index].gid) || archiveDownloadService.containArchive(galleries[index].gid),
+              downloaded: hasLegacyDownload(galleries[index]),
               listMode: listMode,
               decorateCover: decorateCover,
               handleTapCard: (gallery) => handleTapCard(gallery),
@@ -90,7 +92,7 @@ Widget EHGalleryCollection({
             return EHGalleryWaterFlowCard(
               gallery: galleries[index],
               rank: rankOf?.call(galleries[index]),
-              downloaded: galleryDownloadService.containGallery(galleries[index].gid) || archiveDownloadService.containArchive(galleries[index].gid),
+              downloaded: hasLegacyDownload(galleries[index]),
               listMode: listMode,
               decorateCover: decorateCover,
               handleTapCard: handleTapCard,

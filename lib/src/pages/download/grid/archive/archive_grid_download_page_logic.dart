@@ -57,7 +57,7 @@ class ArchiveGridDownloadPageLogic extends GetxController
       return;
     }
     await archiveDownloadService.deleteArchive(archive.gid).then((_) => super.handleRemoveItem(archive));
-    updateGlobalGalleryStatus();
+    updateGalleryDownloadBadges();
   }
 
   void goToDetailPage(ArchiveDownloadedData archive) {

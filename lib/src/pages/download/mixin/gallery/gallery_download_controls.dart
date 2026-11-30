@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 
+import '../../../../config/ui_config.dart';
 import '../../../../model/gallery_read_progress.dart';
 import '../../../../service/gallery_download/gallery_download_service.dart';
 import '../../../../service/log.dart';
@@ -40,6 +41,106 @@ class GalleryDownloadFocusTarget extends StatelessWidget {
               )),
     );
   }
+}
+
+class GalleryDownloadActivityLabel extends StatelessWidget {
+  const GalleryDownloadActivityLabel({super.key, required this.service, required this.gid, required this.style});
+
+  final GalleryDownloadService service;
+  final int gid;
+  final TextStyle style;
+
+  @override
+  Widget build(BuildContext context) => GetBuilder<GalleryDownloadService>(
+        id: '${service.galleryDownloadActivityId}::$gid',
+        builder: (_) {
+          final label = switch (service.galleryDownloadActivity(gid)) {
+            GalleryDownloadActivity.active => 'galleryActivityActive',
+            GalleryDownloadActivity.waiting => 'galleryActivityWaiting',
+            GalleryDownloadActivity.idle => 'galleryActivityIdle',
+            GalleryDownloadActivity.paused => 'paused',
+            _ => null,
+          };
+          if (label == null) {
+            return const SizedBox.shrink();
+          }
+          return Tooltip(
+            message: label.tr,
+            triggerMode: TooltipTriggerMode.manual,
+            excludeFromSemantics: true,
+            child: Text(label.tr, maxLines: 1, overflow: TextOverflow.ellipsis, style: style),
+          );
+        },
+      );
+}
+
+class GalleryTransferButton extends StatelessWidget {
+  const GalleryTransferButton({super.key, required this.gallery, required this.service, required this.grid, required this.interactive});
+
+  final GalleryDownloadInfo gallery;
+  final GalleryDownloadService service;
+  final bool grid;
+  final bool interactive;
+
+  @override
+  Widget build(BuildContext context) => GetBuilder<GalleryDownloadService>(
+        id: '${service.galleryDownloadActivityId}::${gallery.gid}',
+        builder: (_) {
+          final status = gallery.downloadProgress.downloadStatus;
+          final color = grid ? UIConfig.downloadPageGridTextColor : UIConfig.resumePauseButtonColor(context);
+          if (status == DownloadStatus.downloaded) {
+            return Icon(Icons.done, size: grid ? 24 : 26, color: color, semanticLabel: 'downloaded'.tr);
+          }
+          if (status != DownloadStatus.paused && status != DownloadStatus.downloading) {
+            return Icon(Icons.info_outline, size: grid ? 24 : 26, color: color, semanticLabel: 'galleryDownloadIncomplete'.tr);
+          }
+          final active = service.galleryDownloadActivity(gallery.gid) == GalleryDownloadActivity.active;
+          final paused = status == DownloadStatus.paused;
+          final icon = Icon(paused ? Icons.play_arrow : Icons.pause, size: grid ? 24 : 26, color: color);
+          Widget child = icon;
+          if (active) {
+            final speed = GetBuilder<GalleryDownloadService>(
+              id: '${service.galleryDownloadSpeedComputerId}::${gallery.gid}',
+              builder: (_) => Text(
+                gallery.speedComputer.speed,
+                maxLines: 1,
+                style: TextStyle(
+                  fontSize: grid ? UIConfig.downloadPageGridViewSpeedTextSize : UIConfig.downloadPageCardTextSize,
+                  color: grid ? color : UIConfig.downloadPageCardTextColor(context),
+                ),
+              ),
+            );
+            child = grid ? speed : Column(mainAxisSize: MainAxisSize.min, children: [icon, speed]);
+          }
+          if (!interactive) {
+            return child;
+          }
+          return IconButton(
+            key: ValueKey('gallery-transfer-${gallery.gid}'),
+            tooltip: (paused ? 'resume' : 'pause').tr,
+            style: IconButton.styleFrom(
+              minimumSize: const Size.square(44),
+              visualDensity: VisualDensity.standard,
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            onPressed: () {
+              if (!identical(service.galleryDownloadInfos[gallery.gid], gallery)) {
+                return;
+              }
+              switch (gallery.downloadProgress.downloadStatus) {
+                case DownloadStatus.paused:
+                  service.resumeDownloadGallery(gallery);
+                case DownloadStatus.downloading:
+                  service.pauseDownloadGallery(gallery);
+                default:
+                  break;
+              }
+            },
+            icon: child,
+          );
+        },
+      );
 }
 
 class GalleryDownloadFilterBar extends StatelessWidget {

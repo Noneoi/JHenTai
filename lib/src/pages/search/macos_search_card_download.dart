@@ -15,16 +15,25 @@ Widget buildMacosSearchCardCover(Gallery gallery, Widget cover) {
       cover,
       Padding(
         padding: const EdgeInsets.all(4),
-        child: _DownloadButton(key: ValueKey(gallery.gid), gallery: gallery),
+        child: GetBuilder<GalleryDownloadService>(
+          key: ValueKey(gallery.gid),
+          global: false,
+          init: galleryDownloadService,
+          autoRemove: false,
+          id: galleryDownloadService.galleryCountChangedId,
+          filter: (service) => service.containGallery(gallery.gid),
+          builder: (service) => _DownloadButton(gallery: gallery, inDownloads: service.containGallery(gallery.gid)),
+        ),
       ),
     ],
   );
 }
 
 class _DownloadButton extends StatefulWidget {
-  const _DownloadButton({super.key, required this.gallery});
+  const _DownloadButton({required this.gallery, required this.inDownloads});
 
   final Gallery gallery;
+  final bool inDownloads;
 
   @override
   State<_DownloadButton> createState() => _DownloadButtonState();
@@ -36,7 +45,7 @@ class _DownloadButtonState extends State<_DownloadButton> {
   @override
   Widget build(BuildContext context) {
     final gallery = widget.gallery;
-    final inDownloads = galleryDownloadService.containGallery(gallery.gid);
+    final inDownloads = widget.inDownloads;
     final label = _pending
         ? 'addingToDownloads'
         : inDownloads

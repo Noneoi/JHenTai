@@ -1,115 +1,127 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
-import 'package:jhentai/src/extension/get_logic_extension.dart';
 import 'package:jhentai/src/extension/widget_extension.dart';
 import 'package:simple_animations/animation_controller_extension/animation_controller_extension.dart';
 import 'package:simple_animations/animation_mixin/animation_mixin.dart';
 
 import '../config/ui_config.dart';
 
-class EHGroupNameSelectorLogic extends GetxController {}
-
 class EHGroupNameSelector extends StatefulWidget {
   final String? currentGroup;
   final List<String> candidates;
   final ValueChanged<String>? listener;
+  final ValueChanged<String>? onSubmitted;
 
-  const EHGroupNameSelector({Key? key, this.currentGroup, required this.candidates, this.listener}) : super(key: key);
+  const EHGroupNameSelector({Key? key, this.currentGroup, required this.candidates, this.listener, this.onSubmitted}) : super(key: key);
 
   @override
   State<EHGroupNameSelector> createState() => _EHGroupNameSelectorState();
 }
 
 class _EHGroupNameSelectorState extends State<EHGroupNameSelector> {
-  EHGroupNameSelectorLogic logic = EHGroupNameSelectorLogic();
-
-  TextEditingController textEditingController = TextEditingController();
-
-  bool hasSelectedCandidate = false;
-
-  static const String chipsId = 'chipsId';
+  late final TextEditingController textEditingController;
+  late Set<String> candidateNames;
+  String? selectedCandidate;
 
   @override
   void initState() {
-    if (widget.listener != null) {
-      textEditingController.addListener(() {
-        widget.listener!.call(textEditingController.text);
-      });
-    }
-
-    if (widget.currentGroup != null) {
-      textEditingController.text = widget.currentGroup!;
-      _updateSelectedCandidate();
-    }
-
     super.initState();
+    textEditingController = TextEditingController(text: widget.currentGroup);
+    candidateNames = widget.candidates.toSet();
+    selectedCandidate = candidateNames.contains(widget.currentGroup) ? widget.currentGroup : null;
+  }
+
+  @override
+  void didUpdateWidget(EHGroupNameSelector oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.candidates != widget.candidates) {
+      candidateNames = widget.candidates.toSet();
+      selectedCandidate = candidateNames.contains(textEditingController.text) ? textEditingController.text : null;
+    }
   }
 
   @override
   void dispose() {
-    super.dispose();
-
-    logic.dispose();
     textEditingController.dispose();
+    super.dispose();
+  }
+
+  void _changed(String value) {
+    final selected = candidateNames.contains(value) ? value : null;
+    if (selected != selectedCandidate) {
+      setState(() => selectedCandidate = selected);
+    }
+    widget.listener?.call(value);
+  }
+
+  void _choose(String name) {
+    textEditingController.value = TextEditingValue(text: name, selection: TextSelection.collapsed(offset: name.length));
+    _changed(name);
   }
 
   @override
   Widget build(BuildContext context) {
+    final mac = UIConfig.isMacOS;
     return SizedBox(
-      height: UIConfig.groupSelectorHeight,
-      width: UIConfig.groupSelectorWidth,
+      height: mac ? null : UIConfig.groupSelectorHeight,
+      width: mac ? double.infinity : UIConfig.groupSelectorWidth,
       child: Column(
         mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (widget.candidates.isNotEmpty) _buildChipsHint(),
-          if (widget.candidates.isNotEmpty) _buildChips(),
-          _buildTextField().marginOnly(left: 4),
+          if (widget.candidates.isNotEmpty) ...[
+            Container(
+              constraints: const BoxConstraints(minHeight: UIConfig.groupSelectorChipsHintHeight),
+              alignment: AlignmentDirectional.centerStart,
+              padding: const EdgeInsetsDirectional.only(start: 4),
+              child: Text('existingGroup'.tr, style: const TextStyle(fontSize: UIConfig.groupSelectorChipsHintTextSize)),
+            ),
+            if (mac) _buildWrappedChips(context) else _buildHorizontalChips(),
+          ],
+          _buildTextField().marginOnly(left: 4, top: mac ? 8 : 0),
         ],
       ),
     );
   }
 
-  Widget _buildChipsHint() {
-    return Container(
-      height: UIConfig.groupSelectorChipsHintHeight,
-      alignment: Alignment.centerLeft,
-      padding: const EdgeInsets.only(left: 4),
-      child: Text(
-        'existingGroup'.tr,
-        style: TextStyle(fontSize: UIConfig.groupSelectorChipsHintTextSize),
-      ),
-    );
-  }
-
-  Widget _buildChips() {
-    return SizedBox(
-      height: UIConfig.groupSelectorChipsHeight,
-      child: Center(
-        child: GetBuilder<EHGroupNameSelectorLogic>(
-          id: chipsId,
-          global: false,
-          init: logic,
-          builder: (_) => ListView.builder(
-            scrollDirection: Axis.horizontal,
-            padding: EdgeInsets.zero,
-            itemCount: widget.candidates.length,
-            itemBuilder: (context, index) => _chipBuilder(context, index).marginOnly(right: 4),
-          ).enableMouseDrag(withScrollBar: false),
+  Widget _buildWrappedChips(BuildContext context) {
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: (MediaQuery.sizeOf(context).height * 0.3).clamp(64.0, 240.0)),
+      child: SingleChildScrollView(
+        primary: false,
+        child: Wrap(
+          spacing: 5,
+          runSpacing: 4,
+          children: [
+            for (final name in widget.candidates)
+              ChoiceChip(
+                key: ValueKey(name),
+                label: Text(name),
+                labelStyle: TextStyle(fontSize: UIConfig.groupSelectorChipTextSize, color: UIConfig.groupSelectorTextColor(context)),
+                backgroundColor: UIConfig.groupSelectorChipColor(context),
+                selectedColor: UIConfig.groupSelectorSelectedChipColor(context),
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                selected: selectedCandidate == name,
+                onSelected: (_) => _choose(name),
+              ),
+          ],
         ),
       ),
     );
   }
 
-  Widget _chipBuilder(_, int index) {
-    return GroupChip(
-      text: widget.candidates[index],
-      selected: textEditingController.value.text == widget.candidates[index],
-      onTap: () {
-        setState(() {
-          textEditingController.text = widget.candidates[index];
-          _updateSelectedCandidate();
-        });
-      },
+  Widget _buildHorizontalChips() {
+    return SizedBox(
+      height: UIConfig.groupSelectorChipsHeight,
+      child: ListView.builder(
+        scrollDirection: Axis.horizontal,
+        padding: EdgeInsets.zero,
+        itemCount: widget.candidates.length,
+        itemBuilder: (_, index) {
+          final name = widget.candidates[index];
+          return GroupChip(text: name, selected: selectedCandidate == name, onTap: () => _choose(name)).marginOnly(right: 4);
+        },
+      ).enableMouseDrag(withScrollBar: false),
     );
   }
 
@@ -124,20 +136,10 @@ class _EHGroupNameSelectorState extends State<EHGroupNameSelector> {
         ),
         style: const TextStyle(fontSize: UIConfig.groupSelectorTextFieldTextSize),
         controller: textEditingController,
-        onChanged: (value) {
-          bool hasSelectedCandidateBefore = hasSelectedCandidate;
-          _updateSelectedCandidate();
-          bool hasSelectedCandidateAfter = hasSelectedCandidate;
-          if (hasSelectedCandidateBefore != hasSelectedCandidateAfter) {
-            logic.updateSafely([chipsId]);
-          }
-        },
+        onChanged: _changed,
+        onSubmitted: widget.onSubmitted,
       ),
     );
-  }
-
-  void _updateSelectedCandidate() {
-    hasSelectedCandidate = widget.candidates.contains(textEditingController.text);
   }
 }
 

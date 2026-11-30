@@ -289,7 +289,6 @@ class GalleryGridDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
             }
 
             GalleryDownloadProgress downloadProgress = logic.downloadService.galleryDownloadInfos[gallery.gid]!.downloadProgress;
-            GalleryDownloadSpeedComputer speedComputer = logic.downloadService.galleryDownloadInfos[gallery.gid]!.speedComputer;
 
             return Stack(
               children: [
@@ -304,7 +303,27 @@ class GalleryGridDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
                 ),
                 _buildCircularProgressIndicator(gallery, downloadProgress),
                 _buildDownloadProgress(gallery, downloadProgress),
-                _buildActionButton(gallery, downloadProgress, speedComputer),
+                if (usesMacosDownloadSelection) ...[
+                  PositionedDirectional(
+                    top: 4,
+                    start: 4,
+                    end: 4,
+                    child: GalleryDownloadActivityLabel(
+                      service: logic.downloadService,
+                      gid: gallery.gid,
+                      style: const TextStyle(fontSize: UIConfig.downloadPageGridViewInfoTextSize, color: UIConfig.downloadPageGridTextColor),
+                    ),
+                  ),
+                  Center(
+                    child: GalleryTransferButton(
+                      gallery: gallery,
+                      service: logic.downloadService,
+                      grid: true,
+                      interactive: !inEditMode && !state.inMultiSelectMode,
+                    ),
+                  ),
+                ] else
+                  _buildActionButton(gallery, downloadProgress, gallery.speedComputer),
                 if (state.selectedGids.contains(gallery.gid)) _buildSelectedIcon(),
               ],
             );

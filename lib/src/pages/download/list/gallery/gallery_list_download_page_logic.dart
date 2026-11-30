@@ -158,7 +158,7 @@ class GalleryListDownloadPageLogic extends GetxController
     }
     if (isInScope()) {
       downloadService.deleteGallery(gallery, deleteImages: deleteImages);
-      updateGlobalGalleryStatus();
+      updateGalleryDownloadBadges();
     }
   }
 

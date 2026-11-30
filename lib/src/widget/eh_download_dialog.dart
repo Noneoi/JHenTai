@@ -1,8 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/config/ui_config.dart';
-import 'package:jhentai/src/setting/download_setting.dart';
-import 'package:jhentai/src/utils/route_util.dart';
 import 'package:jhentai/src/utils/toast_util.dart';
 
 import 'eh_group_name_selector.dart';
@@ -41,6 +39,9 @@ class _EHDownloadDialogState extends State<EHDownloadDialog> {
     group = widget.currentGroup ?? widget.candidates.firstOrNull ?? 'default'.tr;
     final validGroups = widget.candidates.toSet();
     candidates = <String>{...widget.preferredGroups.where(validGroups.contains), group, ...widget.candidates}.toList();
+    if (!UIConfig.isMacOS && widget.currentGroup == null) {
+      group = 'default'.tr;
+    }
     downloadOriginalImage = widget.downloadOriginalImage;
   }
 
@@ -48,26 +49,30 @@ class _EHDownloadDialogState extends State<EHDownloadDialog> {
   Widget build(BuildContext context) {
     return AlertDialog(
       title: Text(widget.title),
+      scrollable: UIConfig.isMacOS,
+      insetPadding: EdgeInsets.symmetric(horizontal: UIConfig.isMacOS ? 16 : 40, vertical: 24),
       contentPadding: const EdgeInsets.only(left: 24, right: 24, bottom: 12, top: 24),
       actionsPadding: const EdgeInsets.only(left: 24, right: 20, bottom: 12),
       content: _buildBody(),
       actions: [
-        TextButton(onPressed: backRoute, child: Text('cancel'.tr)),
+        TextButton(onPressed: () => Navigator.pop(context), child: Text('cancel'.tr)),
         TextButton(
-          onPressed: () {
-            if (group.isEmpty) {
-              toast('invalid'.tr);
-              backRoute();
-              return;
-            }
-            backRoute(
-              result: (group: group, downloadOriginalImage: downloadOriginalImage),
-            );
-          },
+          onPressed: _confirm,
           child: Text('OK'.tr),
         ),
       ],
     );
+  }
+
+  void _confirm() {
+    if (group.trim().isEmpty) {
+      toast('invalid'.tr);
+      if (!UIConfig.isMacOS) {
+        Navigator.pop(context);
+      }
+      return;
+    }
+    Navigator.pop(context, (group: group, downloadOriginalImage: downloadOriginalImage));
   }
 
   Widget _buildBody() {
@@ -77,9 +82,10 @@ class _EHDownloadDialogState extends State<EHDownloadDialog> {
         mainAxisSize: MainAxisSize.min,
         children: [
           EHGroupNameSelector(
-            currentGroup: widget.currentGroup ?? 'default'.tr,
+            currentGroup: group,
             candidates: candidates,
             listener: (g) => group = g,
+            onSubmitted: UIConfig.isMacOS ? (_) => _confirm() : null,
           ),
           if (widget.showDownloadOriginalImageCheckBox) _buildDownloadOriginalImageCheckBox().marginOnly(top: 16),
         ],
@@ -88,6 +94,16 @@ class _EHDownloadDialogState extends State<EHDownloadDialog> {
   }
 
   Widget _buildDownloadOriginalImageCheckBox() {
+    if (UIConfig.isMacOS) {
+      return CheckboxListTile(
+        contentPadding: EdgeInsets.zero,
+        title: Text('downloadOriginalImage'.tr, style: const TextStyle(fontSize: UIConfig.groupDialogCheckBoxTextSize)),
+        subtitle: Text('originalImageQuotaHint'.tr),
+        value: downloadOriginalImage,
+        activeColor: UIConfig.groupDialogCheckBoxColor(context),
+        onChanged: (value) => setState(() => downloadOriginalImage = value ?? false),
+      );
+    }
     return SizedBox(
       height: UIConfig.downloadDialogCheckBoxHeight,
       width: UIConfig.downloadDialogWidth,

@@ -16,6 +16,7 @@ import 'package:waterfall_flow/waterfall_flow.dart';
 import '../consts/locale_consts.dart';
 import '../utils/date_util.dart';
 import 'eh_image.dart';
+import 'gallery_library_badges.dart';
 import 'eh_tag.dart';
 import 'eh_gallery_category_tag.dart';
 import '../service/read_progress_service.dart';
@@ -221,7 +222,10 @@ class EHGalleryListCard extends StatelessWidget {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 if (gallery.pageCount != null) _buildReadingProgress(context).marginOnly(right: 8),
-                if (downloaded) _buildDownloadIcon(context).marginOnly(right: 4),
+                if (UIConfig.isMacOS)
+                  GalleryLibraryBadges(key: ValueKey(gallery.gid), gid: gallery.gid, color: UIConfig.galleryCardTextColor(context))
+                else if (downloaded)
+                  _buildDownloadIcon(context).marginOnly(right: 4),
                 if (gallery.isFavorite) _buildFavoriteIcon().marginOnly(right: 4),
                 if (gallery.language != null) _buildLanguage(context).marginOnly(right: 4),
                 if (gallery.pageCount != null) _buildPageCount(context),

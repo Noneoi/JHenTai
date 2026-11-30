@@ -15,7 +15,6 @@ import '../../../database/database.dart';
 import '../../../model/gallery_tag.dart';
 import '../../../model/search_history.dart';
 import '../../../routes/routes.dart';
-import '../../../service/gallery_download/gallery_download_service.dart';
 import '../../../service/search_history_service.dart';
 import '../../../service/tag_translation_service.dart';
 import '../../../utils/route_util.dart';
@@ -45,20 +44,6 @@ mixin SearchPageMixin<L extends SearchPageLogicMixin, S extends SearchPageStateM
     }
     // Keep download feedback with these results, including in a split-view search pane.
     return ScaffoldMessenger(child: Scaffold(backgroundColor: Colors.transparent, body: results));
-  }
-
-  @override
-  Widget buildGalleryCollection(BuildContext context) {
-    if (!_showCardDownloads) {
-      return super.buildGalleryCollection(context);
-    }
-    return GetBuilder<GalleryDownloadService>(
-      init: galleryDownloadService,
-      global: false,
-      autoRemove: false,
-      id: galleryDownloadService.galleryCountChangedId,
-      builder: (_) => super.buildGalleryCollection(context),
-    );
   }
 
   List<Widget> buildActionButtons({VisualDensity? visualDensity, double? compactSize, double? spacing}) {

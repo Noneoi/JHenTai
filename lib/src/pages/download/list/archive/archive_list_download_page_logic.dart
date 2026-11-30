@@ -82,7 +82,7 @@ class ArchiveListDownloadPageLogic extends GetxController
     state.groupedListController.removeElement(archive).then((_) async {
       state.selectedGids.remove(archive.gid);
       await archiveDownloadService.deleteArchive(archive.gid);
-      updateGlobalGalleryStatus();
+      updateGalleryDownloadBadges();
     });
   }
 
