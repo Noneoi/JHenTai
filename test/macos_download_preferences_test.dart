@@ -1,11 +1,13 @@
 import 'dart:io';
 
 import 'package:dio/dio.dart' show CancelToken, Options;
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
+import 'package:jhentai/src/config/ui_config.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
 import 'package:jhentai/src/l18n/locale_text.dart';
 import 'package:jhentai/src/model/gallery_archive.dart';
@@ -92,23 +94,114 @@ void main() {
       await tester.ensureVisible(chip('Shelf 39'));
       await tester.pumpAndSettle();
       expect(tester.state<ScrollableState>(scroll).position.pixels, greaterThan(0));
+      final unchanged = tester.widget<ChoiceChip>(chip('Shelf 0'));
       Focus.of(tester.element(find.text('Shelf 39'))).requestFocus();
       await tester.pump();
       await tester.sendKeyEvent(LogicalKeyboardKey.space);
       await tester.pumpAndSettle();
       expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, 'Shelf 39');
+      expect(tester.widget<ChoiceChip>(chip(long)).selected, isFalse);
       await tester.ensureVisible(find.byType(Checkbox));
       await tester.tap(find.byType(Checkbox));
       await tester.pumpAndSettle();
       expect(find.text('originalImageQuotaHint'.tr), findsOneWidget);
       expect('originalImageQuotaHint'.tr, isNot('originalImageQuotaHint'));
+      expect(tester.widget<ChoiceChip>(chip('Shelf 39')).selected, isTrue);
+      expect(tester.widget<ChoiceChip>(chip('Shelf 0')), same(unchanged));
+      await tester.enterText(find.byType(TextField), 'Shelf 0');
+      await tester.pump();
+      expect(tester.widget<ChoiceChip>(chip('Shelf 0')).selected, isTrue);
       await tester.enterText(find.byType(TextField), 'New shelf');
+      await tester.pump();
+      expect(tester.widgetList<ChoiceChip>(chips).where((chip) => chip.selected), isEmpty);
       await tester.testTextInput.receiveAction(TextInputAction.done);
       await tester.pumpAndSettle();
       expect(result, (group: 'New shelf', downloadOriginalImage: true));
       expect(tester.takeException(), isNull);
     }, variant: mac);
   }
+
+  testWidgets('wrapped groups follow the edited list, current listener and theme without losing the input', (tester) async {
+    var names = ['Alpha', 'Beta', 'South'];
+    final first = <String>[];
+    final next = <String>[];
+    final light = ThemeData.light();
+    final dark = ThemeData.dark();
+    Future<void> show(ValueChanged<String> listener, {bool compact = false}) async {
+      await tester.pumpWidget(MaterialApp(
+        theme: compact ? dark : light,
+        home: Scaffold(
+          body: Directionality(
+            textDirection: compact ? TextDirection.rtl : TextDirection.ltr,
+            child: SizedBox(
+              width: compact ? 160 : 280,
+              child: EHGroupNameSelector(
+                currentGroup: 'Alpha',
+                candidates: names,
+                listener: listener,
+                onSubmitted: (value) => listener('Submitted $value'),
+              ),
+            ),
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+    }
+
+    Finder byName(String name) => find.byKey(ValueKey(name));
+    ChoiceChip chip(String name) => tester.widget<ChoiceChip>(byName(name));
+    final field = find.byType(TextField);
+    await show(first.add);
+    final south = chip('South');
+    await tester.tap(byName('Beta'), kind: PointerDeviceKind.mouse);
+    await tester.pumpAndSettle();
+    expect(first, ['Beta']);
+    expect(chip('Beta').selected, isTrue);
+    expect(tester.getSemantics(byName('Beta')).flagsCollection.isSelected.toBoolOrNull(), isTrue);
+    expect(chip('South'), same(south));
+
+    names = ['South', 'Beta', 'Alpha'];
+    await show(next.add);
+    expect(tester.widgetList<ChoiceChip>(find.byType(ChoiceChip)).map((c) => (c.label as Text).data), names);
+    expect(chip('South'), same(south));
+    await tester.tap(byName('South'), kind: PointerDeviceKind.mouse);
+    await tester.pumpAndSettle();
+    expect(first, ['Beta']);
+    expect(next, ['South']);
+    expect(tester.widget<TextField>(field).controller!.selection, const TextSelection.collapsed(offset: 5));
+
+    names[0] = 'North';
+    await show(next.add);
+    expect(byName('South'), findsNothing);
+    expect(tester.widget<TextField>(field).controller!.text, 'South');
+    expect(tester.widgetList<ChoiceChip>(find.byType(ChoiceChip)).where((c) => c.selected), isEmpty);
+    await tester.enterText(field, 'North');
+    await tester.pumpAndSettle();
+    expect(chip('North').selected, isTrue);
+    final input = tester.widget<TextField>(field).controller!.value;
+    final color = chip('Alpha').backgroundColor;
+    await show(next.add, compact: true);
+    expect(chip('Alpha').backgroundColor, isNot(color));
+    final context = tester.element(byName('Alpha'));
+    expect(chip('Alpha').backgroundColor, UIConfig.groupSelectorChipColor(context));
+    expect(chip('North').selectedColor, UIConfig.groupSelectorSelectedChipColor(context));
+    expect(chip('North').labelStyle!.color, UIConfig.groupSelectorTextColor(context));
+    expect(chip('North').selected, isTrue);
+    expect(tester.widget<EditableText>(find.byType(EditableText)).focusNode.hasFocus, isTrue);
+    expect(tester.widget<TextField>(field).controller!.value, input);
+    expect(next, ['South', 'North']);
+
+    await tester.enterText(field, 'Custom');
+    await tester.pumpAndSettle();
+    names.add('Custom');
+    await show(next.add, compact: true);
+    expect(chip('Custom').selected, isTrue);
+    expect(tester.getSemantics(byName('North')).flagsCollection.isSelected.toBoolOrNull(), isFalse);
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(next, ['South', 'North', 'Custom', 'Submitted Custom']);
+    expect(first, ['Beta']);
+  }, variant: mac);
 
   testWidgets('archive creation uses the same wrapped group picker and keeps its download actions reachable', (tester) async {
     final old = ehRequest;

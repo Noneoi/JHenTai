@@ -20,24 +20,32 @@ class EHGroupNameSelector extends StatefulWidget {
 
 class _EHGroupNameSelectorState extends State<EHGroupNameSelector> {
   late final TextEditingController textEditingController;
-  late Set<String> candidateNames;
-  String? selectedCandidate;
+  Set<String>? _candidateNames;
+  String? _chipToSelect;
+  final _wrappedChips = <String, ChoiceChip>{};
+
+  Set<String> get _names => _candidateNames ??= widget.candidates.toSet();
 
   @override
   void initState() {
     super.initState();
     textEditingController = TextEditingController(text: widget.currentGroup);
-    candidateNames = widget.candidates.toSet();
-    selectedCandidate = candidateNames.contains(widget.currentGroup) ? widget.currentGroup : null;
+    _chipToSelect = widget.currentGroup;
   }
 
   @override
   void didUpdateWidget(EHGroupNameSelector oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.candidates != widget.candidates) {
-      candidateNames = widget.candidates.toSet();
-      selectedCandidate = candidateNames.contains(textEditingController.text) ? textEditingController.text : null;
-    }
+    // The same list can be edited to include a name the user already typed.
+    _candidateNames = null;
+    _chipToSelect = textEditingController.text;
+    _wrappedChips.removeWhere((name, _) => !_names.contains(name));
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _wrappedChips.clear();
   }
 
   @override
@@ -47,9 +55,8 @@ class _EHGroupNameSelectorState extends State<EHGroupNameSelector> {
   }
 
   void _changed(String value) {
-    final selected = candidateNames.contains(value) ? value : null;
-    if (selected != selectedCandidate) {
-      setState(() => selectedCandidate = selected);
+    if (value != _chipToSelect && (_names.contains(value) || _names.contains(_chipToSelect))) {
+      setState(() => _chipToSelect = value);
     }
     widget.listener?.call(value);
   }
@@ -92,21 +99,27 @@ class _EHGroupNameSelectorState extends State<EHGroupNameSelector> {
         child: Wrap(
           spacing: 5,
           runSpacing: 4,
-          children: [
-            for (final name in widget.candidates)
-              ChoiceChip(
-                key: ValueKey(name),
-                label: Text(name),
-                labelStyle: TextStyle(fontSize: UIConfig.groupSelectorChipTextSize, color: UIConfig.groupSelectorTextColor(context)),
-                backgroundColor: UIConfig.groupSelectorChipColor(context),
-                selectedColor: UIConfig.groupSelectorSelectedChipColor(context),
-                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                selected: selectedCandidate == name,
-                onSelected: (_) => _choose(name),
-              ),
-          ],
+          children: [for (final name in widget.candidates) _wrappedChip(name)],
         ),
       ),
+    );
+  }
+
+  ChoiceChip _wrappedChip(String name) {
+    final selected = _chipToSelect == name;
+    final chip = _wrappedChips[name];
+    if (chip != null && chip.selected == selected) {
+      return chip;
+    }
+    return _wrappedChips[name] = ChoiceChip(
+      key: ValueKey(name),
+      label: Text(name),
+      labelStyle: TextStyle(fontSize: UIConfig.groupSelectorChipTextSize, color: UIConfig.groupSelectorTextColor(context)),
+      backgroundColor: UIConfig.groupSelectorChipColor(context),
+      selectedColor: UIConfig.groupSelectorSelectedChipColor(context),
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      selected: selected,
+      onSelected: (_) => _choose(name),
     );
   }
 
@@ -119,7 +132,7 @@ class _EHGroupNameSelectorState extends State<EHGroupNameSelector> {
         itemCount: widget.candidates.length,
         itemBuilder: (_, index) {
           final name = widget.candidates[index];
-          return GroupChip(text: name, selected: selectedCandidate == name, onTap: () => _choose(name)).marginOnly(right: 4);
+          return GroupChip(text: name, selected: _chipToSelect == name, onTap: () => _choose(name)).marginOnly(right: 4);
         },
       ).enableMouseDrag(withScrollBar: false),
     );
