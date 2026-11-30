@@ -10,12 +10,28 @@ class GalleryUrl {
   const GalleryUrl({required this.isEH, required this.gid, required this.token}) : assert(token.length == 10);
 
   static final _tokenPattern = RegExp(r'^[a-z0-9]{10}$');
+  static final _urlPattern = RegExp(r'https://e([-x])hentai\.org/g/(\d+)/([a-z0-9]{10})');
 
   static bool isValidToken(String token) => _tokenPattern.hasMatch(token);
 
-  static GalleryUrl? tryParse(String url) {
-    RegExp regExp = RegExp(r'https://e([-x])hentai\.org/g/(\d+)/([a-z0-9]{10})');
-    Match? match = regExp.firstMatch(url);
+  static GalleryUrl? tryParse(String url) => _tryParseMatch(_urlPattern.firstMatch(url));
+
+  /// Parses a complete HTTPS gallery address, discarding its query and fragment.
+  static GalleryUrl? tryParseAddress(String address) {
+    final uri = Uri.tryParse(address);
+    if (uri == null || uri.scheme != 'https') {
+      return null;
+    }
+    final location = '${uri.scheme}://${uri.authority}${uri.path}';
+    final match = _urlPattern.matchAsPrefix(location);
+    if (match == null || (match.end != location.length && location.substring(match.end) != '/')) {
+      return null;
+    }
+    final gallery = _tryParseMatch(match);
+    return gallery != null && gallery.gid > 0 ? gallery : null;
+  }
+
+  static GalleryUrl? _tryParseMatch(Match? match) {
     if (match == null) {
       return null;
     }
@@ -32,8 +48,7 @@ class GalleryUrl {
   }
 
   static GalleryUrl parse(String url) {
-    RegExp regExp = RegExp(r'https://e([-x])hentai\.org/g/(\d+)/([a-z0-9]{10})');
-    Match? match = regExp.firstMatch(url);
+    final match = _urlPattern.firstMatch(url);
     if (match == null) {
       throw InternalException(message: 'Parse gallery url failed, url:$url');
     }
