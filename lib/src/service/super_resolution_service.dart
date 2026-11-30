@@ -562,6 +562,7 @@ class SuperResolutionService extends GetxController with JHLifeCircleBeanErrorCa
     } on Exception catch (e) {
       log.error('copy super resolution image failed', e);
       log.uploadError(e);
+      return;
     }
 
     newGallerySuperResolutionInfo.imageStatuses[newImageSerialNo] = SuperResolutionStatus.success;

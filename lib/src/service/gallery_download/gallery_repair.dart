@@ -64,13 +64,15 @@ class _RepairPageAlreadyPresent implements Exception {
 
 class _RepairScope {
   final GalleryDownloadInfo gallery;
+  final GalleryDownloadRun run;
   final String root;
   final int pathRevision;
   final int galleryRevision;
   final bool originals;
 
   _RepairScope(this.gallery, this.root, this.pathRevision)
-      : galleryRevision = gallery._repairRevision,
+      : run = gallery._downloadRun,
+        galleryRevision = gallery._repairRevision,
         originals = gallery.downloadOriginalImage;
 
   String get book => jsonEncode([gallery.gid, gallery.token, gallery.pageCount, gallery.insertTime, originals]);
@@ -157,7 +159,7 @@ class _GalleryRepair {
       gallery.downloadProgress.downloadStatus == DownloadStatus.downloaded;
 
   bool _isBusy(GalleryDownloadInfo gallery) =>
-      _pathChanges != 0 || _active.containsKey(gallery.gid) || _service._queueMutations.containsKey(gallery.gid) || gallery.tasks.isNotEmpty;
+      _pathChanges != 0 || _active.containsKey(gallery.gid) || _service._queueMutations.containsKey(gallery.gid) || gallery._downloadWork != null;
 
   void _requireCurrent(_RepairScope scope) {
     final gallery = scope.gallery;
@@ -165,9 +167,10 @@ class _GalleryRepair {
         _pathChanges != 0 ||
         downloadSetting.downloadPath.value != scope.root ||
         _pathRevision != scope.pathRevision ||
+        gallery._downloadRun != scope.run ||
         gallery._repairRevision != scope.galleryRevision ||
         gallery.downloadOriginalImage != scope.originals ||
-        gallery.tasks.isNotEmpty) {
+        gallery._downloadWork != null) {
       throw const _RepairTaskChanged();
     }
   }
@@ -214,7 +217,7 @@ class _GalleryRepair {
   Future<_RepairScan> _scan(_RepairScope scope, {_RepairDirectoryId? expected}) async {
     _requireCurrent(scope);
     final gallery = scope.gallery;
-    final row = await GalleryDao.selectGallery(gallery.gid, taskId: gallery._databaseTaskId);
+    final row = await GalleryDao.selectGalleryForRun(gallery.gid, scope.run);
     _requireCurrentRow(scope, row);
     final records = await GalleryImageDao.selectImagesByGalleryId(gallery.gid);
     _requireCurrent(scope);
@@ -439,7 +442,7 @@ class _GalleryRepair {
       bool metadataPublished = false;
       try {
         directory.lock(exclusive: true);
-        final galleryRow = await GalleryDao.selectGallery(gallery.gid, taskId: gallery._databaseTaskId);
+        final galleryRow = await GalleryDao.selectGalleryForRun(gallery.gid, scope.run);
         _requireCurrentRow(scope, galleryRow);
         final rows = await GalleryImageDao.selectImagesByGalleryId(gallery.gid);
         _requireCurrent(scope);
@@ -473,7 +476,7 @@ class _GalleryRepair {
         }
         try {
           await appDb.transaction(() async {
-            final current = await GalleryDao.selectGallery(gallery.gid, taskId: gallery._databaseTaskId);
+            final current = await GalleryDao.selectGalleryForRun(gallery.gid, scope.run);
             _requireCurrentRow(scope, current);
             if (current != galleryRow) {
               throw const _RepairTaskChanged();

@@ -14,6 +14,7 @@ import '../../model/gallery.dart';
 import '../../widget/eh_gallery_collection.dart';
 import '../../widget/eh_gallery_list_card_.dart';
 import '../../widget/loading_state_indicator.dart';
+import 'mac_gallery_download_picker.dart';
 import 'base_page_logic.dart';
 import 'base_page_state.dart';
 
@@ -95,9 +96,12 @@ abstract class BasePage<L extends BasePageLogic, S extends BasePageState> extend
       id: logic.bodyId,
       global: false,
       init: logic,
-      builder: (_) => state.galleries.isEmpty && state.loadingState != LoadingState.idle
-          ? buildCenterStatusIndicator()
-          : buildScrollView([buildPullDownIndicator(), buildGalleryCollection(context), buildLoadMoreIndicator()]),
+      builder: (_) {
+        Widget results(GalleryCardBuilder? decorateCard) => state.galleries.isEmpty && state.loadingState != LoadingState.idle
+            ? buildCenterStatusIndicator()
+            : buildScrollView([buildPullDownIndicator(), buildGalleryCollection(context, decorateCard: decorateCard), buildLoadMoreIndicator()]);
+        return logic.supportsGallerySelection ? MacGalleryDownloadPicker(logic: logic, results: results) : results(null);
+      },
     );
   }
 
@@ -165,11 +169,11 @@ abstract class BasePage<L extends BasePageLogic, S extends BasePageState> extend
     );
   }
 
-  Widget buildGalleryCollection(BuildContext context) {
-    return Obx(() => buildGallerySliver(context, state.galleries, logic.loadMore));
+  Widget buildGalleryCollection(BuildContext context, {GalleryCardBuilder? decorateCard}) {
+    return Obx(() => buildGallerySliver(context, state.galleries, logic.loadMore, decorateCard: decorateCard));
   }
 
-  Widget buildGallerySliver(BuildContext context, List<Gallery> galleries, VoidCallback? handleLoadMore, {int? Function(Gallery)? rankOf}) {
+  Widget buildGallerySliver(BuildContext context, List<Gallery> galleries, VoidCallback? handleLoadMore, {int? Function(Gallery)? rankOf, GalleryCardBuilder? decorateCard}) {
     return EHGalleryCollection(
       key: state.galleryCollectionKey,
       context: context,
@@ -178,7 +182,8 @@ abstract class BasePage<L extends BasePageLogic, S extends BasePageState> extend
       loadingState: state.loadingState,
       rankOf: rankOf,
       handleTapCard: logic.handleTapGalleryCard,
-      decorateCover: decorateGalleryCover,
+      decorateCover: decorateCard == null ? decorateGalleryCover : null,
+      decorateCard: decorateCard,
       handleLongPressCard: (gallery, position) => logic.handleLongPressCard(context, gallery, position: position),
       handleSecondaryTapCard: (gallery, position) => logic.handleSecondaryTapCard(context, gallery, position: position),
       handleLoadMore: handleLoadMore,

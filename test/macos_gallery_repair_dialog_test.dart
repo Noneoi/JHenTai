@@ -382,7 +382,6 @@ GalleryDownloadInfo _book() => GalleryDownloadInfo(
       category: 'Manga',
       pageCount: 2000,
       thumbnailsCountPerPage: 40,
-      tasks: [],
       cancelToken: CancelToken(),
       downloadProgress: GalleryDownloadProgress(curCount: 2000, totalCount: 2000, downloadStatus: DownloadStatus.downloaded),
       imageHrefs: [],

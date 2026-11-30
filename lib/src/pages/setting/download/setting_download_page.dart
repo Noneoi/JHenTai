@@ -19,10 +19,12 @@ import 'package:path/path.dart';
 import '../../../routes/routes.dart';
 import '../../../service/archive_download_service.dart';
 import '../../../service/gallery_download/gallery_download_service.dart';
+import '../../../service/gallery_download/mac_download_notification_service.dart';
 import '../../../service/log.dart';
 import '../../../utils/permission_util.dart';
 import '../../../utils/route_util.dart';
 import '../../../widget/eh_download_dialog.dart';
+import 'macos_download_preferences.dart';
 
 class SettingDownloadPage extends StatefulWidget {
   const SettingDownloadPage({Key? key}) : super(key: key);
@@ -58,11 +60,13 @@ class _SettingDownloadPageState extends State<SettingDownloadPage> {
               _buildExtraGalleryScanPath(),
               if (GetPlatform.isDesktop) _buildSingleImageSavePath(),
               _buildDownloadOriginalImage(),
-              _buildDefaultGalleryGroup(context),
+              if (UIConfig.isMacOS) const MacGalleryGroupPreference() else _buildDefaultGalleryGroup(context),
               _buildPrioritizeRecentGalleryGroups(),
               _buildDefaultArchiveGroup(context),
               _buildArchiveBotSettings(),
+              if (UIConfig.isMacOS) const MacActiveGalleryLimitPreference(),
               _buildDownloadConcurrency(),
+              if (UIConfig.isMacOS && MacDownloadNotificationService.isSupported) const MacDownloadNotificationsPreference(),
               _buildSpeedLimit(context),
               _buildDownloadAllGalleriesOfSamePriority(),
               _buildUseJH2UpdateGallery(),
@@ -121,6 +125,7 @@ class _SettingDownloadPageState extends State<SettingDownloadPage> {
   Widget _buildDownloadOriginalImage() {
     return SwitchListTile(
       title: Text('downloadOriginalImageByDefault'.tr),
+      subtitle: UIConfig.isMacOS ? Text('originalImageQuotaHint'.tr) : null,
       value: downloadSetting.downloadOriginalImageByDefault.value,
       onChanged: (value) {
         if (!userSetting.hasLoggedIn()) {
@@ -184,6 +189,7 @@ class _SettingDownloadPageState extends State<SettingDownloadPage> {
   Widget _buildPrioritizeRecentGalleryGroups() {
     return SwitchListTile(
       title: Text('prioritizeRecentGalleryGroups'.tr),
+      subtitle: UIConfig.isMacOS ? Text('recentGalleryGroupOrderHint'.tr) : null,
       value: downloadSetting.prioritizeRecentGalleryGroups.value,
       onChanged: downloadSetting.savePrioritizeRecentGalleryGroups,
     );

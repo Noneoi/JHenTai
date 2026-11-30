@@ -77,8 +77,11 @@ class _EHArchiveDialogState extends State<EHArchiveDialog> {
   Widget build(BuildContext context) {
     return AlertDialog(
       title: Text('chooseArchive'.tr),
+      scrollable: UIConfig.isMacOS,
+      insetPadding: EdgeInsets.symmetric(horizontal: UIConfig.isMacOS ? 16 : 40, vertical: 24),
       content: SizedBox(
-        height: UIConfig.archiveDialogBodyHeight,
+        width: UIConfig.isMacOS ? UIConfig.downloadDialogWidth : null,
+        height: UIConfig.isMacOS && loadingState == LoadingState.success ? null : UIConfig.archiveDialogBodyHeight,
         child: LoadingStateIndicator(
           loadingState: loadingState,
           errorTapCallback: _getArchiveInfo,
@@ -97,7 +100,7 @@ class _EHArchiveDialogState extends State<EHArchiveDialog> {
         if (!useBot && archive.creditCount != null && archive.gpCount != null)
           EHAsset(gpCount: archive.gpCount!, creditCount: archive.creditCount!).marginOnly(top: 12),
         if (useBot) _buildBalance().marginOnly(top: 12),
-        Expanded(child: _buildButtons().marginOnly(top: 12)),
+        if (UIConfig.isMacOS) _buildButtons().marginOnly(top: 12) else Expanded(child: _buildButtons().marginOnly(top: 12)),
       ],
     );
   }
@@ -112,25 +115,13 @@ class _EHArchiveDialogState extends State<EHArchiveDialog> {
       segments: [
         ButtonSegment(
           value: false,
-          label: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.language_outlined, size: UIConfig.archiveDialogDownloadIconSize),
-              const SizedBox(width: 4),
-              Text('official'.tr),
-            ],
-          ),
+          icon: const Icon(Icons.language_outlined, size: UIConfig.archiveDialogDownloadIconSize),
+          label: Text('official'.tr),
         ),
         ButtonSegment(
           value: true,
-          label: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.smart_toy_outlined, size: UIConfig.archiveDialogDownloadIconSize),
-              const SizedBox(width: 4),
-              Text('archiveBotShort'.tr),
-            ],
-          ),
+          icon: const Icon(Icons.smart_toy_outlined, size: UIConfig.archiveDialogDownloadIconSize),
+          label: Text('archiveBotShort'.tr),
         ),
       ],
       selected: {useBot},
@@ -263,13 +254,10 @@ class _EHArchiveDialogState extends State<EHArchiveDialog> {
   }
 
   Widget _buildButtons() {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-      children: [
-        _buildButtonSet(isOriginal: false),
-        _buildButtonSet(isOriginal: true),
-      ],
-    );
+    final buttons = [_buildButtonSet(isOriginal: false), _buildButtonSet(isOriginal: true)];
+    return UIConfig.isMacOS
+        ? Wrap(alignment: WrapAlignment.spaceEvenly, spacing: 8, runSpacing: 8, children: buttons)
+        : Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: buttons);
   }
 
   Widget _buildButtonSet({required bool isOriginal}) {

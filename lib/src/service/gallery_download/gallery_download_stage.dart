@@ -14,6 +14,9 @@ class _StagedGalleryImage {
   final _RepairFile? _previous;
   final String _name;
   bool _published = false;
+  _RepairStage? _metadataBackup;
+  io.File? _portableMetadataBackup;
+  io.FileStat? _portableMetadataWritten;
 
   _StagedGalleryImage._(this.root, this.destination, this._name, this._file, this._album, this._fd, this._previous);
 
@@ -88,6 +91,18 @@ class _StagedGalleryImage {
     }
   }
 
+  bool get destinationIsUnchanged {
+    final album = _album;
+    try {
+      return album == null || _repairPosix.fileAt(album._fd, path.basename(destination)) == _previous;
+    } on _RepairDiskFailure catch (error) {
+      if (error.unavailable) {
+        return false;
+      }
+      rethrow;
+    }
+  }
+
   void reset() {
     final fd = _fd;
     if (fd != null && (_repairPosix.truncate(fd, 0) != 0 || _repairPosix.seek(fd, 0, 0) < 0)) {
@@ -95,12 +110,58 @@ class _StagedGalleryImage {
     }
   }
 
-  String readAsString() {
+  void _rewind() {
     final fd = _fd;
     if (fd != null && _repairPosix.seek(fd, 0, 0) < 0) {
       throw _repairPosix.failure('rewind temporary gallery image');
     }
+  }
+
+  String readAsString() {
+    _rewind();
     return _file.readAsStringSync();
+  }
+
+  /// Decode just the first frame from the exact file to be published.
+  Future<bool> hasReadableFrame(bool Function() isCurrent) async {
+    ui.ImmutableBuffer? buffer;
+    ui.ImageDescriptor? descriptor;
+    ui.Codec? codec;
+    try {
+      _rewind();
+      buffer = await ui.ImmutableBuffer.fromFilePath(_file.path);
+      if (!isCurrent()) {
+        return false;
+      }
+      descriptor = await ui.ImageDescriptor.encoded(buffer);
+      if (!isCurrent()) {
+        return false;
+      }
+      const maxSide = 64;
+      final width = descriptor.width;
+      final height = descriptor.height;
+      if (width <= 0 || height <= 0) {
+        return false;
+      }
+      final longestSide = math.max(width, height);
+      final scaleTo = math.min(longestSide, maxSide);
+      codec = await descriptor.instantiateCodec(
+        targetWidth: math.max(1, width * scaleTo ~/ longestSide),
+        targetHeight: math.max(1, height * scaleTo ~/ longestSide),
+      );
+      if (!isCurrent()) {
+        return false;
+      }
+      final frame = await codec.getNextFrame();
+      frame.image.dispose();
+      return isCurrent();
+    } on Exception {
+      return false;
+    } finally {
+      codec?.dispose();
+      descriptor?.dispose();
+      buffer?.dispose();
+    }
   }
 
   Future<void> copyFrom(io.File source) async {
@@ -163,6 +224,51 @@ class _StagedGalleryImage {
     return true;
   }
 
+  /// Retain the previous restore file until the user's SQLite edit commits.
+  void backUpMetadata() {
+    final album = _album;
+    if (album != null) {
+      if (_previous != null) {
+        _metadataBackup = album.stage(destination, allowEmpty: true);
+      }
+      return;
+    }
+    final target = io.File(destination);
+    if (target.existsSync()) {
+      final backup = _portableMetadataBackup = io.File('${_file.path}.backup.part');
+      target.copySync(backup.path);
+    }
+    _portableMetadataWritten = _file.statSync();
+  }
+
+  void rollBackMetadata() {
+    if (!_published) {
+      return;
+    }
+    final album = _album;
+    if (album != null) {
+      final written = _repairPosix.file(_fd!, regular: true);
+      if (_repairPosix.fileAt(album._fd, path.basename(destination)) == written) {
+        final backup = _metadataBackup;
+        _metadataBackup = null; // Keep the backup on disk if rollback itself fails.
+        album.replaceMetadata(backup, written);
+      }
+      return;
+    }
+    final target = io.File(destination);
+    final stat = target.statSync();
+    final written = _portableMetadataWritten;
+    if (written == null || stat.type != written.type || stat.size != written.size || stat.modified != written.modified) {
+      return;
+    }
+    if (_portableMetadataBackup case final backup?) {
+      _portableMetadataBackup = null;
+      backup.renameSync(destination);
+    } else {
+      target.deleteSync();
+    }
+  }
+
   void discard() {
     final album = _album;
     try {
@@ -174,6 +280,12 @@ class _StagedGalleryImage {
         } else if (_ownedEntry(album) != null) {
           album._remove(_name);
         }
+      }
+      if (_metadataBackup case final backup?) {
+        album!.discardStage(backup);
+      }
+      if (_portableMetadataBackup case final backup? when backup.existsSync()) {
+        backup.deleteSync();
       }
     } catch (error, stack) {
       log.error('Remove temporary gallery image failed', error, stack);

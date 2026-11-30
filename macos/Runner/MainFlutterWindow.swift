@@ -4,6 +4,7 @@ import window_manager
 
 class MainFlutterWindow: NSWindow {
   private let singleImageSaveDirectory = SingleImageSaveDirectory()
+  private var fullScreenTransition: FullScreenTransition?
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController.init()
@@ -12,6 +13,64 @@ class MainFlutterWindow: NSWindow {
     self.setFrame(windowFrame, display: true)
 
     RegisterGeneratedPlugins(registry: flutterViewController)
+
+    let windowRegistrar = flutterViewController.registrar(forPlugin: "JHenTaiWindow")
+    let windowChannel = FlutterMethodChannel(name: "jhentai/window", binaryMessenger: windowRegistrar.messenger)
+    windowChannel.setMethodCallHandler { [weak self] call, result in
+      guard call.method == "contentSize" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      let readContentSize = { result(MainFlutterWindow.contentSize(of: windowRegistrar.view)) }
+      if let transition = self?.fullScreenTransition {
+        transition.completions.append(readContentSize)
+      } else {
+        readContentSize()
+      }
+    }
+
+    let notifications = GalleryDownloadNotifications.shared
+    let notificationsChannel = FlutterMethodChannel(
+      name: "jhentai/gallery_download_notifications",
+      binaryMessenger: flutterViewController.engine.binaryMessenger
+    )
+    notifications.onOpen = { [weak self] in
+      NSApp.unhide(nil)
+      self?.deminiaturize(nil)
+      self?.makeKeyAndOrderFront(nil)
+      NSApp.activate(ignoringOtherApps: true)
+      notificationsChannel.invokeMethod("openDownloads", arguments: nil)
+    }
+    notificationsChannel.setMethodCallHandler { call, result in
+      switch call.method {
+      case "status", "requestAuthorization":
+        notifications.getStatus(requestPermission: call.method == "requestAuthorization") { result($0) }
+      case "setEnabled":
+        guard let enabled = call.arguments as? Bool else {
+          result(FlutterError(code: "invalid_arguments", message: nil, details: nil))
+          return
+        }
+        notifications.setEnabled(enabled)
+        result(nil)
+      case "takeOpenRequest":
+        result(notifications.takeOpenRequest())
+      case "showSummary":
+        guard let arguments = call.arguments as? [String: Any],
+              let id = arguments["id"] as? String, !id.isEmpty,
+              let completed = arguments["completed"] as? Int, completed >= 0,
+              let failed = arguments["failed"] as? Int, failed >= 0,
+              completed > 0 || failed > 0,
+              let language = arguments["language"] as? String else {
+          result(FlutterError(code: "invalid_arguments", message: nil, details: nil))
+          return
+        }
+        notifications.showSummary(id: id, completed: completed, failed: failed, language: language) { delivery, status in
+          result(["delivery": delivery, "status": status])
+        }
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
 
     let directoryChannel = FlutterMethodChannel(
       name: "jhentai/single_image_save_directory",
@@ -80,9 +139,81 @@ class MainFlutterWindow: NSWindow {
 
     super.awakeFromNib()
   }
+
+  // Match the embedder's integer backing pixels and devicePixelRatio on the rendering view.
+  // NSWindow.frame includes the title bar and can have a different orientation near a square.
+  private static func contentSize(of view: NSView?) -> [Double]? {
+    guard let view = view, let scale = view.layer?.contentsScale, scale > 0 else { return nil }
+    let pixels = view.convertToBacking(view.bounds).size
+    return [Double(Int(pixels.width)) / scale, Double(Int(pixels.height)) / scale]
+  }
+
+  override func toggleFullScreen(_ sender: Any?) {
+    guard fullScreenTransition == nil, isVisible, !isMiniaturized,
+          !collectionBehavior.contains(.fullScreenNone), !collectionBehavior.contains(.fullScreenAuxiliary) else {
+      super.toggleFullScreen(sender)
+      return
+    }
+    let transition = FullScreenTransition(forwardingTo: delegate)
+    fullScreenTransition = transition
+    transition.completions.append { [weak self, weak transition] in
+      if self?.delegate === transition { self?.delegate = transition?.previous }
+      self?.fullScreenTransition = nil
+    }
+    delegate = transition
+    super.toggleFullScreen(sender)
+  }
   
   override public func order(_ place: NSWindow.OrderingMode, relativeTo otherWin: Int) {
       super.order(place, relativeTo: otherWin)
       hiddenWindowAtLaunch()
    }
+}
+
+/// toggleFullScreen returns before the space transition. Keep the window manager's delegate
+/// callbacks intact and release pending viewport reads on success, failure or window closure.
+private final class FullScreenTransition: NSObject, NSWindowDelegate {
+  let previous: NSWindowDelegate?
+  var completions: [() -> Void] = []
+
+  init(forwardingTo previous: NSWindowDelegate?) {
+    self.previous = previous
+  }
+
+  private func finish() {
+    let callbacks = completions
+    completions.removeAll()
+    callbacks.forEach { $0() }
+  }
+
+  override func responds(to selector: Selector!) -> Bool {
+    super.responds(to: selector) || previous?.responds(to: selector) == true
+  }
+
+  override func forwardingTarget(for selector: Selector!) -> Any? { previous }
+
+  func windowDidEnterFullScreen(_ notification: Notification) {
+    previous?.windowDidEnterFullScreen?(notification)
+    finish()
+  }
+
+  func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+    previous?.windowDidFailToEnterFullScreen?(window)
+    finish()
+  }
+
+  func windowDidExitFullScreen(_ notification: Notification) {
+    previous?.windowDidExitFullScreen?(notification)
+    finish()
+  }
+
+  func windowDidFailToExitFullScreen(_ window: NSWindow) {
+    previous?.windowDidFailToExitFullScreen?(window)
+    finish()
+  }
+
+  func windowWillClose(_ notification: Notification) {
+    previous?.windowWillClose?(notification)
+    finish()
+  }
 }

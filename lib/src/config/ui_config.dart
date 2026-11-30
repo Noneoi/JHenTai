@@ -1,6 +1,7 @@
 import 'dart:math';
 
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:jhentai/src/setting/style_setting.dart';
@@ -9,6 +10,8 @@ import 'package:loading_animation_widget/loading_animation_widget.dart';
 import '../utils/screen_size_util.dart';
 
 class UIConfig {
+  static bool get isMacOS => !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
+
   /// common
   static ScrollBehavior scrollBehaviourWithScrollBar = EHScrollBehaviourWithScrollBar().copyWith(
     scrollbars: true,
@@ -545,7 +548,7 @@ class UIConfig {
   static Color loadingStateIndicatorButtonColor(BuildContext context) => Theme.of(context).colorScheme.outline;
 
   /// Download dialog
-  static const double downloadDialogWidth = 230;
+  static double get downloadDialogWidth => isMacOS ? 440 : 230;
   static const double downloadDialogBodyHeight = 140;
   static const double downloadDialogCheckBoxHeight = 20;
 

@@ -439,9 +439,6 @@ mixin GalleryDownloadPageLogicMixin
       }
       return GalleryBatchResult.stale;
     }
-    if (snapshot.action == GalleryBatchAction.delete) {
-      updateGlobalGalleryStatus();
-    }
     return GalleryBatchResult.applied;
   }
 
@@ -785,7 +782,7 @@ mixin GalleryDownloadPageLogicMixin
 
       exitSelectMode();
       await Future.wait(futures);
-      updateGlobalGalleryStatus();
+      updateGalleryDownloadBadges();
     }
   }
 }

@@ -44,6 +44,7 @@ class MobileLayoutPageV2Logic extends GetxController with DoubleTapToRefreshLogi
     hideBottomBarLister?.dispose();
     simpleModeLister?.dispose();
     state.scrollController.dispose();
+    state.selectedHomeRoute.dispose();
     state.ranklistTabSelected.dispose();
   }
 

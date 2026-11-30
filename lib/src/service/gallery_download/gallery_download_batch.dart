@@ -38,7 +38,10 @@ class GalleryBatchDiskScope {
 
   GalleryBatchDiskScope._(this._root, this._pathRevision, this._rootIdentity, this._directories);
 
-  static GalleryBatchDiskScope? capture(String root, int pathRevision, List<GalleryBatchTarget> targets) {
+  static GalleryBatchDiskScope? capture(String root, int pathRevision, List<GalleryBatchTarget> targets) =>
+      _capture(root, pathRevision, targets);
+
+  static GalleryBatchDiskScope? _capture(String root, int pathRevision, List<GalleryBatchTarget> targets, {String? subdirectory}) {
     try {
       final normalizedRoot = path.normalize(root);
       if (io.Platform.isMacOS) {
@@ -52,7 +55,8 @@ class GalleryBatchDiskScope {
         if (path.dirname(original) != normalizedRoot || !path.basename(original).startsWith('${gallery.gid} - ')) {
           return null;
         }
-        directories[gallery.gid] = (path: original, identity: _readBatchDirectory(original));
+        final selected = subdirectory == null ? original : path.join(original, subdirectory);
+        directories[gallery.gid] = (path: selected, identity: _readBatchDirectory(selected));
       }
       return GalleryBatchDiskScope._(normalizedRoot, pathRevision, rootIdentity, directories);
     } on _RepairDiskFailure {
@@ -187,6 +191,9 @@ extension GalleryDownloadBatches on GalleryDownloadService {
       ]);
     }
     final restarted = <GalleryDownloadInfo>[];
+    final batchId = action == GalleryBatchAction.resume || action == GalleryBatchAction.reDownload ? _newNotificationBatch(gids.length) : null;
+    final settledBatches = <String>{};
+    Map<int, GalleryQueueEntry> statusEntries = const {};
     try {
       final committed = await db.transaction(() async {
         try {
@@ -222,6 +229,16 @@ extension GalleryDownloadBatches on GalleryDownloadService {
         }
 
         await _writeBatch(db, action, gids, newGroup: newGroup);
+        if (action == GalleryBatchAction.pause || action == GalleryBatchAction.resume) {
+          statusEntries = entries;
+        }
+        if (action == GalleryBatchAction.pause || action.removesFiles) {
+          final batches = await _settleNotificationMembers(
+            entries.values.map((entry) => (taskId: entry.taskId, attempt: entry.attempt)),
+            GalleryDownloadBatchOutcome.skipped,
+          );
+          settledBatches.addAll(batches.values);
+        }
         if (action == GalleryBatchAction.reDownload) {
           for (final row in rows) {
             final prefixBytes = utf8.encode('${row.gid} - ').length;
@@ -233,6 +250,13 @@ extension GalleryDownloadBatches on GalleryDownloadService {
           }
           final replacements = await _readBatchEntries(db, gids);
           restarted.addAll([for (final gid in gids) _createGalleryInfo(replacements[gid]!, images: List.filled(replacements[gid]!.gallery.pageCount, null))]);
+        }
+        if (batchId != null) {
+          await GalleryDownloadBatchDao.addMembers(db, batchId, [
+            for (final gallery in restarted) gallery._downloadRun,
+            for (final entry in statusEntries.values)
+              if (!entry.everDownloaded) (taskId: entry.taskId, attempt: entry.attempt + 1),
+          ]);
         }
         if (!isCurrent()) {
           // The dialog's selection or download root changed while we awaited SQLite.
@@ -264,8 +288,9 @@ extension GalleryDownloadBatches on GalleryDownloadService {
 
     try {
       onCommitted();
-      await _finishGalleryBatch(action, targets, restarted, newGroup);
+      await _finishGalleryBatch(action, targets, restarted, statusEntries, newGroup);
     } finally {
+      await _publishReadyNotificationBatches(settledBatches);
       await staging?.cleanup();
     }
     return true;
@@ -322,6 +347,7 @@ extension GalleryDownloadBatches on GalleryDownloadService {
     GalleryBatchAction action,
     List<GalleryBatchTarget> targets,
     List<GalleryDownloadInfo> restarted,
+    Map<int, GalleryQueueEntry> statusEntries,
     String? newGroup,
   ) async {
     // Publish every committed status before a slow metadata write can yield
@@ -329,6 +355,10 @@ extension GalleryDownloadBatches on GalleryDownloadService {
     final followUp = <Future<void>>[];
     for (final target in targets) {
       final gallery = target.gallery;
+      if (statusEntries[gallery.gid] case final entry?) {
+        gallery._downloadAttempt = entry.attempt;
+        gallery._everDownloaded = entry.everDownloaded;
+      }
       switch (action) {
         case GalleryBatchAction.pause:
           _pauseGalleryInMemory(gallery);
@@ -338,15 +368,14 @@ extension GalleryDownloadBatches on GalleryDownloadService {
           _resumeGalleryInMemory(gallery);
           _updateImageStatusesInMemory(gallery, DownloadStatus.paused, DownloadStatus.downloading);
           _saveGalleryMetadataInDisk(gallery);
-          followUp.add(_startDownloadTask(gallery));
+          _submitGalleryDownloadTask(gallery);
         case GalleryBatchAction.changeGroup:
           gallery.group = newGroup!;
           _saveGalleryMetadataInDisk(gallery);
         case GalleryBatchAction.delete || GalleryBatchAction.reDownload:
           _repair.invalidate(gallery);
-          _cancelGalleryTasks(gallery);
           superResolutionService.forgetDeletedGallery(gallery.gid);
-          _defaultEnqueues.remove(gallery.gid)?.complete(GalleryEnqueueResult.cancelled);
+          _retirePendingEnqueues(gallery.gid);
           _clearGalleryInfoInMemory(gallery);
       }
     }
@@ -359,9 +388,8 @@ extension GalleryDownloadBatches on GalleryDownloadService {
     }
     for (final gallery in restarted) {
       _registerGalleryInfo(gallery);
-      _submitGalleryDownloadTask(gallery);
+      _queueNewGallery(gallery);
       _saveGalleryMetadataInDisk(gallery);
-      unawaited(_generateComicInfoInDisk(gallery));
     }
     await Future.wait(followUp);
   }
@@ -371,12 +399,22 @@ extension GalleryDownloadBatches on GalleryDownloadService {
 // to take SQLite's writer lock before any confirmation reads a snapshot.
 Future<void> _reserveGalleryQueueWriter(AppDb db) => db.customStatement('UPDATE gallery_queue_identity SET scope_revision = scope_revision WHERE 0');
 
-Future<bool> _hasCurrentDownloadRoot(AppDb db, String expected) async {
+bool _isGalleryQueueBusy(Object error) =>
+    error is SqliteException && (error.resultCode == SqlError.SQLITE_BUSY || error.resultCode == SqlError.SQLITE_LOCKED);
+
+Future<T> _retryGalleryQueueWrite<T>(Future<T> Function() write, {bool Function()? canRetry}) => retry(
+      write,
+      delayFactor: const Duration(milliseconds: 50),
+      maxAttempts: 3,
+      retryIf: (error) => _isGalleryQueueBusy(error) && canRetry?.call() != false,
+    );
+
+Future<bool> _hasCurrentDownloadRoot(AppDb db, String expected, {bool allowUnset = false}) async {
   final config = await (db.select(db.localConfig)
         ..where((row) => row.configKey.equals(ConfigEnum.downloadSetting.key) & row.subConfigKey.equals(LocalConfigService.defaultSubConfigKey)))
       .getSingleOrNull();
   final String? stored = config == null ? null : (jsonDecode(config.value) as Map)['downloadPath'] as String?;
-  return expected == path.normalize(stored ?? downloadSetting.defaultDownloadPath);
+  return (allowUnset && stored == null) || expected == path.normalize(stored ?? downloadSetting.defaultDownloadPath);
 }
 
 Future<Map<int, GalleryQueueEntry>> _readBatchEntries(AppDb db, Iterable<int> gids) async => {
@@ -390,11 +428,12 @@ class _GalleryBatchChanged implements Exception {
 
 class _GalleryRemovalStaging {
   final GalleryBatchDiskScope scope;
+  final String? temporaryParent;
   io.Directory? _temporary;
   _BatchDirectoryIdentity? _temporaryIdentity;
   final _moves = <int, ({String taskId, String original, io.Directory staged, _BatchDirectoryIdentity identity})>{};
 
-  _GalleryRemovalStaging(this.scope);
+  _GalleryRemovalStaging(this.scope, {this.temporaryParent});
 
   void move(GalleryQueueEntry entry) {
     final gid = entry.gallery.gid;
@@ -420,7 +459,7 @@ class _GalleryRemovalStaging {
       }
       // The private parent lives on the same volume. Restore only looks for
       // metadata at the top level of each gallery directory.
-      final temporary = _temporary ??= io.Directory(scope._root).createTempSync('.jhentai-delete-');
+      final temporary = _temporary ??= io.Directory(temporaryParent ?? scope._root).createTempSync('.jhentai-delete-');
       _temporaryIdentity ??= _readBatchDirectory(temporary.path);
       final staged = io.Directory(original).renameSync(path.join(temporary.path, path.basename(original)));
       _moves[gid] = (taskId: entry.taskId, original: original, staged: staged, identity: confirmed.identity);

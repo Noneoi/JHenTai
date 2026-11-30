@@ -60,6 +60,7 @@ void main() {
         await service.pauseDownloadGallery(entry);
         entry.speedComputer.dispose();
       }
+      await service.shutdown();
       await network.lookups.close();
       await appDb.close();
       Get.reset();

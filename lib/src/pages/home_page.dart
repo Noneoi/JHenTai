@@ -7,10 +7,15 @@ import 'package:get/get.dart';
 import 'package:jhentai/src/model/gallery_image_page_url.dart';
 import 'package:jhentai/src/model/gallery_url.dart';
 import 'package:jhentai/src/pages/details/details_page_logic.dart';
+import 'package:jhentai/src/pages/download/download_base_page.dart';
 import 'package:jhentai/src/pages/gallery_image/gallery_image_page_logic.dart';
 import 'package:jhentai/src/pages/layout/desktop/desktop_layout_page.dart';
+import 'package:jhentai/src/pages/layout/desktop/desktop_layout_page_logic.dart';
 import 'package:jhentai/src/pages/layout/mobile_v2/mobile_layout_page_v2.dart';
+import 'package:jhentai/src/pages/layout/mobile_v2/mobile_layout_page_v2_logic.dart';
 import 'package:jhentai/src/pages/layout/tablet_v2/tablet_layout_page_v2.dart';
+import 'package:jhentai/src/service/gallery_download/mac_download_notification_service.dart';
+import 'package:jhentai/src/service/windows_service.dart';
 import 'package:jhentai/src/setting/style_setting.dart';
 import 'package:jhentai/src/setting/user_setting.dart';
 import 'package:jhentai/src/service/log.dart';
@@ -55,6 +60,11 @@ class _HomePageState extends State<HomePage> with LoginRequiredMixin, WindowList
   String? _lastDetectedText;
 
   late final AppLifecycleListener _listener;
+  bool _checkingDownloadNotification = false;
+  bool _checkDownloadNotificationAgain = false;
+  int? _revealedHomeForRequest;
+  GlobalKey<DownloadPageState>? _selectedDownloadTab;
+  ({DownloadPageState page, VoidCallback unwatch, bool? shown})? _ordinaryBody;
 
   @override
   void initState() {
@@ -64,43 +74,225 @@ class _HomePageState extends State<HomePage> with LoginRequiredMixin, WindowList
     _handleUrlInClipBoard();
     _initLaunchArguments();
 
-    _listener = AppLifecycleListener(onResume: _handleUrlInClipBoard);
+    _listener = AppLifecycleListener(onResume: () {
+      _handleUrlInClipBoard();
+      _scheduleDownloadNotificationOpen();
+    });
+    if (macDownloadNotificationService.isListening) {
+      macDownloadNotificationService.openRequests.addListener(_scheduleDownloadNotificationOpen);
+    }
     WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (macDownloadNotificationService.isListening && (ModalRoute.isCurrentOf(context) == true || macDownloadNotificationService.hasBufferedOpenRequest)) {
+      _scheduleDownloadNotificationOpen();
+    }
   }
 
   /// Window resized or rotated, which may change the layout to apply. Called before rebuilding, when the old layout is still alive.
   @override
   void didChangeMetrics() {
     relayout();
+    if (macDownloadNotificationService.hasBufferedOpenRequest) {
+      _scheduleDownloadNotificationOpen();
+    }
   }
 
   @override
   void dispose() {
+    _stopWatchingDownloadTab();
     WidgetsBinding.instance.removeObserver(this);
+    macDownloadNotificationService.openRequests.removeListener(_scheduleDownloadNotificationOpen);
     super.dispose();
     _intentDataStreamSubscription?.cancel();
     _listener.dispose();
   }
 
+  void _scheduleDownloadNotificationOpen() {
+    if (!mounted || !macDownloadNotificationService.isListening) {
+      return;
+    }
+    if (_checkingDownloadNotification) {
+      _checkDownloadNotificationAgain = true;
+      return;
+    }
+    _checkingDownloadNotification = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      try {
+        await _openDownloadNotification();
+      } finally {
+        _checkingDownloadNotification = false;
+        if (_checkDownloadNotificationAgain) {
+          _checkDownloadNotificationAgain = false;
+          _scheduleDownloadNotificationOpen();
+        }
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  Future<void> _openDownloadNotification() async {
+    if (!mounted) {
+      return;
+    }
+    final notifications = macDownloadNotificationService;
+    final pending = await notifications.hasPendingOpenRequest();
+    if (!mounted || !pending) {
+      return;
+    }
+    if (Get.currentRoute == Routes.lock) {
+      _stopWatchingDownloadTab();
+      return;
+    }
+    // AppKit restores the saved window size after Flutter can already build a desktop home.
+    final viewport = await windowService.restoredContentSize();
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) {
+      return;
+    }
+    final home = ModalRoute.of(context);
+    if (home == null || !home.isActive || !notifications.hasBufferedOpenRequest || Get.currentRoute == Routes.lock) {
+      return;
+    }
+    final revision = notifications.openRequestRevision;
+    final firstVisit = _revealedHomeForRequest != revision;
+    if (!home.isCurrent || home.willHandlePopInternally) {
+      if (!firstVisit) {
+        _finishDownloadRequest();
+        return;
+      }
+      home.navigator?.popUntil((route) {
+        final name = route.settings.name;
+        return name == Routes.lock || ((identical(route, home) || name == Routes.home) && !route.willHandlePopInternally);
+      });
+      // Popping a full-screen page can itself trigger a deferred layout change.
+      if (home.isCurrent) {
+        _revealedHomeForRequest = revision;
+        _selectedDownloadTab = null;
+        _scheduleDownloadNotificationOpen();
+      }
+      return;
+    }
+
+    final layout = styleSetting.actualLayout;
+    if (viewport != null && layout != styleSetting.layoutForViewport(viewport)) {
+      return; // didChangeMetrics will retry on the layout for the restored window.
+    }
+    final GlobalKey<DownloadPageState> tab;
+    final VoidCallback selectTab;
+    if (styleSetting.isInDesktopLayout) {
+      if (!Get.isRegistered<DesktopLayoutPageLogic>()) {
+        return;
+      }
+      final logic = Get.find<DesktopLayoutPageLogic>();
+      final index = logic.state.icons.indexWhere((icon) => icon.routeName == Routes.download);
+      if (index < 0) {
+        return;
+      }
+      tab = logic.state.downloadTabKey;
+      selectTab = () => logic.handleTapTabBarButton(index);
+    } else {
+      if (!Get.isRegistered<MobileLayoutPageV2Logic>()) {
+        return;
+      }
+      final logic = Get.find<MobileLayoutPageV2Logic>();
+      tab = logic.state.downloadTabKey;
+      selectTab = () {
+        if (styleSetting.isInTabletLayout) {
+          Get.nestedKey(leftV2)?.currentState?.popUntil((route) => route.settings.name == Routes.mobileLayoutV2 && !route.willHandlePopInternally);
+        }
+        logic.handleTapNavigationBarButton(1);
+      };
+    }
+    // Only a new click or a rebuilt layout can select the tab. Later wakes just check that destination.
+    if (firstVisit || _selectedDownloadTab != tab) {
+      _revealedHomeForRequest = revision;
+      _selectedDownloadTab = tab;
+      _stopWatchingDownloadTab();
+      selectTab();
+      await WidgetsBinding.instance.endOfFrame;
+    }
+    if (!mounted || !home.isActive || Get.currentRoute == Routes.lock) {
+      return;
+    }
+    final downloads = tab.currentState;
+    if (layout != styleSetting.actualLayout || downloads == null) {
+      return; // Layout changes and the actual home tab mounting both wake a buffered request.
+    }
+    final route = ModalRoute.of(downloads.context)!;
+    if (!downloads.widget.isActive || home.willHandlePopInternally || !isRouteVisible(route)) {
+      _finishDownloadRequest();
+      return;
+    }
+    final body = _ordinaryBody;
+    if (body == null || !identical(body.page, downloads)) {
+      _stopWatchingDownloadTab();
+      final unwatch = RouteDepartureObserver.watch(route, () {
+        if (Get.currentRoute == Routes.lock || !home.isActive || notifications.openRequestRevision != revision) {
+          _stopWatchingDownloadTab();
+        } else {
+          _finishDownloadRequest();
+        }
+      });
+      _ordinaryBody = (page: downloads, unwatch: unwatch, shown: null);
+      // The list can keep loading while the home handles a newer native click.
+      downloads.showOrdinaryDownloads().then((shown) {
+        if (mounted && identical(_ordinaryBody?.unwatch, unwatch)) {
+          _ordinaryBody = (page: downloads, unwatch: unwatch, shown: shown);
+          _scheduleDownloadNotificationOpen();
+        }
+      });
+    } else if (body.shown == false || downloads.galleryType != DownloadPageGalleryType.download) {
+      _finishDownloadRequest();
+    } else if (body.shown == true) {
+      _finishDownloadRequest(displayed: true);
+    }
+  }
+
+  void _stopWatchingDownloadTab() {
+    _ordinaryBody?.unwatch();
+    _ordinaryBody = null;
+  }
+
+  void _finishDownloadRequest({bool displayed = false}) {
+    _stopWatchingDownloadTab();
+    _selectedDownloadTab = null;
+    if (displayed) {
+      macDownloadNotificationService.consumeOpenRequest();
+    } else {
+      macDownloadNotificationService.cancelOpenRequest();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return buildWindow(
-      child: LayoutBuilder(
-        builder: (_, __) => Obx(
-          () {
+      child: NotificationListener<DownloadTabMounted>(
+        onNotification: (_) {
+          if (macDownloadNotificationService.hasBufferedOpenRequest) {
+            _scheduleDownloadNotificationOpen();
+          }
+          return false;
+        },
+        child: LayoutBuilder(
+          builder: (_, __) => Obx(() {
             /// Opened pages have been moved by [relayout] when the layout changes, this only keeps [StyleSetting.actualLayout] in sync.
             styleSetting.actualLayout = resolveLayoutToApply();
+            if (macDownloadNotificationService.hasBufferedOpenRequest) {
+              _scheduleDownloadNotificationOpen();
+            }
 
             if (styleSetting.actualLayout == LayoutMode.mobileV2) {
               return MobileLayoutPageV2();
             }
-
             if (styleSetting.actualLayout == LayoutMode.tabletV2) {
               return TabletLayoutPageV2();
             }
-
             return DesktopLayoutPage();
-          },
+          }),
         ),
       ),
     );

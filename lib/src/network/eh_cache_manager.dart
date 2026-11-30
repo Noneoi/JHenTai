@@ -82,6 +82,18 @@ class EHCacheManager extends Interceptor {
     return _store.delete(cacheKey);
   }
 
+  static Future<Response?> readCachedGet(String url, Map<String, dynamic> queryParameters) async {
+    final options = RequestOptions(path: url, queryParameters: queryParameters, responseType: ResponseType.json);
+    final uri = options.uri.toString();
+    options.extra[realUriExtraKey] = uri;
+    final key = CacheOptions.defaultCacheKeyBuilder(options);
+    final row = await DioCacheDao.selectByCacheKey(key);
+    if (row == null || row.url != uri || DateTime.now().isAfter(row.expireDate)) {
+      return null;
+    }
+    return CacheResponse(url: uri, cacheKey: key, content: row.content, headers: row.headers, expireDate: row.expireDate).toResponse(options);
+  }
+
   Future<void> removeCacheByUrlPrefix(String url) {
     return _store.deleteWithUrlPrefix(url);
   }

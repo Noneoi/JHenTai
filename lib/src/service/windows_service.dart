@@ -2,6 +2,7 @@ import 'dart:collection';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
 import 'package:jhentai/src/service/local_config_service.dart';
@@ -18,6 +19,22 @@ WindowService windowService = WindowService();
 
 class WindowService with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
   bool windowManagerInited = false;
+  Future<void>? _initialWindowRestore;
+  static const _windowChannel = MethodChannel('jhentai/window');
+
+  /// AppKit can resize the Flutter view before the engine delivers its new metrics.
+  Future<Size?> restoredContentSize() async {
+    await _initialWindowRestore;
+    if (!windowManagerInited) {
+      return null;
+    }
+    try {
+      final size = await _windowChannel.invokeListMethod<double>('contentSize');
+      return size == null ? null : Size(size[0], size[1]);
+    } on Exception {
+      return null;
+    }
+  }
 
   double windowWidth = 1280;
   double windowHeight = 720;
@@ -55,7 +72,7 @@ class WindowService with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean 
         titleBarStyle: GetPlatform.isWindows ? TitleBarStyle.hidden : TitleBarStyle.normal,
       );
 
-      windowManager.waitUntilReadyToShow(windowOptions, () async {
+      _initialWindowRestore = windowManager.waitUntilReadyToShow(windowOptions).then((_) async {
         await windowManager.show();
         await windowManager.focus();
         if (preferenceSetting.launchInFullScreen.isTrue) {
@@ -65,6 +82,8 @@ class WindowService with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean 
           await windowManager.maximize();
         }
         windowManagerInited = true;
+      }).catchError((Object error, StackTrace stack) {
+        log.error('Restore initial window failed', error, stack);
       });
     }
   }

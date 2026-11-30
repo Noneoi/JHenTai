@@ -4,6 +4,7 @@ import 'package:jhentai/src/extension/list_extension.dart';
 import 'package:jhentai/src/pages/home_page.dart';
 import 'package:jhentai/src/routes/eh_page.dart';
 import 'package:jhentai/src/routes/routes.dart';
+import 'package:jhentai/src/service/gallery_download/mac_download_notification_service.dart';
 import 'package:jhentai/src/service/log.dart';
 import 'package:jhentai/src/setting/style_setting.dart';
 
@@ -331,7 +332,8 @@ void relayout() {
   List<RouteSettings> openedRoutes = _popOpenedRoutes(oldLayout);
   styleSetting.actualLayout = newLayout;
   if (openedRoutes.isNotEmpty) {
-    _pushOpenedRoutesAfterLayoutBuilt(openedRoutes, newLayout);
+    final notifications = macDownloadNotificationService;
+    _pushOpenedRoutesAfterLayoutBuilt(openedRoutes, newLayout, notifications.hasBufferedOpenRequest ? null : notifications.openRequestRevision);
   }
 }
 
@@ -342,7 +344,7 @@ void relayout() {
 /// [relayout] after they are popped.
 LayoutMode resolveLayoutToApply() {
   /// always read the observable settings so that [Obx] in [HomePage] can subscribe to them
-  LayoutMode layout = styleSetting.resolveActualLayout(styleSetting.preferredLayout);
+  LayoutMode layout = styleSetting.layoutForViewport(Get.size);
   return FullScreenPageObserver.hasFullScreenPage ? styleSetting.actualLayout : layout;
 }
 
@@ -480,15 +482,15 @@ List<RouteSettings> _popRoutesAbove(String baseRouteName, {int? id}) {
 }
 
 /// Push [routes] into the navigators of [layout] after [HomePage] has built it.
-void _pushOpenedRoutesAfterLayoutBuilt(List<RouteSettings> routes, LayoutMode layout, {int retry = 0}) {
+void _pushOpenedRoutesAfterLayoutBuilt(List<RouteSettings> routes, LayoutMode layout, int? notificationRevision, {int retry = 0}) {
   WidgetsBinding.instance.addPostFrameCallback((_) {
     if (_isLayoutBuilt(layout)) {
-      _pushOpenedRoutes(routes, layout);
+      _pushOpenedRoutes(routes, layout, notificationRevision);
     } else if (retry < 10) {
-      _pushOpenedRoutesAfterLayoutBuilt(routes, layout, retry: retry + 1);
+      _pushOpenedRoutesAfterLayoutBuilt(routes, layout, notificationRevision, retry: retry + 1);
     } else if (_isLayoutBuilt(styleSetting.actualLayout)) {
       /// layout changed again in the meantime, e.g. window resized
-      _pushOpenedRoutes(routes, styleSetting.actualLayout);
+      _pushOpenedRoutes(routes, styleSetting.actualLayout, notificationRevision);
     }
   });
   WidgetsBinding.instance.ensureVisualUpdate();
@@ -507,16 +509,21 @@ bool _isLayoutBuilt(LayoutMode layout) {
   return Get.keys[left]?.currentState != null && Get.keys[right]?.currentState != null;
 }
 
-void _pushOpenedRoutes(List<RouteSettings> routes, LayoutMode layout) {
+void _pushOpenedRoutes(List<RouteSettings> routes, LayoutMode layout, int? notificationRevision) {
   bool inMobileLayout = layout == LayoutMode.mobileV2 || layout == LayoutMode.mobile;
   bool inTabletLayout = layout == LayoutMode.tabletV2 || layout == LayoutMode.tablet;
+  // A cold click can be claimed after this migration has already queued multiple frame callbacks.
+  bool openingDownloads() => notificationRevision != macDownloadNotificationService.openRequestRevision;
 
   /// setting list is a tab rather than a page in desktop layout, select it to show it beside setting pages
-  if (layout == LayoutMode.desktop && routes.first.name!.startsWith(Routes.settingPrefix)) {
+  if (layout == LayoutMode.desktop && routes.first.name!.startsWith(Routes.settingPrefix) && !openingDownloads()) {
     toRoute(Routes.setting);
   }
 
   _pushRoutesOneByOne(routes, (route) {
+    if (openingDownloads() && (inMobileLayout || _sideOfRoute(route.name) != Side.right)) {
+      return;
+    }
     if (inMobileLayout) {
       Get.toNamed(route.name!, arguments: route.arguments, preventDuplicates: false);
     } else if (_sideOfRoute(route.name) == Side.left) {

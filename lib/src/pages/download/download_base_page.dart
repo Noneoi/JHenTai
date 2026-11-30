@@ -26,19 +26,20 @@ class DownloadPage extends StatefulWidget {
   final bool isActive;
 
   @override
-  State<DownloadPage> createState() => _DownloadPageState();
+  DownloadPageState createState() => DownloadPageState();
 }
 
-class _DownloadPageState extends State<DownloadPage> {
+class DownloadPageState extends State<DownloadPage> {
   DownloadPageGalleryType galleryType = preferenceSetting.defaultDownloadTab.value;
   DownloadPageBodyType bodyType = GetPlatform.isMobile ? DownloadPageBodyType.list : DownloadPageBodyType.grid;
   Completer<void> bodyTypeCompleter = Completer<void>();
   GalleryDownloadPageLogicMixin? _galleryLogic;
+  Completer<bool>? _waitingForOrdinaryBody;
 
   @override
   void initState() {
     super.initState();
-
+    _notifyHomeTabMounted();
     localConfigService.read(configKey: ConfigEnum.downloadPageBodyType).then((bodyTypeString) {
       if (bodyTypeString != null) {
         bodyType = DownloadPageBodyType.values[int.tryParse(bodyTypeString) ?? 0];
@@ -54,22 +55,65 @@ class _DownloadPageState extends State<DownloadPage> {
     if (oldWidget.isActive != widget.isActive) {
       if (widget.isActive) {
         _galleryLogic?.enterDownloadScope();
+        _notifyHomeTabMounted();
       } else {
         _galleryLogic?.leaveDownloadScope();
+        _finishOrdinaryBodyWait();
       }
     }
   }
 
   @override
   void dispose() {
+    _finishOrdinaryBodyWait();
     _galleryLogic?.leaveDownloadScope();
     super.dispose();
   }
 
+  void _notifyHomeTabMounted() {
+    if (widget.key is GlobalKey<DownloadPageState>) {
+      const DownloadTabMounted().dispatch(context);
+    }
+  }
+
+  /// Acknowledge from the actual list/grid build, including the list's asynchronous group settings.
+  Future<bool> showOrdinaryDownloads() {
+    // A new click can reach this same tab before the previous group read finishes.
+    _finishOrdinaryBodyWait();
+    final request = _waitingForOrdinaryBody = Completer<bool>();
+    if (galleryType == DownloadPageGalleryType.download) {
+      setState(() {}); // Ask the already selected body to confirm it is ready.
+    } else {
+      _changeView(DownloadPageGalleryType.download, bodyType);
+    }
+    return request.future;
+  }
+
+  void _finishOrdinaryBodyWait([bool displayed = false]) {
+    _waitingForOrdinaryBody?.complete(displayed);
+    _waitingForOrdinaryBody = null;
+  }
+
+  void _changeView(DownloadPageGalleryType nextGalleryType, DownloadPageBodyType nextBodyType) {
+    if (nextGalleryType == galleryType && nextBodyType == bodyType) {
+      return;
+    }
+    _galleryLogic?.leaveDownloadScope();
+    _galleryLogic = null;
+    if (nextGalleryType != DownloadPageGalleryType.download) {
+      _finishOrdinaryBodyWait();
+    }
+    setState(() {
+      galleryType = nextGalleryType;
+      bodyType = nextBodyType;
+    });
+  }
+
   Widget _buildOrdinaryDownloads() {
+    final onReady = _waitingForOrdinaryBody == null ? null : () => _finishOrdinaryBodyWait(widget.isActive);
     final Widget page = bodyType == DownloadPageBodyType.list
-        ? GalleryListDownloadPage(key: const PageStorageKey('GalleryListDownloadBody'))
-        : GalleryGridDownloadPage(key: const PageStorageKey('GalleryGridDownloadBody'));
+        ? GalleryListDownloadPage(key: const PageStorageKey('GalleryListDownloadBody'), onBodyReady: onReady)
+        : GalleryGridDownloadPage(key: const PageStorageKey('GalleryGridDownloadBody'), onBodyReady: onReady);
     if (usesMacosDownloadSelection) {
       final logic = (page as GalleryDownloadPageMixin).galleryDownloadPageLogic;
       if (identical(_galleryLogic, logic)) {
@@ -90,16 +134,7 @@ class _DownloadPageState extends State<DownloadPage> {
     return Material(
       child: NotificationListener<DownloadPageBodyTypeChangeNotification>(
         onNotification: (DownloadPageBodyTypeChangeNotification notification) {
-          final nextGalleryType = notification.galleryType ?? galleryType;
-          final nextBodyType = notification.bodyType ?? bodyType;
-          if (nextGalleryType != galleryType || nextBodyType != bodyType) {
-            _galleryLogic?.leaveDownloadScope();
-            _galleryLogic = null;
-          }
-          setState(() {
-            galleryType = nextGalleryType;
-            bodyType = nextBodyType;
-          });
+          _changeView(notification.galleryType ?? galleryType, notification.bodyType ?? bodyType);
           localConfigService.write(configKey: ConfigEnum.downloadPageBodyType, value: bodyType.index.toString());
           return true;
         },
@@ -123,6 +158,10 @@ class _DownloadPageState extends State<DownloadPage> {
 }
 
 enum DownloadPageGalleryType { download, archive, local }
+
+class DownloadTabMounted extends Notification {
+  const DownloadTabMounted();
+}
 
 enum DownloadPageBodyType { list, grid }
 

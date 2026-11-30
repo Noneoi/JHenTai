@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_list_view/flutter_list_view.dart';
-import 'package:get/get.dart';
 import 'package:jhentai/src/config/ui_config.dart';
 import 'package:jhentai/src/service/archive_download_service.dart';
 import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
@@ -13,6 +12,8 @@ import 'eh_gallery_list_card_.dart';
 import '../setting/style_setting.dart';
 import 'eh_gallery_waterflow_card.dart';
 
+typedef GalleryCardBuilder = Widget Function(Gallery gallery, int index, Widget card);
+
 /// Act as a List or WaterfallFlow according to Style Setting
 Widget EHGalleryCollection({
   Key? key,
@@ -23,10 +24,14 @@ Widget EHGalleryCollection({
   required CardCallback handleTapCard,
   int? Function(Gallery)? rankOf,
   GalleryCoverBuilder? decorateCover,
+  GalleryCardBuilder? decorateCard,
   CardContextMenuCallback? handleLongPressCard,
   CardContextMenuCallback? handleSecondaryTapCard,
   VoidCallback? handleLoadMore,
 }) {
+  bool hasLegacyDownload(Gallery gallery) =>
+      !UIConfig.isMacOS && (galleryDownloadService.containGallery(gallery.gid) || archiveDownloadService.containArchive(gallery.gid));
+
   Widget _buildGalleryList() {
     /// use FlutterSliverList to [keepPosition] when insert items at top
     return FlutterSliverList(
@@ -36,7 +41,7 @@ Widget EHGalleryCollection({
           if (index == galleries.length - 1 && loadingState == LoadingState.idle && handleLoadMore != null) {
             SchedulerBinding.instance.addPostFrameCallback((_) => handleLoadMore());
           }
-          return Container(
+          final card = Container(
             decoration: listMode == ListMode.flat || listMode == ListMode.flatWithoutTags
                 ? BoxDecoration(
                     color: UIConfig.backGroundColor(context),
@@ -47,7 +52,7 @@ Widget EHGalleryCollection({
             child: EHGalleryListCard(
               gallery: galleries[index],
               rank: rankOf?.call(galleries[index]),
-              downloaded: galleryDownloadService.containGallery(galleries[index].gid) || archiveDownloadService.containArchive(galleries[index].gid),
+              downloaded: hasLegacyDownload(galleries[index]),
               listMode: listMode,
               decorateCover: decorateCover,
               handleTapCard: (gallery) => handleTapCard(gallery),
@@ -56,6 +61,7 @@ Widget EHGalleryCollection({
               withTags: listMode == ListMode.listWithTags || listMode == ListMode.flat,
             ),
           );
+          return decorateCard?.call(galleries[index], index, card) ?? card;
         },
         childCount: galleries.length,
         keepPosition: true,
@@ -87,16 +93,17 @@ Widget EHGalleryCollection({
               SchedulerBinding.instance.addPostFrameCallback((_) => handleLoadMore());
             }
 
-            return EHGalleryWaterFlowCard(
+            final card = EHGalleryWaterFlowCard(
               gallery: galleries[index],
               rank: rankOf?.call(galleries[index]),
-              downloaded: galleryDownloadService.containGallery(galleries[index].gid) || archiveDownloadService.containArchive(galleries[index].gid),
+              downloaded: hasLegacyDownload(galleries[index]),
               listMode: listMode,
               decorateCover: decorateCover,
               handleTapCard: handleTapCard,
               handleLongPressCard: handleLongPressCard == null ? null : (gallery, position) => handleLongPressCard(gallery, position),
               handleSecondaryTapCard: handleSecondaryTapCard == null ? null : (gallery, position) => handleSecondaryTapCard(gallery, position),
             );
+            return decorateCard?.call(galleries[index], index, card) ?? card;
           },
           childCount: galleries.length,
         ),

@@ -9,6 +9,7 @@ import '../setting/network_setting.dart';
 import '../utils/cookie_util.dart';
 
 class EHCookieManager extends Interceptor {
+  static const anonymousRequestExtraKey = 'ehAnonymousRequest';
   final LocalConfigService localConfigService;
   final void Function() onAccountChanged;
 
@@ -55,7 +56,10 @@ class EHCookieManager extends Interceptor {
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
     try {
-      if (networkSetting.allHostAndIPs.contains(options.uri.host)) {
+      if (options.extra[anonymousRequestExtraKey] == true) {
+        options.headers.removeWhere((key, _) =>
+            key.toLowerCase() == HttpHeaders.cookieHeader || key.toLowerCase() == HttpHeaders.authorizationHeader);
+      } else if (networkSetting.allHostAndIPs.contains(options.uri.host)) {
         options.headers[HttpHeaders.cookieHeader] = CookieUtil.parse2String(cookies);
       }
       handler.next(options);
@@ -68,7 +72,9 @@ class EHCookieManager extends Interceptor {
   @override
   void onResponse(Response response, ResponseInterceptorHandler handler) {
     try {
-      _saveEHCookies(response);
+      if (response.requestOptions.extra[anonymousRequestExtraKey] != true) {
+        _saveEHCookies(response);
+      }
       handler.next(response);
     } on Exception catch (e, s) {
       final err = DioException(requestOptions: response.requestOptions, error: e, stackTrace: s);

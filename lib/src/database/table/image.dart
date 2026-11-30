@@ -23,6 +23,10 @@ class Image extends Table {
 
   IntColumn get downloadStatusIndex => integer().named('downloadStatusIndex')();
 
+  /// Distinguishes renewed sources even when the site returns the same URL.
+  /// Legacy and restored rows start without a revision.
+  IntColumn get sourceRevision => integer().nullable()();
+
   @override
   Set<Column<Object>>? get primaryKey => {gid, serialNo};
 }

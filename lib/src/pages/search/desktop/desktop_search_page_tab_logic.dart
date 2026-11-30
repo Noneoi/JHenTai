@@ -244,6 +244,7 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
   // The base gallery loader shares cursors and a result list. Finish an outstanding
   // page before refreshing it, and coalesce rapid edits to the latest query.
   Future<void> _afterCurrentRequest(Future<void> Function() action, {bool clearResults = false}) async {
+    leaveGallerySelection();
     final revision = ++_queryRevision;
     _failedDateJump = null;
     final pending = _resultRequest;

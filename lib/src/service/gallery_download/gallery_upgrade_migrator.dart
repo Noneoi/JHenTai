@@ -13,7 +13,7 @@ class _GalleryUpgradeMigrator {
       return;
     }
 
-    for (int serialNo = 0; serialNo < runner.gallery.pageCount && runner._runIsCurrent; serialNo++) {
+    for (int serialNo = 0; serialNo < runner.gallery.pageCount && runner._runIsCurrent && !runner._isDraining; serialNo++) {
       final attempt = runner._newImageAttempt(serialNo);
       if (attempt == null) {
         continue;
@@ -56,19 +56,34 @@ class _GalleryUpgradeMigrator {
     }
     final gallery = runner.gallery;
     final serialNo = attempt.serialNo;
+    final source = attempt.source;
+    if (source?.sourceRevision != null || oldGallery.downloadOriginalImage != gallery.downloadOriginalImage) {
+      return false;
+    }
     final oldData = oldGallery.toGalleryDownloadedData();
     final newData = gallery.toGalleryDownloadedData();
-    final existing = gallery.imageAtSync(serialNo);
-    final image =
-        existing ??
-        oldImage!.copyWith(path: DownloadPathResolver.computeImageDownloadRelativePath(newData, _downloadUrlFor(oldData, oldImage), serialNo));
+    final oldPage = oldGallery._rowForImage(oldSerialNo, oldImage!);
+    final oldExtension = path.extension(oldPage.path).toLowerCase();
+    if (source != null && (source.imageHash != imageHash || path.extension(source.path).toLowerCase() != oldExtension)) {
+      return false;
+    }
+    final existing = source == null ? null : gallery.imageAtSync(serialNo);
+    final image = existing ?? oldImage.copyWith(
+      path: path.relative(
+        path.join(DownloadPathResolver.computeGalleryDownloadAbsolutePath(newData), '$serialNo$oldExtension'),
+        from: pathService.getVisibleDir().path,
+      ),
+    );
     log.download('Copy old image, new serialNo: $serialNo');
     return runner._reuseImage(
       attempt,
       image,
-      io.File(DownloadPathResolver.computeImageDownloadAbsolutePathFromRelativePath(oldImage!.path!)),
+      io.File(DownloadPathResolver.computeImageDownloadAbsolutePathFromRelativePath(oldPage.path)),
       DownloadPathResolver.computeImageDownloadAbsolutePathFromRelativePath(image.path!),
       insert: existing == null,
+      copySourceIsCurrent: () async =>
+          await GalleryDao.selectGallery(oldPage.gid, taskId: oldGallery.taskId) != null &&
+          await GalleryImageDao.selectImage(oldPage.gid, oldSerialNo) == oldPage,
       onStored: () => superResolutionService.copyImageInfo(oldData, newData, oldSerialNo, serialNo),
     );
   }

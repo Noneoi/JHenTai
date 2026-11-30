@@ -60,23 +60,14 @@ class StyleSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircl
 
   bool get isInDesktopLayout => actualLayout == LayoutMode.desktop;
 
-  /// Whether the current window is wider than it is high.
-  bool get isLandscape {
-    Size size = PlatformDispatcher.instance.views.first.physicalSize;
-    return size.width > size.height;
-  }
-
-  /// The layout chosen by user for the current window orientation, may be degraded by [resolveActualLayout].
-  LayoutMode get preferredLayout {
-    if (layoutFollowOrientation.isFalse) {
-      return layout.value;
-    }
-    return isLandscape ? landscapeLayout.value : portraitLayout.value;
-  }
-
-  /// The layout actually applied for [layoutMode], degrade to mobile layout if the window width is under 600.
-  LayoutMode resolveActualLayout(LayoutMode layoutMode) {
-    if (layoutMode == LayoutMode.mobileV2 || layoutMode == LayoutMode.mobile || Get.width < 600) {
+  /// Both the orientation preference and the 600-point breakpoint use the same logical Flutter viewport.
+  LayoutMode layoutForViewport(Size viewport) {
+    final layoutMode = layoutFollowOrientation.isFalse
+        ? layout.value
+        : viewport.width > viewport.height
+            ? landscapeLayout.value
+            : portraitLayout.value;
+    if (layoutMode == LayoutMode.mobileV2 || layoutMode == LayoutMode.mobile || viewport.width < 600) {
       return LayoutMode.mobileV2;
     }
     if (layoutMode == LayoutMode.tabletV2 || layoutMode == LayoutMode.tablet) {
@@ -115,7 +106,8 @@ class StyleSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircl
               ? LayoutMode.desktop.obs
               : LayoutMode.tabletV2.obs;
     }
-    actualLayout = preferredLayout;
+    final view = PlatformDispatcher.instance.views.first;
+    actualLayout = layoutForViewport(view.physicalSize / view.devicePixelRatio);
   }
 
   LayoutMode _migrateV1Layout(LayoutMode layoutMode) {

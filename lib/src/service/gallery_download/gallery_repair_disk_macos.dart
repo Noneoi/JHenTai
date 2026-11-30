@@ -308,7 +308,7 @@ class _RepairDirectory {
     }
   }
 
-  _RepairStage stage(String sourcePath) {
+  _RepairStage stage(String sourcePath, {bool allowEmpty = false}) {
     final name = '.jhentai-repair-${const Uuid().v4()}';
     return using((arena) {
       final source = _repairPosix.open(sourcePath.toNativeUtf8(allocator: arena), _Darwin.openPage);
@@ -325,7 +325,7 @@ class _RepairDirectory {
             throw _repairPosix.failure('copy staged image');
           }
           final file = _repairPosix.file(output, regular: true);
-          if (file.size == 0) {
+          if (!allowEmpty && file.size == 0) {
             throw const _RepairDiskFailure('staged gallery page is empty');
           }
           if (_repairPosix.sync(output) != 0) {

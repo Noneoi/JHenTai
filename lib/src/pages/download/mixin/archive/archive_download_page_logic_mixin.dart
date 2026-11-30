@@ -277,7 +277,7 @@ mixin ArchiveDownloadPageLogicMixin on GetxController
       exitSelectMode();
 
       await Future.wait(futures);
-      updateGlobalGalleryStatus();
+      updateGalleryDownloadBadges();
     }
   }
 

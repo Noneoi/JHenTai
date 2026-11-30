@@ -18,6 +18,7 @@ import '../model/gallery_tag.dart';
 import 'eh_gallery_category_tag.dart';
 import 'eh_gallery_list_card_.dart';
 import 'eh_image.dart';
+import 'gallery_library_badges.dart';
 
 class EHGalleryWaterFlowCard extends StatelessWidget {
   final Gallery gallery;
@@ -83,7 +84,18 @@ class EHGalleryWaterFlowCard extends StatelessWidget {
     return Stack(
       children: [
         _buildCover(context),
-        Positioned(bottom: 4, right: 4, child: _buildLanguageChip()),
+        if (UIConfig.isMacOS)
+          PositionedDirectional(
+            start: 4,
+            end: 4,
+            bottom: 4,
+            child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+              Flexible(child: FittedBox(fit: BoxFit.scaleDown, child: GalleryLibraryBadges(key: ValueKey(gallery.gid), gid: gallery.gid, onCover: true))),
+              Flexible(child: FittedBox(fit: BoxFit.scaleDown, child: _buildLanguageChip())),
+            ]),
+          )
+        else
+          Positioned(bottom: 4, right: 4, child: _buildLanguageChip()),
       ],
     );
   }
@@ -124,13 +136,16 @@ class EHGalleryWaterFlowCard extends StatelessWidget {
     final big = listMode == ListMode.waterfallFlowBig;
     final rating = _buildRatingBar(context);
     final details = [
-      if (downloaded) _buildDownloadIcon().marginOnly(right: big ? 0 : 2),
+      if (UIConfig.isMacOS)
+        GalleryLibraryBadges(key: ValueKey(gallery.gid), gid: gallery.gid)
+      else if (downloaded)
+        _buildDownloadIcon().marginOnly(right: big ? 0 : 2),
       if (gallery.isFavorite) _buildFavoriteIcon().marginOnly(left: big ? 2 : 0, right: big ? 0 : 2),
       if (big) _buildCategory().marginOnly(left: 4, right: 4),
       if (big && gallery.language != null) _buildLanguage().marginOnly(right: 2),
       if (gallery.pageCount != null) _buildPageCount(),
     ];
-    if (decorateCover == null) {
+    if (decorateCover == null && !UIConfig.isMacOS) {
       return Row(children: [rating, const Spacer(), ...details]);
     }
     return OverflowBar(
@@ -219,7 +234,7 @@ class EHGalleryWaterFlowCard extends StatelessWidget {
       textStyle: const TextStyle(fontSize: 8, color: UIConfig.galleryCategoryTagTextColor),
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
     );
-    return decorateCover == null ? category : IntrinsicWidth(child: category);
+    return decorateCover == null && !UIConfig.isMacOS ? category : IntrinsicWidth(child: category);
   }
 
   Widget _buildTitle() {

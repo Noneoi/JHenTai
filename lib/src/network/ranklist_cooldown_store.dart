@@ -5,11 +5,11 @@ import '../enum/config_enum.dart';
 import '../service/local_config_service.dart';
 import '../setting/ranklist_setting.dart';
 
-/// Unacknowledged ranking cooldowns on this installation.
+/// Unacknowledged site cooldowns on this installation.
 class RanklistCooldownStore {
-  const RanklistCooldownStore([this._database]);
+  const RanklistCooldownStore([this._database, this._key = ConfigEnum.ranklistCooldown]);
 
-  static const _key = ConfigEnum.ranklistCooldown;
+  final ConfigEnum _key;
   static const _subKey = LocalConfigService.defaultSubConfigKey;
   static const _maxMicros = RanklistSetting.maxMilliseconds * Duration.microsecondsPerMillisecond;
   final AppDb? _database;

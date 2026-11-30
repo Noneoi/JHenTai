@@ -435,11 +435,12 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
 
     /// new download
     if (galleryDownloadedData == null || downloadProgress == null) {
+      final choices = downloadSetting.captureGalleryDownloadGroups(galleryDownloadService.allGroups);
       ({String group, bool downloadOriginalImage})? result = await Get.dialog(
         EHDownloadDialog(
           title: 'chooseGroup'.tr,
-          currentGroup: downloadSetting.defaultGalleryGroup.value,
-          candidates: galleryDownloadService.allGroups,
+          currentGroup: choices.initialGroup,
+          candidates: choices.groups,
           showDownloadOriginalImageCheckBox: userSetting.hasLoggedIn(),
           downloadOriginalImage: downloadSetting.downloadOriginalImageByDefault.value,
           preferredGroups: downloadSetting.preferredGalleryGroups,
@@ -453,8 +454,6 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
       if (state.gallery == null && state.galleryDetails == null) {
         return;
       }
-
-      unawaited(downloadSetting.saveRecentGalleryGroup(result.group));
 
       GalleryDownloadRequest galleryDownloadRequest = GalleryDownloadRequest(
         gid: state.galleryDetails?.galleryUrl.gid ?? state.gallery!.galleryUrl.gid,
@@ -470,11 +469,11 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
         tags: state.galleryDetails != null ? tagMap2TagString(state.galleryDetails!.tags) : tagMap2TagString(state.gallery!.tags),
         tagRefreshTime: DateTime.now().toString(),
       );
-      galleryDownloadService.downloadGallery(galleryDownloadRequest);
-
-      updateGlobalGalleryStatus();
-
-      toast('${'beginToDownload'.tr}： ${state.galleryUrl.gid}', isCenter: false);
+      final submission = await galleryDownloadService.downloadGallery(galleryDownloadRequest, confirmedGroup: choices.confirm(result.group));
+      if (submission.status == GalleryEnqueueResult.queued) {
+        updateGalleryDownloadBadges();
+        toast('${'beginToDownload'.tr}： ${galleryDownloadRequest.gid}', isCenter: false);
+      }
       return;
     }
 
@@ -760,7 +759,7 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
       );
       archiveDownloadService.downloadArchive(archive);
 
-      updateGlobalGalleryStatus();
+      updateGalleryDownloadBadges();
 
       log.info('${'beginToDownloadArchive'.tr}: ${archive.title}');
       toast('${'beginToDownloadArchive'.tr}:  ${archive.title}', isCenter: false);
@@ -954,7 +953,7 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
       await archiveDownloadService.deleteArchive(gid);
     }
 
-    updateGlobalGalleryStatus();
+    updateGalleryDownloadBadges();
   }
 
   void showTagDialog(GalleryTag tag) {

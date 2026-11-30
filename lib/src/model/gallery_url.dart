@@ -9,16 +9,24 @@ class GalleryUrl {
 
   const GalleryUrl({required this.isEH, required this.gid, required this.token}) : assert(token.length == 10);
 
+  static final _tokenPattern = RegExp(r'^[a-z0-9]{10}$');
+
+  static bool isValidToken(String token) => _tokenPattern.hasMatch(token);
+
   static GalleryUrl? tryParse(String url) {
     RegExp regExp = RegExp(r'https://e([-x])hentai\.org/g/(\d+)/([a-z0-9]{10})');
     Match? match = regExp.firstMatch(url);
     if (match == null) {
       return null;
     }
+    final gid = int.tryParse(match.group(2)!);
+    if (gid == null) {
+      return null;
+    }
 
     return GalleryUrl(
       isEH: match.group(1) == '-',
-      gid: int.parse(match.group(2)!),
+      gid: gid,
       token: match.group(3)!,
     );
   }

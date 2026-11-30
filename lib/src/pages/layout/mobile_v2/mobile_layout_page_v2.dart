@@ -20,6 +20,7 @@ import 'package:jhentai/src/widget/will_pop_interceptor.dart';
 import '../../../network/eh_request.dart';
 import '../../../setting/preference_setting.dart';
 import '../../../widget/eh_alert_dialog.dart';
+import '../home_tab_scope.dart';
 import 'notification/tap_tab_bat_button_notification.dart';
 
 class MobileLayoutPageV2 extends StatelessWidget {
@@ -119,7 +120,7 @@ class MobileLayoutPageV2 extends StatelessWidget {
               Offstage(offstage: state.selectedNavigationIndex != 0, child: buildHomeBody()),
               Offstage(
                 offstage: state.selectedNavigationIndex != 1,
-                child: state.selectedNavigationIndex == 1 ? const DownloadPage() : const DownloadPage(isActive: false),
+                child: DownloadPage(key: state.downloadTabKey, isActive: state.selectedNavigationIndex == 1),
               ),
               Offstage(offstage: state.selectedNavigationIndex != 2, child: const SettingPage()),
             ],
@@ -139,16 +140,13 @@ class MobileLayoutPageV2 extends StatelessWidget {
 
   /// use [shouldRender] to implement lazy load with [Offstage]
   Widget buildHomeBody() {
-    return Stack(
-      children: state.icons
-          .where((icon) => icon.shouldRender)
-          .mapIndexed(
-            (index, icon) => Offstage(
-              offstage: state.selectedDrawerTabOrder != index,
-              child: icon.page.call(),
-            ),
-          )
-          .toList(),
+    return HomeTabScope(
+      selectedRoute: state.selectedHomeRoute,
+      child: Stack(
+        children: state.icons.where((icon) => icon.shouldRender).mapIndexed(
+          (index, icon) => Offstage(offstage: state.selectedDrawerTabOrder != index, child: icon.page()),
+        ).toList(),
+      ),
     );
   }
 }

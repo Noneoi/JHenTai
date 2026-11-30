@@ -25,13 +25,16 @@ import '../../watched/watched_page_logic.dart';
 
 class DesktopLayoutPageState with DoubleTapToRefreshStateMixin {
   late final List<TabBarIcon> icons;
+  late final downloadTabKey = GlobalKey<DownloadPageState>();
 
+  final selectedHomeRoute = ValueNotifier<String?>(null);
   final ranklistTabSelected = ValueNotifier(false);
   int _selectedTabIndex = 0;
   int get selectedTabIndex => _selectedTabIndex;
   set selectedTabIndex(int index) {
     _selectedTabIndex = index;
-    ranklistTabSelected.value = icons[index].routeName == Routes.ranklist;
+    selectedHomeRoute.value = icons[index].routeName;
+    ranklistTabSelected.value = selectedHomeRoute.value == Routes.ranklist;
   }
 
   /// selectedTabIndex in [shouldRender] icons

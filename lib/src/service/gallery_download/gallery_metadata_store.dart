@@ -1,9 +1,7 @@
 part of 'gallery_download_service.dart';
 
 /// Owns gallery metadata JSON persistence: throttled writes, immediate flush,
-/// and disk reads for restore. The in-memory state lives in
-/// [GalleryDownloadService.galleryDownloadInfos]; this class only handles
-/// serializing that state to/from `metadata` files on disk.
+/// and disk reads for restore.
 class _GalleryMetadataStore {
   static const String metadataFileName = 'metadata';
 
@@ -22,11 +20,8 @@ class _GalleryMetadataStore {
   /// gallery goes clean (no writes pending, no new dirty marks since last flush).
   final Map<int, Timer> _metadataSaveTimers = {};
 
-  /// Per-gallery dirty flags. Set by [save], cleared by [_flushPendingWrite].
-  /// Only the latest state is read at write time (from
-  /// [GalleryDownloadService.galleryDownloadInfos]), so we don't need to
-  /// capture the gallery object here.
-  final Set<int> _dirty = {};
+  /// Capture the run when a write is requested, even if a timer coalesces it.
+  final Map<int, GalleryDownloadRun> _dirty = {};
 
   /// Serialize writes so a throttled save cannot overwrite a repair with an
   /// older image snapshot.
@@ -37,12 +32,12 @@ class _GalleryMetadataStore {
   /// Mark [gallery] dirty and ensure a throttle timer is running. Safe to call
   /// from sync contexts. The actual disk write happens at most once per
   /// [_throttleInterval]; rapid successive calls coalesce.
-  void save(GalleryDownloadInfo gallery) {
+  void save(GalleryDownloadInfo gallery, GalleryDownloadRun run) {
     final int gid = gallery.gid;
-    if (!identical(_service.galleryDownloadInfos[gid], gallery)) {
+    if (!identical(_service.galleryDownloadInfos[gid], gallery) || gallery._downloadRun != run) {
       return;
     }
-    _dirty.add(gid);
+    _dirty[gid] = run;
     if (_service._downloadClosed) {
       return;
     }
@@ -57,7 +52,8 @@ class _GalleryMetadataStore {
     if (_service._batchRemovingGids.contains(gid)) {
       return;
     }
-    if (!_dirty.remove(gid)) {
+    final run = _dirty.remove(gid);
+    if (run == null) {
       /// No changes since the last write — stop the timer so the gallery
       /// doesn't keep getting polled.
       _metadataSaveTimers.remove(gid)?.cancel();
@@ -65,19 +61,19 @@ class _GalleryMetadataStore {
     }
     final GalleryDownloadInfo? info = _service.galleryDownloadInfos[gid];
     if (info != null) {
-      unawaited(_withWrite(gid, () => _write(info)));
+      unawaited(_withWrite(gid, () => _write(info, run)));
     }
   }
 
   /// Cancel any pending throttled write and flush the latest state to disk now.
-  Future<void> flush(GalleryDownloadInfo gallery) async {
+  Future<void> flush(GalleryDownloadInfo gallery, GalleryDownloadRun run) async {
     final int gid = gallery.gid;
-    if (!identical(_service.galleryDownloadInfos[gid], gallery)) {
+    if (!identical(_service.galleryDownloadInfos[gid], gallery) || gallery._downloadRun != run) {
       return;
     }
     _metadataSaveTimers.remove(gid)?.cancel();
     _dirty.remove(gid);
-    await _withWrite(gid, () => _write(gallery));
+    await _withWrite(gid, () => _write(gallery, run));
   }
 
   Future<T> _withWrite<T>(int gid, Future<T> Function() write) async {
@@ -109,8 +105,8 @@ class _GalleryMetadataStore {
   }
 
   Future<void> flushIfDirty(GalleryDownloadInfo gallery) async {
-    if (_dirty.contains(gallery.gid)) {
-      await flush(gallery);
+    if (_dirty[gallery.gid] case final run?) {
+      await flush(gallery, run);
     } else {
       await _metadataWrites[gallery.gid];
     }
@@ -125,44 +121,136 @@ class _GalleryMetadataStore {
 
   Future<void> flushOnClose() async {
     await Future.wait([
-      for (final gid in {..._dirty, ..._metadataWrites.keys})
+      for (final gid in {..._dirty.keys, ..._metadataWrites.keys})
         if (_service.galleryDownloadInfos[gid] case final gallery?) flushIfDirty(gallery),
     ]);
   }
 
-  Future<void> _write(GalleryDownloadInfo gallery) async {
-    /// Serialize from [gallery.images]. If images has been evicted (gallery fully
-    /// downloaded and not currently being read), reload from DB so the on-disk
-    /// metadata stays complete. This is rare for completed galleries — save
-    /// is triggered by image-status or config changes, which don't fire on
-    /// evicted galleries except for rare events like group/priority change.
+  /// Apply a new user edit to the stable task and save its current rows in
+  /// the same writer transaction. The caller may still display an older run.
+  Future<bool> saveUserChange(GalleryDownloadInfo gallery, {String? group, int? priority}) async {
+    final gid = gallery.gid;
+    final scope = GalleryBatchDiskScope.capture(downloadSetting.downloadPath.value, _service.downloadPathRevision, [GalleryBatchTarget(gallery)]);
     try {
-      if (!identical(_service.galleryDownloadInfos[gallery.gid], gallery)) {
+      return await _withWrite(gid, () async {
+        final db = appDb;
+        _StagedGalleryImage? staged;
+        try {
+          return await _retryGalleryQueueWrite(
+            () => db.transaction(() async {
+              await _reserveGalleryQueueWriter(db);
+              final data = await GalleryDao.selectGallery(gid, taskId: gallery.taskId);
+              if (data == null || _service._downloadClosed || _service._taskHasBeenRemoved(gallery)) {
+                return false;
+              }
+              if (scope == null ||
+                  scope._pathRevision != _service.downloadPathRevision ||
+                  scope._root != path.normalize(downloadSetting.downloadPath.value) ||
+                  scope._directories[gid]?.path != path.normalize(DownloadPathResolver.computeGalleryDownloadAbsolutePath(data)) ||
+                  !await _hasCurrentDownloadRoot(db, scope._root) ||
+                  !scope._isCurrent) {
+                throw const _RepairDiskFailure('download folder changed or is unavailable');
+              }
+              if (data.downloadStatusIndex == DownloadStatus.downloaded.index && scope._rootIdentity.type != io.FileSystemEntityType.directory) {
+                throw const _RepairDiskFailure('download folder is unavailable');
+              }
+              if (await GalleryDao.updateGallery(GalleryDownloadedCompanion(
+                    gid: Value(gid),
+                    groupName: group == null ? const Value.absent() : Value(group),
+                    priority: priority == null ? const Value.absent() : Value(priority),
+                  )) ==
+                  0) {
+                return false;
+              }
+              if (group != null) {
+                await GalleryGroupDao.insertGalleryGroup(GalleryGroupData(groupName: group, sortOrder: 0));
+              }
+              final snapshot = staged = await _stageSnapshot(data.copyWith(groupName: group, priority: priority), scope._root, scope: scope);
+              snapshot.backUpMetadata();
+              _publishSnapshot(snapshot);
+              return true;
+            }),
+            canRetry: () => staged == null,
+          );
+        } catch (_) {
+          staged?.rollBackMetadata();
+          rethrow;
+        } finally {
+          staged?.discard();
+        }
+      });
+    } catch (error, stack) {
+      log.error('Save gallery settings and restore metadata failed, gid: $gid', error, stack);
+      if (Get.context != null) {
+        toast('saveFailed'.tr);
+      }
+      return false;
+    }
+  }
+
+  Future<void> _write(GalleryDownloadInfo gallery, GalleryDownloadRun run) async {
+    bool isCurrent() => identical(_service.galleryDownloadInfos[gallery.gid], gallery) && gallery._downloadRun == run;
+    try {
+      if (!isCurrent()) {
         return;
       }
-      await gallery.ensureImagesLoaded();
       final db = appDb;
       await db.transaction(() async {
-        // Keep ownership stable through the write when another instance
-        // deletes or restores the same GID.
+        // Read both parts of the snapshot under the same lock as publication.
         await _reserveGalleryQueueWriter(db);
-        final data = await GalleryDao.selectGallery(gallery.gid, taskId: gallery._databaseTaskId);
-        if (data == null || !identical(_service.galleryDownloadInfos[gallery.gid], gallery)) {
+        final data = await GalleryDao.selectGalleryForRun(gallery.gid, run);
+        if (data == null || !isCurrent()) {
           return;
         }
-        final images = gallery.images?.map((img) => img?.toJson()).toList() ?? const [];
-        final metadata = _encode(data, images);
-        if (io.Platform.isMacOS) {
-          _requireMountedDownloadVolume(downloadSetting.downloadPath.value);
+        final root = downloadSetting.downloadPath.value;
+        if (!await _hasCurrentDownloadRoot(db, path.normalize(root), allowUnset: true)) {
+          return;
         }
-        final file = io.File(path.join(DownloadPathResolver.computeGalleryDownloadAbsolutePath(data), metadataFileName));
-        if (!await file.exists()) {
-          await file.create(recursive: true);
+        final staged = await _stageSnapshot(data, root, gallery: gallery);
+        try {
+          _publishSnapshot(staged);
+        } finally {
+          staged.discard();
         }
-        await file.writeAsString(metadata);
       });
     } catch (e, st) {
       log.error('Save gallery metadata failed, gid: ${gallery.gid}', e, st);
+    }
+  }
+
+  Future<_StagedGalleryImage> _stageSnapshot(
+    GalleryDownloadedData data,
+    String root, {
+    GalleryDownloadInfo? gallery,
+    GalleryBatchDiskScope? scope,
+  }) async {
+    final rows = await GalleryImageDao.selectImagesByGalleryId(data.gid);
+    final images = List<Map<String, dynamic>?>.filled(data.pageCount, null);
+    for (final row in rows) {
+      if (row.serialNo >= 0 &&
+          row.serialNo < images.length &&
+          (row.url.isNotEmpty || row.originalImageUrl != null || row.sourceRevision != null)) {
+        final image = gallery?._imageMatchingRow(row) ?? GalleryImage.fromImageData(row);
+        images[row.serialNo] = image.toJson()..['downloadStatus'] = row.downloadStatusIndex;
+      }
+    }
+    final directory = DownloadPathResolver.computeGalleryDownloadAbsolutePath(data);
+    if (!path.equals(root, downloadSetting.downloadPath.value) || scope?._isCurrent == false) {
+      throw const _RepairDiskFailure('download folder changed while saving restore metadata');
+    }
+    final staged = _StagedGalleryImage.open(root, path.join(directory, metadataFileName));
+    try {
+      await io.File(staged.downloadPath).writeAsString(_encode(data, images));
+      return staged;
+    } catch (_) {
+      staged.discard();
+      rethrow;
+    }
+  }
+
+  void _publishSnapshot(_StagedGalleryImage staged) {
+    if (!staged.publish()) {
+      throw const _RepairDiskFailure('publish restore metadata');
     }
   }
 
@@ -239,8 +327,13 @@ class _GalleryMetadataStore {
       if (images[serialNo] == null) {
         continue;
       }
-      images[serialNo]!.path = DownloadPathResolver.computeImageDownloadRelativePath(gallery, _downloadUrlFor(gallery, images[serialNo]!), serialNo);
-      images[serialNo]!.imageHash ??= '';
+      final image = images[serialNo]!;
+      if (image.url.isEmpty && image.originalImageUrl == null && image.downloadSourceRevision == null) {
+        images[serialNo] = null;
+        continue;
+      }
+      image.path = DownloadPathResolver.computeImageDownloadRelativePath(gallery, _downloadUrlFor(gallery, image), serialNo, storedPath: image.path);
+      image.imageHash ??= '';
     }
 
     /// For some reason, downloaded status is not updated correctly, check it again

@@ -14,22 +14,34 @@ import '../setting/ranklist_setting.dart';
 import 'ranklist_cooldown_store.dart';
 import 'ranklist_http_adapter.dart';
 
-class RanklistCooldown extends EHSiteException {
+class SiteRequestCooldown extends EHSiteException {
   final DateTime until;
 
-  RanklistCooldown(this.until) : super(type: EHSiteExceptionType.banned, message: 'ehServerError'.tr, shouldPauseAllDownloadTasks: false);
+  SiteRequestCooldown(this.until) : super(type: EHSiteExceptionType.banned, message: 'ehServerError'.tr, shouldPauseAllDownloadTasks: false);
 }
 
-typedef _Cooldown = ({RanklistCooldown error, Duration expiresAt});
+typedef RanklistCooldown = SiteRequestCooldown;
+typedef _Cooldown = ({SiteRequestCooldown error, Duration expiresAt});
 
 /// One gate for toplist.php, shared by every period and caller.
-class RanklistRequestGate {
-  RanklistRequestGate({
+class RanklistRequestGate extends SiteRequestGate {
+  RanklistRequestGate({super.timing, super.cooldownStore, super.now, super.elapsed});
+}
+
+/// Serializes requests to an endpoint and honors its explicit cooldowns.
+class SiteRequestGate {
+  SiteRequestGate({
     ValueListenable<RanklistTiming>? timing,
     RanklistCooldownStore? cooldownStore,
     DateTime Function()? now,
     Duration Function()? elapsed,
+    RanklistTiming defaultTiming = RanklistSetting.defaults,
+    String? Function(Object?) siteWarning = siteRateLimitWarning,
+    String endpointName = 'ranklist',
   })  : _timing = timing,
+        _defaultTiming = defaultTiming,
+        _siteWarning = siteWarning,
+        _endpointName = endpointName,
         _cooldownStore = cooldownStore,
         _now = now ?? DateTime.now,
         _elapsed = elapsed ?? _makeElapsedClock();
@@ -38,6 +50,9 @@ class RanklistRequestGate {
   static const _maxTimerDelay = Duration(days: 1);
 
   final ValueListenable<RanklistTiming>? _timing;
+  final RanklistTiming _defaultTiming;
+  final String? Function(Object?) _siteWarning;
+  final String _endpointName;
   final RanklistCooldownStore? _cooldownStore;
   final DateTime Function() _now;
   final Duration Function() _elapsed;
@@ -50,12 +65,16 @@ class RanklistRequestGate {
   _Cooldown? _cooldown;
 
   DateTime? get cooldownUntil => _cooldown?.error.until;
+  DateTime? get activeCooldownUntil => switch (_cooldown) {
+        final cooldown? when _elapsed() < cooldown.expiresAt => cooldown.error.until,
+        _ => null,
+      };
 
   Future<void> restoreCooldown() async {
     try {
       _applySavedCooldown(await _cooldownStore?.read());
     } catch (error, stack) {
-      log.error('Could not restore the ranklist cooldown', error, stack);
+      log.error('Could not restore the $_endpointName cooldown', error, stack);
     }
   }
 
@@ -65,7 +84,7 @@ class RanklistRequestGate {
     }
   }
 
-  RanklistTiming get _currentTiming => _timing?.value ?? RanklistSetting.defaults;
+  RanklistTiming get _currentTiming => _timing?.value ?? _defaultTiming;
 
   static Duration Function() _makeElapsedClock() {
     final stopwatch = Stopwatch()..start();
@@ -262,7 +281,7 @@ class RanklistRequestGate {
   Future<void>? _recordLimit(DateTime now, DateTime? until, {String? provisionalId, String? replaceProvisionalId}) {
     final duration = until?.difference(now) ?? _currentTiming.fallbackCooldown;
     final deadline = until ?? _deadlineAfter(now, duration);
-    final cooldown = (error: RanklistCooldown(deadline), expiresAt: _elapsed() + duration);
+    final cooldown = (error: SiteRequestCooldown(deadline), expiresAt: _elapsed() + duration);
     final previous = _independentCooldown;
     if (provisionalId != null) {
       _provisionalCooldowns[provisionalId] = cooldown;
@@ -293,7 +312,7 @@ class RanklistRequestGate {
       final remaining = until.difference(_now());
       // An expired record still requires a user action to resume.
       final expiresAt = _elapsed() + (remaining > Duration.zero ? remaining : Duration.zero);
-      _independentCooldown = _laterCooldown(_independentCooldown, (error: RanklistCooldown(until), expiresAt: expiresAt));
+      _independentCooldown = _laterCooldown(_independentCooldown, (error: SiteRequestCooldown(until), expiresAt: expiresAt));
       _updateCooldown();
     }
   }
@@ -315,7 +334,7 @@ class RanklistRequestGate {
       }
       await write();
     } catch (error, stack) {
-      log.error('Could not persist the ranklist cooldown', error, stack);
+      log.error('Could not persist the $_endpointName cooldown', error, stack);
     } finally {
       if (identical(_pendingCooldownWrite, done)) {
         _pendingCooldownWrite = null;
@@ -354,7 +373,7 @@ final _warningPattern = RegExp(
   caseSensitive: false,
 );
 
-String? _siteWarning(Object? data) {
+String? siteRateLimitWarning(Object? data) {
   if (data is! String || !_warningKeywords.hasMatch(data)) {
     return null;
   }
