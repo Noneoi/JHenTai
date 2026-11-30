@@ -1,3 +1,4 @@
+import 'package:flutter/widgets.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/extension/widget_extension.dart';
 import 'package:jhentai/src/pages/details/details_page.dart';
@@ -15,6 +16,7 @@ import 'package:jhentai/src/pages/popular/popular_page.dart';
 import 'package:jhentai/src/pages/ranklist/ranklist_page.dart';
 import 'package:jhentai/src/pages/read/read_page.dart';
 import 'package:jhentai/src/pages/search/mobile_v2/search_page_mobile_v2.dart';
+import 'package:jhentai/src/pages/search/mixin/new_search_argument.dart';
 import 'package:jhentai/src/pages/search/quick_search/quick_search_page.dart';
 import 'package:jhentai/src/pages/setting/about/setting_about_page.dart';
 import 'package:jhentai/src/pages/setting/account/cookie/cookie_page.dart';
@@ -261,7 +263,10 @@ class Routes {
     ),
     EHPage(
       name: mobileV2Search,
-      page: () => SearchPageMobileV2(),
+      page: () => Builder(builder: (context) {
+        final argument = ModalRoute.settingsOf(context)?.arguments;
+        return SearchPageMobileV2(argument: argument is NewSearchArgument ? argument : null);
+      }),
       transition: defaultTransition,
       side: Side.left,
     ),

@@ -32,7 +32,11 @@ class SimpleDashboardPage extends BasePage {
     return [
       IconButton(icon: const Icon(Icons.settings), onPressed: logic.handleTapFilterButton),
       IconButton(icon: const Icon(Icons.search), onPressed: () => toRoute(Routes.mobileV2Search)),
-      IconButton(icon: const Icon(Icons.more_vert), onPressed: MobileLayoutPageV2State.scaffoldKey.currentState?.openEndDrawer),
+      IconButton(
+        icon: const Icon(Icons.more_vert),
+        tooltip: 'quickSearch'.tr,
+        onPressed: () => MobileLayoutPageV2State.scaffoldKey.currentState?.openEndDrawer(),
+      ),
     ];
   }
 }

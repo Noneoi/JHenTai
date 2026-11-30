@@ -9,6 +9,7 @@ import '../../../model/search_config.dart';
 import '../../../routes/routes.dart';
 import '../../../service/quick_search_service.dart';
 import '../../../utils/route_util.dart';
+import '../search_resume_controls.dart';
 import 'desktop_search_page_logic.dart';
 import 'desktop_search_page_tab_logic.dart';
 import 'macos_search_filter_label.dart';
@@ -24,7 +25,7 @@ class MacosSearchWorkspace extends StatefulWidget {
   State<MacosSearchWorkspace> createState() => _MacosSearchWorkspaceState();
 }
 
-enum _SearchAction { save, image, date, manage }
+enum _SearchAction { save, savePosition, positions, image, date, manage }
 
 class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
   final _panelFocus = FocusNode(skipTraversal: true);
@@ -100,7 +101,7 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
     final filters = ActiveSearchFilter.fromConfig(logic.state.searchConfig);
     final count = logic.state.totalCount;
     return Focus(
-      canRequestFocus: false,
+      focusNode: logic.workspaceFocus,
       onKeyEvent: _handleKey,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -220,6 +221,8 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
         onSelected: _runAction,
         itemBuilder: (_) => [
           _menuItem(_SearchAction.save, Icons.bookmark_add_outlined, 'saveAsQuickSearch'.tr),
+          _menuItem(_SearchAction.savePosition, Icons.bookmark_add, 'saveSearchPosition'.tr),
+          _menuItem(_SearchAction.positions, Icons.bookmarks, 'savedSearchPositions'.tr),
           _menuItem(_SearchAction.image, Icons.image_search, 'searchByImage'.tr),
           _menuItem(_SearchAction.date, Icons.calendar_month_outlined, 'jumpToDate'.tr),
           _menuItem(_SearchAction.manage, Icons.bookmarks_outlined, 'manageQuickSearches'.tr),
@@ -373,7 +376,7 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
     final imageSave = action == _SearchAction.save && logic.isImageQuery;
     return PopupMenuItem(
       key: ValueKey('macos-search-${action.name}'),
-      enabled: !imageSave,
+      enabled: !imageSave && (action != _SearchAction.savePosition || logic.canSaveSearchResumePosition),
       value: action,
       child: Row(children: [
         Icon(icon, size: 19),
@@ -407,6 +410,10 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
         }
       case _SearchAction.image:
         await logic.handleFileSearch();
+      case _SearchAction.savePosition:
+        await chooseSearchPosition(context, logic);
+      case _SearchAction.positions:
+        await showSearchPositions(context);
       case _SearchAction.date:
         await logic.handleTapJumpButton();
       case _SearchAction.manage:

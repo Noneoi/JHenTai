@@ -110,7 +110,9 @@ void openSearchResumePosition(SearchResumePosition position) {
       if (!isRouteAtTop(Routes.desktopSearch)) {
         toRoute(Routes.desktopSearch);
       }
-      Get.find<DesktopSearchPageLogic>().addNewTab(resumePosition: position);
+      final workspace = Get.find<DesktopSearchPageLogic>();
+      workspace.addNewTab(resumePosition: position);
+      workspace.currentTabLogic.workspaceFocus.requestFocus();
     case LayoutMode.mobileV2:
     case LayoutMode.tabletV2:
       toRoute(Routes.mobileV2Search, arguments: NewSearchArgument(resumePosition: position), preventDuplicates: false);

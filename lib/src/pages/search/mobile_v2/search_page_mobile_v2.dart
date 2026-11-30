@@ -11,6 +11,7 @@ import 'package:jhentai/src/utils/uuid_util.dart';
 import '../../../service/quick_search_service.dart';
 import '../../base/base_page.dart';
 import '../mixin/search_page_mixin.dart';
+import '../mixin/new_search_argument.dart';
 import '../mixin/search_page_state_mixin.dart';
 import '../quick_search/quick_search_page.dart';
 
@@ -18,8 +19,8 @@ class SearchPageMobileV2 extends BasePage<SearchPageMobileV2Logic, SearchPageMob
     with SearchPageMixin<SearchPageMobileV2Logic, SearchPageMobileV2State> {
   final String tag = newUUID();
   final GlobalKey<ScaffoldState> scaffoldKey = GlobalKey();
-  SearchPageMobileV2({Key? key}) : super(key: key, showJumpButton: true, showScroll2TopButton: true) {
-    logic = Get.put(SearchPageMobileV2Logic(), tag: tag);
+  SearchPageMobileV2({Key? key, NewSearchArgument? argument}) : super(key: key, showJumpButton: true, showScroll2TopButton: true) {
+    logic = Get.put(SearchPageMobileV2Logic(argument), tag: tag);
     state = logic.state;
   }
 
@@ -63,7 +64,7 @@ class SearchPageMobileV2 extends BasePage<SearchPageMobileV2Logic, SearchPageMob
       titleSpacing: 0,
       titleTextStyle: Theme.of(context).textTheme.titleLarge?.copyWith(fontSize: 16),
       bottom: PreferredSize(child: buildSearchField(), preferredSize: const Size(double.infinity, UIConfig.mobileV2SearchBarHeight)),
-      actions: buildActionButtons(visualDensity: const VisualDensity(horizontal: -4)),
+      actions: buildActionButtons(context, visualDensity: const VisualDensity(horizontal: -4)),
     );
   }
 

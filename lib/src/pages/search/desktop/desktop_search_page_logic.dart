@@ -67,24 +67,22 @@ class DesktopSearchPageLogic extends GetxController with Scroll2TopLogicMixin {
   }
 
   Future<void> openSavedSearch(String name, SearchConfig config) async {
-    final snapshot = config.copyWith();
-    final source = currentTabLogic;
-    source.dismissSuggestions();
-    if (source.initialized) {
-      await source.initialQueryReady;
-    }
-    if (isClosed || source.isClosed) {
+    if (isClosed || currentTabLogic.isClosed) {
       return;
     }
+    final snapshot = config.copyWith();
+    currentTabLogic.dismissSuggestions();
 
     for (final tab in [currentTabLogic, ...state.tabLogics.where((tab) => tab != currentTabLogic)]) {
       if (tab.canReuseFor(snapshot)) {
         tab.restoreSavedSearch(name, snapshot);
         handleTapTab(state.tabLogics.indexOf(tab));
+        tab.workspaceFocus.requestFocus();
         return;
       }
     }
     addNewTab(rewriteSearchConfig: snapshot, savedSearchName: name);
+    currentTabLogic.workspaceFocus.requestFocus();
   }
 
   void addNewTab({

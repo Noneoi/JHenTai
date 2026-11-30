@@ -35,6 +35,7 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
     text: newSearchArgument.resumePosition?.config.keyword ?? newSearchArgument.rewriteSearchConfig?.keyword ?? newSearchArgument.keyword ?? '',
   );
   final suggestionsOpen = ValueNotifier(false);
+  final workspaceFocus = FocusNode(skipTraversal: true);
   String? savedSearchName;
   late final Future<void> initialQueryReady = _initializeQuery();
   late SearchConfig? _openingConfig = newSearchArgument.resumePosition?.config ?? newSearchArgument.rewriteSearchConfig;
@@ -450,6 +451,7 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
   @override
   void onClose() {
     draftController.dispose();
+    workspaceFocus.dispose();
     suggestionsOpen.dispose();
     state.suggestionBodyController.dispose();
     scroll2TopSettingWorker?.dispose();

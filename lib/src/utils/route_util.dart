@@ -33,7 +33,7 @@ Future<T?>? toRoute<T>(
   }
 
   if (page.side == Side.left) {
-    if (styleSetting.layout.value == LayoutMode.desktop) {
+    if (styleSetting.isInDesktopLayout) {
       DesktopLayoutPageLogic logic = Get.find<DesktopLayoutPageLogic>();
 
       int? tabIndex = logic.state.icons.firstIndexWhereOrNull((icon) => icon.routeName == routeName);
@@ -286,7 +286,8 @@ bool isRouteAtTop(String routeName) {
   if (side == Side.left) {
     if (styleSetting.actualLayout == LayoutMode.desktop) {
       DesktopLayoutPageLogic logic = Get.find<DesktopLayoutPageLogic>();
-      return logic.state.icons[logic.state.selectedTabIndex].routeName == routeName || leftRouting.current == routeName;
+      final top = leftRouting.current;
+      return top == routeName || ((top == Routes.desktopHome || top.isEmpty) && logic.state.icons[logic.state.selectedTabIndex].routeName == routeName);
     }
     return leftRouting.current == routeName;
   }

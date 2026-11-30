@@ -1,5 +1,4 @@
 import 'package:animate_do/animate_do.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/config/ui_config.dart';
@@ -18,11 +17,14 @@ import '../../../routes/routes.dart';
 import '../../../service/search_history_service.dart';
 import '../../../service/tag_translation_service.dart';
 import '../../../utils/route_util.dart';
+import '../../../widget/eh_gallery_collection.dart';
 import '../../../widget/eh_gallery_list_card_.dart';
 import '../../../widget/eh_search_config_dialog.dart';
 import '../../../widget/eh_tag.dart';
 import '../../../widget/eh_wheel_speed_controller.dart';
+import '../../../widget/gallery_viewport.dart';
 import '../macos_search_card_download.dart';
+import '../search_resume_controls.dart';
 
 mixin SearchPageMixin<L extends SearchPageLogicMixin, S extends SearchPageStateMixin> on BasePage<L, S> {
   @override
@@ -31,22 +33,50 @@ mixin SearchPageMixin<L extends SearchPageLogicMixin, S extends SearchPageStateM
   @override
   S get state;
 
-  bool get _showCardDownloads => !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS && logic.isGalleryQuery;
+  bool get _macGallerySearch => UIConfig.isMacOS && logic.isGalleryQuery;
 
   @override
-  GalleryCoverBuilder? get decorateGalleryCover => _showCardDownloads ? buildMacosSearchCardCover : null;
+  GalleryCoverBuilder? get decorateGalleryCover => _macGallerySearch ? buildMacosSearchCardCover : null;
+
+  @override
+  GalleryCardBuilder? get decorateGalleryCard {
+    final target = logic.searchResumeResult.value?.gallery;
+    if (target == null) {
+      return null;
+    }
+    return (row, _, card) => identical(row, target)
+        ? Builder(
+            key: ValueKey('search-position-gallery-${row.gid}-${row.token}'),
+            builder: (context) => Semantics(
+              container: true,
+              label: 'GID ${row.gid}',
+              child: DecoratedBox(
+                position: DecorationPosition.foreground,
+                decoration: BoxDecoration(border: Border.all(color: Theme.of(context).colorScheme.primary, width: 2)),
+                child: card,
+              ),
+            ),
+          )
+        : card;
+  }
+
+  @override
+  GalleryViewportController? get galleryViewport => _macGallerySearch ? state.galleryViewport : null;
+
+  @override
+  VoidCallback? get autoLoadMore => logic.waitingForResumeScroll ? null : super.autoLoadMore;
 
   @override
   Widget buildListBody(BuildContext context) {
     final results = super.buildListBody(context);
-    if (!_showCardDownloads) {
+    if (!_macGallerySearch) {
       return results;
     }
-    // Keep download feedback with these results, including in a split-view search pane.
-    return ScaffoldMessenger(child: Scaffold(backgroundColor: Colors.transparent, body: results));
+    // Keep card feedback in its own search pane.
+    return ScaffoldMessenger(child: Scaffold(backgroundColor: Colors.transparent, body: SearchResumeResults(logic: logic, child: results)));
   }
 
-  List<Widget> buildActionButtons({VisualDensity? visualDensity, double? compactSize, double? spacing}) {
+  List<Widget> buildActionButtons(BuildContext context, {VisualDensity? visualDensity, double? compactSize, double? spacing}) {
     final BoxConstraints? buttonConstraints = compactSize == null ? null : BoxConstraints.tightFor(width: compactSize, height: compactSize);
     final EdgeInsetsGeometry? buttonPadding = compactSize == null ? null : EdgeInsets.zero;
 
@@ -79,8 +109,21 @@ mixin SearchPageMixin<L extends SearchPageLogicMixin, S extends SearchPageStateM
         constraints: buttonConstraints,
         padding: buttonPadding,
       ),
+      if (UIConfig.isMacOS)
+        PopupMenuButton<bool>(
+          key: const ValueKey('search-position-menu'),
+          tooltip: 'savedSearchPositions'.tr,
+          icon: const Icon(Icons.bookmark_border),
+          style: IconButton.styleFrom(visualDensity: visualDensity),
+          onSelected: (save) => save ? chooseSearchPosition(context, logic) : showSearchPositions(context),
+          itemBuilder: (_) => [
+            PopupMenuItem(value: true, enabled: logic.canSaveSearchResumePosition, child: Text('saveSearchPosition'.tr)),
+            PopupMenuItem(value: false, child: Text('savedSearchPositions'.tr)),
+          ],
+        ),
       IconButton(
         icon: const Icon(Icons.more_vert),
+        tooltip: 'quickSearch'.tr,
         onPressed: () => toRoute(Routes.quickSearch),
         visualDensity: visualDensity,
         constraints: buttonConstraints,

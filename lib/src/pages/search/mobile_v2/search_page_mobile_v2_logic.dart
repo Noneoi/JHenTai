@@ -1,6 +1,5 @@
 import 'dart:convert';
 
-import 'package:get/get.dart';
 import 'package:jhentai/src/pages/search/mixin/new_search_argument.dart';
 import 'package:jhentai/src/pages/search/mobile_v2/search_page_mobile_v2_state.dart';
 
@@ -22,20 +21,25 @@ class SearchPageMobileV2Logic extends BasePageLogic with SearchPageLogicMixin {
 
   static SearchPageMobileV2Logic? get current => stack.isEmpty ? null : stack.last;
 
-  SearchPageMobileV2Logic() {
+  final NewSearchArgument? argument;
+
+  SearchPageMobileV2Logic([this.argument]) {
     stack.add(this);
   }
 
   @override
   Future<void> onReady() async {
     await state.searchConfigInitCompleter.future;
+    if (isClosed) {
+      return;
+    }
 
     String? keyword;
     SearchBehaviour searchBehaviour = preferenceSetting.searchBehaviour.value;
     SearchConfig? rewriteSearchConfig;
 
-    if (Get.arguments is NewSearchArgument) {
-      NewSearchArgument argument = Get.arguments;
+    final argument = this.argument;
+    if (argument != null) {
       final position = argument.resumePosition;
       if (UIConfig.isMacOS && position != null) {
         await restoreSearchResumePosition(position);
@@ -59,7 +63,7 @@ class SearchPageMobileV2Logic extends BasePageLogic with SearchPageLogicMixin {
       state.searchConfig = SearchConfig(keyword: keyword);
     }
 
-    if (Get.arguments is NewSearchArgument) {
+    if (argument != null) {
       handleClearAndRefresh();
     }
   }

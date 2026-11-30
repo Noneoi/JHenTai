@@ -5,11 +5,16 @@ import 'package:jhentai/src/model/gallery_image_page_url.dart';
 import 'package:jhentai/src/model/gallery_url.dart';
 import 'package:jhentai/src/pages/base/base_page_state.dart';
 
+import '../../../model/search_resume_position.dart';
 import '../../../service/tag_translation_service.dart';
+import '../../../widget/gallery_viewport.dart';
 
 enum SearchPageBodyType { galleries, suggestionAndHistory }
 
 mixin SearchPageStateMixin on BasePageState {
+  late final galleryViewport = GalleryViewportController();
+  SearchResumeResult? shownResumeLocation;
+
   /// used to init body
   bool hasSearched = false;
 

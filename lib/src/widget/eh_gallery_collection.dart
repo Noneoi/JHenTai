@@ -12,6 +12,7 @@ import '../model/gallery.dart';
 import 'eh_gallery_list_card_.dart';
 import '../setting/style_setting.dart';
 import 'eh_gallery_waterflow_card.dart';
+import 'gallery_viewport.dart';
 
 typedef GalleryCardBuilder = Widget Function(Gallery gallery, int index, Widget card);
 
@@ -26,6 +27,7 @@ Widget EHGalleryCollection({
   int? Function(Gallery)? rankOf,
   GalleryCoverBuilder? decorateCover,
   GalleryCardBuilder? decorateCard,
+  GalleryViewportController? viewport,
   void Function(Gallery row, int index)? chooseFavorite,
   CardContextMenuCallback? handleLongPressCard,
   CardContextMenuCallback? handleSecondaryTapCard,
@@ -47,10 +49,11 @@ Widget EHGalleryCollection({
     );
   }
 
-  Widget _buildGalleryList() {
+  Widget _buildGalleryList(FlutterSliverListController? controller) {
     /// use FlutterSliverList to [keepPosition] when insert items at top
     return FlutterSliverList(
       key: key,
+      controller: controller,
       delegate: FlutterListViewDelegate(
         (_, int index) {
           if (index == galleries.length - 1 && loadingState == LoadingState.idle && handleLoadMore != null) {
@@ -87,11 +90,12 @@ Widget EHGalleryCollection({
     );
   }
 
-  Widget _buildGalleryWaterfallFlow() {
+  Widget _buildGalleryWaterfallFlow(Key? gridKey) {
     return SliverPadding(
       key: key,
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       sliver: SliverWaterfallFlow(
+        key: gridKey,
         gridDelegate: styleSetting.crossAxisCountInWaterFallFlow.value == null
             ? SliverWaterfallFlowDelegateWithMaxCrossAxisExtent(
                 maxCrossAxisExtent: listMode == ListMode.waterfallFlowBig ? UIConfig.waterFallFlowCardWidthBig : UIConfig.waterFallFlowCardWidthSmall,
@@ -128,9 +132,15 @@ Widget EHGalleryCollection({
     );
   }
 
-  if (listMode == ListMode.flat || listMode == ListMode.flatWithoutTags || listMode == ListMode.listWithoutTags || listMode == ListMode.listWithTags) {
-    return _buildGalleryList();
+  final list = listMode == ListMode.flat || listMode == ListMode.flatWithoutTags || listMode == ListMode.listWithoutTags || listMode == ListMode.listWithTags;
+  if (viewport != null) {
+    return GalleryViewport(
+      key: key,
+      controller: viewport,
+      galleries: galleries,
+      isList: list,
+      builder: (controller, gridKey) => list ? _buildGalleryList(controller) : _buildGalleryWaterfallFlow(gridKey),
+    );
   }
-
-  return _buildGalleryWaterfallFlow();
+  return list ? _buildGalleryList(null) : _buildGalleryWaterfallFlow(null);
 }

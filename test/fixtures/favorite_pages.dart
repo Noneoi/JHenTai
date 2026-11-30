@@ -52,6 +52,7 @@ class FavoriteBrowseSite {
   FutureOr<String> Function(Map<String, String>)? search;
   FutureOr<String> Function(HttpRequest)? searchPage;
   String? popular;
+  String? ranklist;
   String Function(GalleryUrl)? detail;
   FutureOr<String> Function(HttpRequest)? myTags;
   FutureOr<bool> Function(HttpRequest)? popup;
@@ -131,7 +132,9 @@ class FavoriteBrowseSite {
         return;
       }
       expectSync(request.method, 'GET');
-      if (request.uri.path == '/popular' && popular != null) {
+      if (request.uri.path == '/toplist.php' && ranklist != null) {
+        request.response.write(ranklist);
+      } else if (request.uri.path == '/popular' && popular != null) {
         request.response.write(popular);
       } else if (request.uri.path == '/' && (search != null || searchPage != null)) {
         request.response.write(await (searchPage?.call(request) ?? search!(request.uri.queryParameters)));

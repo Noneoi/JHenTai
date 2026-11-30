@@ -69,7 +69,7 @@ class DesktopSearchPageTabView extends BasePage<DesktopSearchPageTabLogic, Deskt
       child: Row(
         children: [
           Expanded(child: buildSearchField().marginOnly(left: 8)),
-          ...buildActionButtons(compactSize: UIConfig.desktopSearchBarHeight, spacing: 4),
+          ...buildActionButtons(context, compactSize: UIConfig.desktopSearchBarHeight, spacing: 4),
         ],
       ),
     );

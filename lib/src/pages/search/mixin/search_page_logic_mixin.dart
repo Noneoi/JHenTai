@@ -64,8 +64,28 @@ mixin SearchPageLogicMixin on BasePageLogic {
   GallerySearchResults? _gallerySearch;
   SearchResumePosition? _resumeTarget;
   final _searchResumeResult = ValueNotifier<SearchResumeResult?>(null);
+  bool _resumeScrollStarted = false;
 
   ValueListenable<SearchResumeResult?> get searchResumeResult => _searchResumeResult;
+
+  bool get waitingForResumeScroll => _resumeTarget != null && !_resumeScrollStarted;
+
+  void startResumeScroll() {
+    if (waitingForResumeScroll && _searchResumeResult.value != null) {
+      _resumeScrollStarted = true;
+      // A short restored page may already have its last card in the cache.
+      updateSafely([bodyId]);
+    }
+  }
+
+  Future<void> returnToResumeQuery() async {
+    final position = _resumeTarget;
+    if (position == null || !acceptsGalleryPage) {
+      return;
+    }
+    state.searchConfig = position.config;
+    await refreshSearchResults(recordHistory: false, keepGallerySite: true);
+  }
 
   @protected
   bool get hasSearchResumeTarget => _resumeTarget != null;
@@ -121,6 +141,8 @@ mixin SearchPageLogicMixin on BasePageLogic {
   Future<void> _loadSearchResume(SearchResumePosition position) async {
     state.searchConfig = position.config;
     _resumeTarget = position;
+    state.shownResumeLocation = null;
+    _resumeScrollStarted = false;
     _searchResumeResult.value = null;
     _prepareSearchResults(recordHistory: false);
     final search = _gallerySearch = GallerySearchResults(state.searchConfig, position.site);
@@ -146,6 +168,7 @@ mixin SearchPageLogicMixin on BasePageLogic {
 
   void _forgetSearchResume() {
     _resumeTarget = null;
+    state.shownResumeLocation = null;
     _searchResumeResult.value = null;
   }
 
