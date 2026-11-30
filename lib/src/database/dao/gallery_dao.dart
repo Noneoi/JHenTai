@@ -39,6 +39,19 @@ class GalleryDao {
     return await query.getSingleOrNull() != null;
   }
 
+  static Future<Set<int>> selectExistingGids(Iterable<int> gids) async {
+    final existing = <int>{};
+    final table = appDb.galleryDownloaded;
+    for (final chunk in gids.slices(500)) {
+      final rows = await (appDb.selectOnly(table)
+            ..addColumns([table.gid])
+            ..where(table.gid.isIn(chunk)))
+          .get();
+      existing.addAll(rows.map((row) => row.read(table.gid)!));
+    }
+    return existing;
+  }
+
   static Future<List<GalleryDownloadedData>> selectGalleriesForTagRefresh(int pageNo, int pageSize) {
     return (appDb.select(appDb.galleryDownloaded)
           ..orderBy([(gallery) => OrderingTerm(expression: gallery.tagRefreshTime)])

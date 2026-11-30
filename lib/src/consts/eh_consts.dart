@@ -18,6 +18,7 @@ class EHConsts {
   static String get EApi => ehSetting.site.value == 'EH' ? EHApi : EXApi;
 
   static const String EHApi = 'https://api.e-hentai.org/api.php';
+  static const int maxGalleryPageCount = 2000;
 
   static const String EXApi = 'https://exhentai.org/api.php';
 

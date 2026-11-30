@@ -1097,7 +1097,7 @@ class _ControlledGalleryQueue extends GalleryDownloadService {
   late Completer<GalleryEnqueueResult> response;
 
   @override
-  Future<GalleryEnqueueResult> enqueueGalleryWithDefaults(Gallery gallery) {
+  Future<GalleryEnqueueResult> enqueueGalleryWithDefaults(Gallery gallery, {void Function(GalleryDownloadTaskIdentity)? onCreated}) {
     requests.add(gallery);
     return response.future;
   }

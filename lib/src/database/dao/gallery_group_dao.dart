@@ -6,6 +6,14 @@ class GalleryGroupDao {
     return (appDb.select(appDb.galleryGroup)..orderBy([(t) => OrderingTerm(expression: t.sortOrder)])).get();
   }
 
+  static Future<bool> containsGalleryGroup(String name) async {
+    final table = appDb.galleryGroup;
+    final query = appDb.selectOnly(table)
+      ..addColumns([table.groupName])
+      ..where(table.groupName.equals(name));
+    return await query.getSingleOrNull() != null;
+  }
+
   static Future<int> insertGalleryGroup(GalleryGroupData galleryGroupData) {
     return appDb.into(appDb.galleryGroup).insert(galleryGroupData, mode: InsertMode.insertOrIgnore);
   }

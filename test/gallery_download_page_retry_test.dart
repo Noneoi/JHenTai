@@ -76,7 +76,7 @@ void main() {
       expect(fixture.activity(10), GalleryDownloadActivity.completed);
       expect(fixture.activity(40), GalleryDownloadActivity.paused);
       expect((await GalleryDao.selectGallery(10))!.downloadStatusIndex, DownloadStatus.downloaded.index);
-      expect(outcomes, [(gid: 10, result: GalleryDownloadTerminalResult.completed)]);
+      expect(outcomes, [(gid: 10, taskId: fixture.service.galleryDownloadInfos[10]!.taskId, result: GalleryDownloadTerminalResult.completed)]);
       expect(fixture.network.maxActiveGalleryTransfers, limit);
     });
   }
@@ -257,7 +257,7 @@ void main() {
     expect(fixture.activity(10), GalleryDownloadActivity.completed);
     expect((await GalleryDao.selectGallery(10))!.downloadStatusIndex, DownloadStatus.downloaded.index);
     expect(fixture.network.requests, ['/queue/20/0.jpg']);
-    expect(outcomes, [(gid: 10, result: GalleryDownloadTerminalResult.completed)]);
+    expect(outcomes, [(gid: 10, taskId: fixture.service.galleryDownloadInfos[10]!.taskId, result: GalleryDownloadTerminalResult.completed)]);
   });
 
   test('stopping on an explicit page error releases the slot and emits one durable failure', () async {
@@ -279,7 +279,7 @@ void main() {
     error.finish();
     await Future.wait(next.map((hold) => hold.arrived.future)).timeout(_wait);
     await _until(() => outcomes.isNotEmpty);
-    expect(outcomes, [(gid: 10, result: GalleryDownloadTerminalResult.failed)]);
+    expect(outcomes, [(gid: 10, taskId: fixture.service.galleryDownloadInfos[10]!.taskId, result: GalleryDownloadTerminalResult.failed)]);
     expect(fixture.activity(10), GalleryDownloadActivity.paused);
     expect((await GalleryDao.selectGallery(10))!.downloadStatusIndex, DownloadStatus.paused.index);
     expect(fixture.page(failed, 1).existsSync(), isFalse);
@@ -950,7 +950,7 @@ void main() {
     expect(fixture.activity(30), GalleryDownloadActivity.paused);
     expect(waiting.first.arrived.isCompleted, isFalse);
     await _until(() => outcomes.isNotEmpty);
-    expect(outcomes, [(gid: 10, result: GalleryDownloadTerminalResult.failed)]);
+    expect(outcomes, [(gid: 10, taskId: fixture.service.galleryDownloadInfos[10]!.taskId, result: GalleryDownloadTerminalResult.failed)]);
 
     final resumed = fixture.network.hold('/limited.jpg', [2], ignoreCancellation: true);
     final closing = fixture.network.hold('/limited.jpg', [3], ignoreCancellation: true);
@@ -970,7 +970,7 @@ void main() {
     expect(fixture.page(limited, 0).existsSync(), isFalse);
     expect(fixture.page(other, 0).existsSync(), isFalse);
     expect((await GalleryImageDao.selectImagesByGalleryId(10)).single.downloadStatusIndex, DownloadStatus.downloading.index);
-    expect(outcomes, [(gid: 10, result: GalleryDownloadTerminalResult.failed)]);
+    expect(outcomes, [(gid: 10, taskId: fixture.service.galleryDownloadInfos[10]!.taskId, result: GalleryDownloadTerminalResult.failed)]);
     expect(fixture.stagingFiles, isEmpty);
   });
 
@@ -1009,6 +1009,52 @@ void main() {
     expect(await fixture.page(old, 0).readAsBytes(), [30]);
     expect(await fixture.page(next, 0).readAsBytes(), [30]);
     expect((await GalleryImageDao.selectImagesByGalleryId(20)).single.downloadStatusIndex, DownloadStatus.downloaded.index);
+  });
+
+  test('creation is reported before a fast terminal event and same GID replacement has a different identity', () async {
+    const gid = 51;
+    final url = imageLink(1, gid: gid);
+    const detailPath = '/gallery/$gid?p=0';
+    final request = GalleryDownloadRequest(
+      gid: gid,
+      token: '0123456789',
+      title: 'Synthetic identity check',
+      category: 'Non-H',
+      pageCount: 1,
+      galleryUrl: '${fixture.network.origin}/gallery/$gid',
+      publishTime: '2026-01-01 00:00:00',
+      downloadOriginalImage: false,
+      group: 'Test group',
+      tags: '',
+    );
+    await fixture.start();
+    final creations = <GalleryDownloadTaskIdentity>[];
+    final terminal = <GalleryDownloadTerminalEvent>[];
+    addTearDown(fixture.service.terminalEvents.listen((event) {
+      expect(creations, contains((gid: event.gid, taskId: event.taskId)));
+      terminal.add(event);
+    }).cancel);
+
+    fixture.network.replyHtml(detailPath, fixture.network.detailHtml([url.url]));
+    fixture.network.replyHtml(imagePagePath(1, gid: gid), fixture.network.imageHtml('/first.jpg'));
+    fixture.network.reply('/first.jpg', _pagePng);
+    final first = await fixture.service.downloadGallery(request, onCreated: creations.add);
+    await _until(() => terminal.length == 1);
+    expect(first.task, creations.single);
+    expect(terminal.single, (gid: gid, taskId: first.task!.taskId, result: GalleryDownloadTerminalResult.completed));
+    expect((await GalleryDao.selectGallery(gid, taskId: first.task!.taskId))!.downloadStatusIndex, DownloadStatus.downloaded.index);
+
+    await fixture.service.deleteGalleryByGid(gid);
+    fixture.network.replyHtml(detailPath, fixture.network.detailHtml([url.url]));
+    fixture.network.replyHtml(imagePagePath(1, gid: gid), fixture.network.imageHtml('/second.jpg'));
+    fixture.network.replyHtml('/second.jpg', _quotaExceeded);
+    final replacement = await fixture.service.downloadGallery(request, onCreated: creations.add);
+    await _until(() => terminal.length == 2);
+    expect(replacement.task, creations.last);
+    expect(replacement.task!.taskId, isNot(first.task!.taskId));
+    expect(terminal.last, (gid: gid, taskId: replacement.task!.taskId, result: GalleryDownloadTerminalResult.failed));
+    expect(await GalleryDao.selectGallery(gid, taskId: first.task!.taskId), isNull);
+    expect((await GalleryDao.selectGallery(gid, taskId: replacement.task!.taskId))!.downloadStatusIndex, DownloadStatus.paused.index);
   });
 }
 

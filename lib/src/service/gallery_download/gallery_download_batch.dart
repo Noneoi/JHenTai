@@ -345,7 +345,7 @@ extension GalleryDownloadBatches on GalleryDownloadService {
         case GalleryBatchAction.delete || GalleryBatchAction.reDownload:
           _repair.invalidate(gallery);
           superResolutionService.forgetDeletedGallery(gallery.gid);
-          _defaultEnqueues.remove(gallery.gid)?.complete(GalleryEnqueueResult.cancelled);
+          _retirePendingEnqueues(gallery.gid);
           _clearGalleryInfoInMemory(gallery);
       }
     }

@@ -10,9 +10,33 @@ import 'package:jhentai/src/service/log.dart';
 import 'package:path/path.dart';
 
 import '../service/jh_service.dart';
+import '../service/local_config_service.dart';
 import '../utils/toast_util.dart';
 
 DownloadSetting downloadSetting = DownloadSetting();
+
+enum GalleryDownloadGroupMode { automatic, fixed, lastUsed }
+
+/// A confirmed group may name a new group or refer to a group that must still exist.
+class GalleryDownloadGroupChoice {
+  final String name;
+  final bool requiresExistingGroup;
+
+  const GalleryDownloadGroupChoice(this.name, {this.requiresExistingGroup = false});
+}
+
+/// Group options captured when opening a regular download creation dialog.
+class GalleryDownloadGroupChoices {
+  final List<String> groups;
+  final GalleryDownloadGroupChoice _initial;
+
+  GalleryDownloadGroupChoices._(this.groups, this._initial);
+
+  String get initialGroup => _initial.name;
+
+  GalleryDownloadGroupChoice confirm(String name) =>
+      name == _initial.name ? _initial : GalleryDownloadGroupChoice(name, requiresExistingGroup: groups.contains(name));
+}
 
 class DownloadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircleBean {
   static const MethodChannel _macSingleImageSaveDirectory = MethodChannel('jhentai/single_image_save_directory');
@@ -21,6 +45,8 @@ class DownloadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCi
   late RxString downloadPath;
   RxBool downloadOriginalImageByDefault = false.obs;
   RxnString defaultGalleryGroup = RxnString();
+  final _useLastGalleryDownloadGroup = false.obs;
+  final _lastGalleryDownloadGroup = RxnString();
   RxnString defaultArchiveGroup = RxnString();
   RxBool prioritizeRecentGalleryGroups = true.obs;
   List<String> recentGalleryGroups = [];
@@ -62,6 +88,7 @@ class DownloadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCi
     }
     downloadOriginalImageByDefault.value = map['downloadOriginalImageByDefault'] ?? downloadOriginalImageByDefault.value;
     defaultGalleryGroup.value = map['defaultGalleryGroup'];
+    _useLastGalleryDownloadGroup.value = map['useLastGalleryDownloadGroup'] == true;
     defaultArchiveGroup.value = map['defaultArchiveGroup'];
     prioritizeRecentGalleryGroups.value = map['prioritizeRecentGalleryGroups'] ?? prioritizeRecentGalleryGroups.value;
     if (map['recentGalleryGroups'] != null) {
@@ -91,6 +118,7 @@ class DownloadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCi
       if (!Platform.isMacOS) 'singleImageSavePath': singleImageSavePath.value,
       'downloadOriginalImageByDefault': downloadOriginalImageByDefault.value,
       'defaultGalleryGroup': defaultGalleryGroup.value,
+      'useLastGalleryDownloadGroup': _useLastGalleryDownloadGroup.value,
       'defaultArchiveGroup': defaultArchiveGroup.value,
       'prioritizeRecentGalleryGroups': prioritizeRecentGalleryGroups.value,
       'recentGalleryGroups': recentGalleryGroups,
@@ -126,6 +154,15 @@ class DownloadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCi
         }
       } on Exception catch (e) {
         log.warning('Restore single image save directory failed', e);
+      }
+    }
+    final stored = await localConfigService.read(configKey: ConfigEnum.lastGalleryDownloadGroup);
+    if (stored != null) {
+      try {
+        final group = jsonDecode(stored);
+        _lastGalleryDownloadGroup.value = group is String && group.trim().isNotEmpty ? group : null;
+      } on FormatException {
+        _lastGalleryDownloadGroup.value = null;
       }
     }
   }
@@ -172,8 +209,57 @@ class DownloadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCi
 
   Future<void> saveDefaultGalleryGroup(String? group) async {
     log.debug('saveDefaultGalleryGroup:$group');
-    this.defaultGalleryGroup.value = group;
+    await saveGalleryDownloadGroupMode(group == null ? GalleryDownloadGroupMode.automatic : GalleryDownloadGroupMode.fixed, fixedGroup: group);
+  }
+
+  GalleryDownloadGroupMode get galleryDownloadGroupMode => _useLastGalleryDownloadGroup.isTrue
+      ? GalleryDownloadGroupMode.lastUsed
+      : defaultGalleryGroup.value == null
+          ? GalleryDownloadGroupMode.automatic
+          : GalleryDownloadGroupMode.fixed;
+
+  String? get lastGalleryDownloadGroup => _lastGalleryDownloadGroup.value;
+
+  Future<void> saveGalleryDownloadGroupMode(GalleryDownloadGroupMode mode, {String? fixedGroup}) async {
+    if (mode == GalleryDownloadGroupMode.fixed && (fixedGroup == null || fixedGroup.trim().isEmpty)) {
+      throw ArgumentError('A fixed gallery group requires a name');
+    }
+    if (mode != GalleryDownloadGroupMode.lastUsed) {
+      defaultGalleryGroup.value = mode == GalleryDownloadGroupMode.fixed ? fixedGroup : null;
+    }
+    _useLastGalleryDownloadGroup.value = mode == GalleryDownloadGroupMode.lastUsed;
     await saveBeanConfig();
+  }
+
+  GalleryDownloadGroupChoice defaultGalleryDownloadGroup(Iterable<String> groups) {
+    switch (galleryDownloadGroupMode) {
+      case GalleryDownloadGroupMode.fixed:
+        return GalleryDownloadGroupChoice(defaultGalleryGroup.value!);
+      case GalleryDownloadGroupMode.lastUsed:
+        final group = lastGalleryDownloadGroup;
+        if (group != null && groups.contains(group)) {
+          return GalleryDownloadGroupChoice(group, requiresExistingGroup: true);
+        }
+      case GalleryDownloadGroupMode.automatic:
+        break;
+    }
+    return GalleryDownloadGroupChoice('default'.tr);
+  }
+
+  GalleryDownloadGroupChoices captureGalleryDownloadGroups(Iterable<String> groups) {
+    final snapshot = List<String>.unmodifiable(groups);
+    return GalleryDownloadGroupChoices._(snapshot, defaultGalleryDownloadGroup(snapshot));
+  }
+
+  /// Called after a confirmed ordinary download has committed its actual group.
+  Future<void> rememberGalleryDownloadGroup(String group) async {
+    if (group.trim().isEmpty) {
+      return;
+    }
+    final write = localConfigService.write(configKey: ConfigEnum.lastGalleryDownloadGroup, value: jsonEncode(group)).then<void>((_) {
+      _lastGalleryDownloadGroup.value = group;
+    });
+    await Future.wait([write, saveRecentGalleryGroup(group)]);
   }
 
   Future<void> saveDefaultArchiveGroup(String? group) async {
@@ -192,7 +278,7 @@ class DownloadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCi
 
   Future<void> saveRecentGalleryGroup(String group) async {
     log.debug('saveRecentGalleryGroup:$group');
-    if (prioritizeRecentGalleryGroups.isFalse) {
+    if (prioritizeRecentGalleryGroups.isFalse || recentGalleryGroups.firstOrNull == group) {
       return;
     }
     recentGalleryGroups.removeWhere((candidate) => candidate == group);

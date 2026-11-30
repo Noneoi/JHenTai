@@ -45,6 +45,8 @@ enum ConfigEnum {
   myTagsSetting('MyTagsSetting'),
   builtInBlockedUser('builtInBlockedUser'),
   ranklistCooldown('ranklistCooldown'),
+  galleryMetadataCooldown('galleryMetadataCooldown'),
+  lastGalleryDownloadGroup('lastGalleryDownloadGroup'),
 
   /// page config
   downloadPageBodyType('downloadPageGalleryType'),

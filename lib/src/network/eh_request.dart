@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
@@ -11,6 +12,7 @@ import 'package:intl/intl.dart';
 import 'package:j_downloader/j_downloader.dart';
 import 'package:jhentai/src/consts/eh_consts.dart';
 import 'package:jhentai/src/database/database.dart';
+import 'package:jhentai/src/enum/config_enum.dart';
 import 'package:jhentai/src/exception/eh_site_exception.dart';
 import 'package:jhentai/src/model/gallery_page.dart';
 import 'package:jhentai/src/model/search_config.dart';
@@ -43,6 +45,16 @@ EHRequest ehRequest = EHRequest();
 
 class EHRequest with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
   final _ranklistGate = RanklistRequestGate(timing: ranklistSetting.timing, cooldownStore: const RanklistCooldownStore());
+  final _galleryMetadataGate = SiteRequestGate(
+    defaultTiming: const (requestInterval: Duration(seconds: 1), fallbackCooldown: Duration(minutes: 5)),
+    cooldownStore: const RanklistCooldownStore(null, ConfigEnum.galleryMetadataCooldown),
+    siteWarning: _galleryMetadataLimitWarning,
+    endpointName: 'gallery metadata',
+  );
+
+  static const galleryMetadataRequestLimit = 25;
+
+  DateTime? get activeGalleryMetadataCooldownUntil => _galleryMetadataGate.activeCooldownUntil;
 
   final ranklistAccountRevision = 0.obs;
 
@@ -73,10 +85,14 @@ class EHRequest with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
 
     systemProxyAddress = await getSystemProxyAddress();
     await _initProxy();
+    await _galleryMetadataGate.restoreCooldown();
     if (RanklistSetting.isSupported) {
       await _ranklistGate.restoreCooldown();
-      _dio.httpClientAdapter = RanklistHttpAdapter(onResponseHeaders: _ranklistGate.observeResponseHeaders);
     }
+    _dio.httpClientAdapter = RanklistHttpAdapter(
+      onResponseHeaders: RanklistSetting.isSupported ? _ranklistGate.observeResponseHeaders : null,
+      onGalleryMetadataResponseHeaders: _galleryMetadataGate.observeResponseHeaders,
+    );
 
     await _initCookieManager();
 
@@ -386,39 +402,69 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
     return _parseResponse(response, parser);
   }
 
+  /// Reads page zero of a previously cached detail page without reaching the site.
+  Future<T?> readCachedDetailPage<T>({required String galleryUrl, required HtmlParser<T> parser}) async {
+    final first = preferenceSetting.showAllComments.isTrue ? 1 : 0;
+    for (final showComments in [first, 1 - first]) {
+      try {
+        final response = await EHCacheManager.readCachedGet(galleryUrl, {'p': 0, 'hc': showComments});
+        if (response != null) {
+          return await _parseResponse(response, parser);
+        }
+      } catch (_) {
+        // Another variant may have a usable page.
+      }
+    }
+    return null;
+  }
+
   Future<T> requestGalleryMetadata<T>({
     required int gid,
     required String token,
     required HtmlParser<T> parser,
-  }) async {
-    Response response = await _postWithErrorHandler(
-      EHConsts.EHApi,
-      options: Options(contentType: Headers.jsonContentType),
-      data: {
-        'method': 'gdata',
-        'gidlist': [
-          [gid, token]
-        ],
-        "namespace": 1,
-      },
-    );
-    return _parseResponse(response, parser);
-  }
+  }) =>
+      requestGalleryMetadatas(list: [(gid: gid, token: token)], parser: parser);
 
   Future<T> requestGalleryMetadatas<T>({
     required List<({int gid, String token})> list,
     required HtmlParser<T> parser,
+    CancelToken? cancelToken,
   }) async {
-    Response response = await _postWithErrorHandler(
-      EHConsts.EHApi,
-      options: Options(contentType: Headers.jsonContentType),
-      data: {
-        'method': 'gdata',
-        'gidlist': list.map((item) => [item.gid, item.token]).toList(),
-        "namespace": 1,
-      },
-    );
-    return _parseResponse(response, parser);
+    if (list.isEmpty || list.length > galleryMetadataRequestLimit) {
+      throw ArgumentError('gdata requires between 1 and $galleryMetadataRequestLimit galleries');
+    }
+    final token = cancelToken ?? CancelToken();
+    final gids = [for (final gallery in list) [gallery.gid, gallery.token]];
+    await _galleryMetadataGate.restoreCooldown();
+    final Response<String> response;
+    try {
+      response = await _galleryMetadataGate.request<String>(
+        cancelToken: token,
+        allowAfterCooldown: true,
+        send: () => _dio.post<String>(
+          EHConsts.EHApi,
+          cancelToken: token,
+          options: Options(
+            contentType: Headers.jsonContentType,
+            responseType: ResponseType.plain,
+            followRedirects: false,
+            extra: {
+              EHCookieManager.anonymousRequestExtraKey: true,
+              RanklistHttpAdapter.galleryMetadataRequestExtraKey: true,
+            },
+          ),
+          data: {'method': 'gdata', 'gidlist': gids, 'namespace': 1},
+        ),
+      );
+    } on DioException catch (error) {
+      throw _convertExceptionIfGalleryDeleted(error);
+    }
+    _emitEHExceptionIfFailed(response);
+    final result = await _parseResponse(response, parser);
+    if (token.isCancelled) {
+      throw token.cancelError!;
+    }
+    return result;
   }
 
   Future<T> requestRanklistPage<T>({
@@ -1112,3 +1158,31 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
     }
   }
 }
+
+final _galleryMetadataLimit = RegExp(r'\b(rate limit|too many requests|exceeded your image)\b', caseSensitive: false);
+
+String? _galleryMetadataLimitWarning(Object? data) {
+  if (data is! String) {
+    return null;
+  }
+  final body = data.trimLeft();
+  if (body.startsWith('{') || body.startsWith('[')) {
+    // Gallery titles and tags are server data. Only a top-level API error can
+    // represent a rate limit for the request.
+    if (!body.contains('"error"')) {
+      return null;
+    }
+    try {
+      final decoded = jsonDecode(body);
+      final message = decoded is Map ? decoded['error'] : null;
+      return message is String ? _galleryMetadataLimitWarningText(message) : null;
+    } on FormatException {
+      return null;
+    }
+  }
+  return _galleryMetadataLimitWarningText(body);
+}
+
+String? _galleryMetadataLimitWarningText(String text) =>
+    siteRateLimitWarning(text) ??
+    (_galleryMetadataLimit.hasMatch(text) || text.startsWith('Your IP address') || text.startsWith('This IP address') ? text : null);

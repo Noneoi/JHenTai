@@ -1,3 +1,4 @@
+import 'package:collection/collection.dart';
 import 'package:drift/drift.dart';
 
 import '../database.dart';
@@ -5,6 +6,15 @@ import '../database.dart';
 class ArchiveDao {
   static Future<List<ArchiveDownloadedData>> selectArchives() {
     return (appDb.select(appDb.archiveDownloaded)..orderBy([(archive) => OrderingTerm(expression: archive.sortOrder)])).get();
+  }
+
+  static Future<Map<int, ArchiveDownloadedData>> selectArchivesByGid(Iterable<int> gids) async {
+    final archives = <int, ArchiveDownloadedData>{};
+    for (final chunk in gids.slices(500)) {
+      final rows = await (appDb.select(appDb.archiveDownloaded)..where((archive) => archive.gid.isIn(chunk))).get();
+      archives.addEntries(rows.map((row) => MapEntry(row.gid, row)));
+    }
+    return archives;
   }
 
   static Future<List<ArchiveDownloadedData>> selectArchivesForTagRefresh(int pageNo, int pageSize) {
