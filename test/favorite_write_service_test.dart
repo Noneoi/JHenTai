@@ -140,7 +140,7 @@ void main() {
                 .single;
             final changedBeforeEdit = (await _change(
               [b],
-              const FavoriteWriteAction.setCategory(2, noteEdit: (original: 'old draft', replacement: 'new draft')),
+              FavoriteWriteAction.editPopup(original: const FavoritePopupValue(2, 'old draft'), target: const FavoritePopupValue(2, 'new draft')),
             ))
                 .items
                 .single;
@@ -157,14 +157,31 @@ void main() {
             ]);
             expect(site.activity, ['GET 1', 'GET 2', 'GET 2', 'GET 2']);
             expect(site.value(b), (category: 2, note: _note));
-            final edit =
-                (await _change([b], const FavoriteWriteAction.setCategory(2, noteEdit: (original: _note, replacement: 'updated')))).items.single;
+            final edit = (await _change(
+              [b],
+              FavoriteWriteAction.editPopup(original: const FavoritePopupValue(2, _note), target: const FavoritePopupValue(2, 'updated')),
+            )).items.single;
             expect(edit.status, FavoriteWriteStatus.applied);
             expect(site.value(b), (category: 2, note: 'updated'));
             final wrongToken = a.copyWith(token: _token(900));
             final wrong = (await _change([wrongToken], const FavoriteWriteAction.add(2))).items.single;
             expect(wrong.issue, FavoriteWriteIssue.galleryUnavailable);
             expect(site.forms, hasLength(1));
+          }));
+
+  test(
+      'popup edits distinguish an empty note from a missing favorite',
+      () => _exercise((site) async {
+            final gallery = _gallery(1);
+            final edit = FavoriteWriteAction.editPopup(original: const FavoritePopupValue(3, ''), target: const FavoritePopupValue(3, 'new note'));
+            expect((await _change([gallery], edit)).items.single.issue, FavoriteWriteIssue.stateChanged);
+            expect(site.value(gallery), isNull);
+
+            site.put(gallery, 3, '');
+            final add = FavoriteWriteAction.editPopup(original: const FavoritePopupValue(null, ''), target: const FavoritePopupValue(4, ''));
+            expect((await _change([gallery], add)).items.single.issue, FavoriteWriteIssue.stateChanged);
+            expect(site.value(gallery), (category: 3, note: ''));
+            expect(site.activity, ['GET 1', 'GET 1']);
           }));
 
   test(
@@ -337,7 +354,7 @@ void main() {
             await favoriteSetting.fetchDataFromEH();
             expect(site.statsReads, 0);
             expect(site.activity, ['GET 1', 'POST 1']);
-            expect(await _service.readNote(_service.currentSession!, a), _note);
+            expect((await _service.readPopup(_service.currentSession!, a)).note, _note);
             expect(site.activity, ['GET 1', 'POST 1', 'GET 1']);
             expect(site.value(a), (category: 2, note: _note));
             expect(await RanklistCooldownStore(appDb, ConfigEnum.favoriteCooldown).read(), isNull);
@@ -362,7 +379,7 @@ void main() {
             };
             final token = CancelToken();
             final read = expectLater(
-              _service.readNote(_service.currentSession!, _gallery(1), cancelToken: token),
+              _service.readPopup(_service.currentSession!, _gallery(1), cancelToken: token),
               throwsA(isA<FavoriteRequestFailure>().having((error) => error.issue, 'issue', FavoriteWriteIssue.cancelled)),
             );
             final observer = AppDb();

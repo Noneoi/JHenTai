@@ -5,7 +5,6 @@ import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/config/ui_config.dart';
 import 'package:jhentai/src/extension/dio_exception_extension.dart';
-import 'package:jhentai/src/model/gallery_note.dart';
 import 'package:jhentai/src/setting/preference_setting.dart';
 import 'package:jhentai/src/utils/toast_util.dart';
 import 'package:jhentai/src/widget/loading_state_indicator.dart';
@@ -17,27 +16,19 @@ import '../service/log.dart';
 import '../utils/route_util.dart';
 import '../utils/snack_util.dart';
 
-typedef GalleryNoteFetchFunction = Future<GalleryNote> Function();
+typedef FavoriteDialogResult = ({FavoritePopupValue original, FavoritePopupValue target, bool remember});
 
 class EHFavoriteDialog extends StatefulWidget {
-  final int? selectedIndex;
-  final bool needInitNote;
-  final GalleryNoteFetchFunction? initNoteFuture;
+  const EHFavoriteDialog({super.key, this.loadFavorite});
 
-  const EHFavoriteDialog({
-    Key? key,
-    this.selectedIndex,
-    this.needInitNote = false,
-    this.initNoteFuture,
-  })  : assert(needInitNote == false || initNoteFuture != null),
-        super(key: key);
+  final Future<FavoritePopupValue> Function()? loadFavorite;
 
   @override
   State<EHFavoriteDialog> createState() => _EHFavoriteDialogState();
 }
 
 class _EHFavoriteDialogState extends State<EHFavoriteDialog> {
-  int? selectedIndex;
+  FavoritePopupValue _original = const FavoritePopupValue(null, '');
 
   final TextEditingController _controller = TextEditingController();
 
@@ -49,14 +40,12 @@ class _EHFavoriteDialogState extends State<EHFavoriteDialog> {
 
   @override
   void initState() {
-    selectedIndex = widget.selectedIndex;
-    if (widget.needInitNote) {
-      _initFavoriteNote();
+    super.initState();
+    if (widget.loadFavorite != null) {
+      _loadFavorite();
     } else {
       _loadingState = LoadingState.success;
     }
-
-    super.initState();
   }
 
   @override
@@ -72,7 +61,7 @@ class _EHFavoriteDialogState extends State<EHFavoriteDialog> {
       children: [
         LoadingStateIndicator(
           loadingState: _loadingState,
-          errorTapCallback: _initFavoriteNote,
+          errorTapCallback: _loadFavorite,
           successWidgetBuilder: () => Obx(
             () => Column(
               mainAxisSize: MainAxisSize.min,
@@ -82,7 +71,7 @@ class _EHFavoriteDialogState extends State<EHFavoriteDialog> {
                       (index, tagName) => ListTile(
                         dense: true,
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-                        selected: selectedIndex == index,
+                        selected: _original.category == index,
                         selectedTileColor: UIConfig.favoriteDialogTileColor(context),
                         leading: Text(
                           tagName,
@@ -92,16 +81,7 @@ class _EHFavoriteDialogState extends State<EHFavoriteDialog> {
                           favoriteSetting.favoriteCounts[index].toString(),
                           style: TextStyle(fontSize: UIConfig.favoriteDialogTrailingTextSize, color: UIConfig.favoriteDialogCountTextColor(context)),
                         ),
-                        onTap: () {
-                          backRoute(
-                            result: (
-                              isDelete: index == selectedIndex,
-                              favIndex: index,
-                              note: _controller.text,
-                              remember: remember,
-                            ),
-                          );
-                        },
+                        onTap: () => _finish(index == _original.category ? const FavoritePopupValue(null, '') : FavoritePopupValue(index, _controller.text)),
                       ),
                     )
                     .toList(),
@@ -144,19 +124,12 @@ class _EHFavoriteDialogState extends State<EHFavoriteDialog> {
                       TextButton(
                         child: Text('OK'.tr),
                         onPressed: () {
-                          if (selectedIndex == null) {
+                          if (_original.category == null) {
                             toast('addNoteHint'.tr);
                             return;
                           }
 
-                          backRoute(
-                            result: (
-                              isDelete: false,
-                              favIndex: selectedIndex,
-                              note: _controller.text,
-                              remember: remember,
-                            ),
-                          );
+                          _finish(FavoritePopupValue(_original.category, _controller.text));
                         },
                       ),
                     ],
@@ -170,23 +143,25 @@ class _EHFavoriteDialogState extends State<EHFavoriteDialog> {
     );
   }
 
-  Future<void> _initFavoriteNote() async {
-    assert(widget.initNoteFuture != null);
+  void _finish(FavoritePopupValue target) {
+    backRoute(result: (original: _original, target: target, remember: remember));
+  }
 
+  Future<void> _loadFavorite() async {
     if (_loadingState == LoadingState.loading) {
       return;
     }
     setState(() => _loadingState = LoadingState.loading);
 
     log.info('Get gallery favorite info');
-    GalleryNote note;
     try {
-      note = await widget.initNoteFuture!();
+      final favorite = await widget.loadFavorite!();
       if (!mounted) {
         return;
       }
-      _controller.text = note.note;
+      _controller.text = favorite.note;
       setState(() {
+        _original = favorite;
         if (_controller.text.isNotEmpty) {
           inNoteMode = true;
         }

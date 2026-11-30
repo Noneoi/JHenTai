@@ -12,26 +12,29 @@ export '../network/favorite_popup.dart' show FavoritePopupValue, FavoriteRequest
 
 enum _FavoriteAction { add, move, setCategory, remove }
 
-typedef FavoriteNoteEdit = ({String original, String replacement});
-
 class FavoriteWriteAction {
   const FavoriteWriteAction.add(int category, {int? expectedCategory}) : this._(_FavoriteAction.add, category, expectedCategory: expectedCategory);
   const FavoriteWriteAction.move(int category, {int? expectedCategory}) : this._(_FavoriteAction.move, category, expectedCategory: expectedCategory);
-  const FavoriteWriteAction.setCategory(int category, {int? expectedCategory, FavoriteNoteEdit? noteEdit})
-      : this._(_FavoriteAction.setCategory, category, expectedCategory: expectedCategory, noteEdit: noteEdit);
+  const FavoriteWriteAction.setCategory(int category, {int? expectedCategory}) : this._(_FavoriteAction.setCategory, category, expectedCategory: expectedCategory);
   const FavoriteWriteAction.remove({required bool confirmed, int? expectedCategory})
       : this._(_FavoriteAction.remove, null, expectedCategory: expectedCategory, confirmed: confirmed);
 
-  const FavoriteWriteAction._(this._kind, this._category, {int? expectedCategory, bool confirmed = true, FavoriteNoteEdit? noteEdit})
+  /// Applies the user's edit only while the source still matches the form they saw.
+  FavoriteWriteAction.editPopup({required FavoritePopupValue original, required FavoritePopupValue target})
+      : this._(target.category == null ? _FavoriteAction.remove : _FavoriteAction.setCategory, target.category, original: original, note: target.note);
+
+  const FavoriteWriteAction._(this._kind, this._category, {int? expectedCategory, bool confirmed = true, FavoritePopupValue? original, String? note})
       : _expectedCategory = expectedCategory,
         _confirmed = confirmed,
-        _noteEdit = noteEdit;
+        _original = original,
+        _note = note;
 
   final _FavoriteAction _kind;
   final int? _category;
   final int? _expectedCategory;
   final bool _confirmed;
-  final FavoriteNoteEdit? _noteEdit;
+  final FavoritePopupValue? _original;
+  final String? _note;
 }
 
 enum FavoriteWriteStatus { applied, unchanged, rejected, notSubmitted, unknown }
@@ -161,9 +164,6 @@ class FavoriteWriteService {
   Future<FavoritePopupValue> readPopup(FavoriteSession session, GalleryUrl gallery, {CancelToken? cancelToken}) =>
       _enqueue(() => _request.readFavoritePopup(session, gallery, cancelToken: cancelToken));
 
-  Future<String> readNote(FavoriteSession session, GalleryUrl gallery, {CancelToken? cancelToken}) async =>
-      (await readPopup(session, gallery, cancelToken: cancelToken)).note;
-
   /// Checks an ambiguous write with a fresh authenticated GET. If a valid
   /// popup shows a different state, the old outcome stays unknown and the
   /// user may make a fresh choice. This method never submits a POST.
@@ -252,22 +252,21 @@ class FavoriteWriteService {
       return _issue(gallery, FavoriteWriteStatus.notSubmitted, issue);
     }
 
-    if (action._expectedCategory != null && previous.category != action._expectedCategory) {
+    final original = action._original;
+    if ((original != null && !previous.matches(original)) || (action._expectedCategory != null && previous.category != action._expectedCategory)) {
       return _issue(gallery, FavoriteWriteStatus.rejected, FavoriteWriteIssue.stateChanged);
     }
     final removing = action._kind == _FavoriteAction.remove;
     final targetCategory = action._category;
-    final edit = action._noteEdit;
     final FavoriteWriteIssue? refusal = switch (action._kind) {
       _FavoriteAction.add when previous.category != null && previous.category != targetCategory => FavoriteWriteIssue.alreadyFavorited,
       _FavoriteAction.move when previous.category == null => FavoriteWriteIssue.notFavorited,
-      _FavoriteAction.setCategory when edit != null && previous.note != edit.original && previous.note != edit.replacement => FavoriteWriteIssue.stateChanged,
       _ => null,
     };
     if (refusal != null) {
       return _issue(gallery, FavoriteWriteStatus.rejected, refusal);
     }
-    final target = FavoritePopupValue(targetCategory, removing ? '' : edit?.replacement ?? previous.note);
+    final target = FavoritePopupValue(targetCategory, removing ? '' : action._note ?? previous.note);
     if (target.matches(previous)) {
       return _publish(session, operation, gallery, FavoriteWriteStatus.unchanged, target.category);
     }

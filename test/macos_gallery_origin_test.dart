@@ -258,13 +258,35 @@ void main() {
         expect(shelves.entries[_ex], (category: 2, note: _exNote));
 
         preferenceSetting.enableDefaultFavorite.value = false;
-        await click(heart);
         final chooser = find.byType(EHFavoriteDialog);
         Finder tile(int index) => find.descendant(of: chooser, matching: find.widgetWithText(ListTile, 'Shelf $index'));
         final note = find.descendant(of: chooser, matching: find.byType(TextField));
-        await pumpUntil(tester, () => note.evaluate().isNotEmpty);
-        expect(tester.widget<TextField>(note).controller!.text, _exNote);
-        expect(tester.widget<ListTile>(tile(2)).selected, isTrue);
+        final saveNote = find.descendant(of: chooser, matching: find.widgetWithText(TextButton, 'OK'));
+        Future<void> openChooser() async {
+          await click(heart);
+          await pumpUntil(tester, () => note.evaluate().isNotEmpty);
+        }
+
+        // A second client moved this favorite while the detail still shows shelf 2.
+        shelves.entries[_ex] = (category: 8, note: 'new source note');
+        await openChooser();
+        expect(tester.widget<ListTile>(tile(8)).selected, isTrue);
+        expect(tester.widget<TextField>(note).controller!.text, 'new source note');
+        await tester.enterText(note, _exNote);
+        await click(saveNote);
+        await changed(4);
+        shelves.expectForms(_ex, ['GET', 'GET', 'POST 8', 'GET']);
+        expect(shelves.entries[_ex], (category: 8, note: _exNote));
+
+        // Even an unchanged OK must not undo a move made after the editor opened.
+        await openChooser();
+        shelves.entries[_ex] = (category: 5, note: _exNote);
+        await click(saveNote);
+        await pumpUntil(tester, () => page.state.favoriteState == LoadingState.error);
+        shelves.expectForms(_ex, ['GET', 'GET']);
+        expect(shelves.entries[_ex], (category: 5, note: _exNote));
+
+        await openChooser();
         await click(tile(6));
         await changed(4);
         shelves.expectForms(_ex, ['GET', 'GET', 'POST 6', 'GET']);

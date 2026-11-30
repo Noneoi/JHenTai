@@ -634,16 +634,19 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
       );
     } else {
       /// we need to get current favorite note after opening the dialog if we have favorite this gallery.
-      ({bool isDelete, int favIndex, String note, bool remember})? result = await Get.dialog(
+      final result = await Get.dialog<FavoriteDialogResult>(
         EHFavoriteDialog(
-          selectedIndex: currentFavIndex,
-          needInitNote: currentFavIndex != null,
-          initNoteFuture: () => ehRequest.requestPopupPage<GalleryNote>(
-            state.galleryUrl.gid,
-            state.galleryUrl.token,
-            'addfav',
-            EHSpiderParser.favoritePopup2GalleryNote,
-          ),
+          loadFavorite: currentFavIndex == null
+              ? null
+              : () async {
+                  final note = await ehRequest.requestPopupPage<GalleryNote>(
+                    state.galleryUrl.gid,
+                    state.galleryUrl.token,
+                    'addfav',
+                    EHSpiderParser.favoritePopup2GalleryNote,
+                  );
+                  return FavoritePopupValue(currentFavIndex, note.note);
+                },
         ),
       );
 
@@ -651,7 +654,12 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
         return;
       }
 
-      operation = result;
+      operation = (
+        isDelete: result.target.category == null,
+        favIndex: result.target.category ?? result.original.category!,
+        note: result.target.note,
+        remember: result.remember,
+      );
       state.favoriteState = LoadingState.loading;
       updateSafely([favoriteId]);
     }
@@ -751,41 +759,16 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
               ? FavoriteWriteAction.remove(confirmed: true, expectedCategory: defaultCategory)
               : FavoriteWriteAction.setCategory(defaultCategory);
         } else {
-          String? sourceNote;
-          // Populate the chooser from the source when only the mirror has supplied a favorite.
-          if (currentCategory == null && state.galleryDetails != null && _sourceFavoriteDetails == null) {
-            state.favoriteState = LoadingState.loading;
-            updateSafely([favoriteId]);
-            final popup = await service.readPopup(session, gallery, cancelToken: token);
-            if (!visible() || service.currentSession != session) {
-              return;
-            }
-            currentCategory = popup.category;
-            sourceNote = popup.note;
-          }
-          var originalNote = '';
-          final choice = await Get.dialog<({bool isDelete, int favIndex, String note, bool remember})>(
-            EHFavoriteDialog(
-              selectedIndex: currentCategory,
-              needInitNote: currentCategory != null,
-              initNoteFuture: () async {
-                originalNote = sourceNote ?? await service.readNote(session, gallery, cancelToken: token);
-                return GalleryNote(note: originalNote);
-              },
-            ),
+          final choice = await Get.dialog<FavoriteDialogResult>(
+            EHFavoriteDialog(loadFavorite: () => service.readPopup(session, gallery, cancelToken: token)),
           );
           if (choice == null || !visible() || service.currentSession != session) {
             return;
           }
-          removing = choice.isDelete;
-          chosenCategory = choice.favIndex;
+          removing = choice.target.category == null;
+          chosenCategory = choice.target.category ?? choice.original.category!;
           remember = choice.remember;
-          action = removing
-              ? FavoriteWriteAction.remove(confirmed: true, expectedCategory: chosenCategory)
-              : FavoriteWriteAction.setCategory(
-                  chosenCategory,
-                  noteEdit: choice.note == originalNote ? null : (original: originalNote, replacement: choice.note),
-                );
+          action = FavoriteWriteAction.editPopup(original: choice.original, target: choice.target);
         }
 
         if (remember) {
