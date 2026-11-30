@@ -58,6 +58,7 @@ class _Shelves {
   };
   final lists = <String>[];
   final forms = <(String, String)>[];
+  bool refuseNextPost = false;
 
   String list(HttpRequest request) {
     final host = request.requestedUri.host;
@@ -91,6 +92,12 @@ class _Shelves {
       expectSync(request.method, 'POST');
       final form = Uri.splitQueryString(await utf8.decoder.bind(request).join());
       forms.add((host, 'POST ${form['favcat']}'));
+      if (refuseNextPost) {
+        refuseNextPost = false;
+        expectSync(form['favnote'], entries[host]!.note);
+        request.response.statusCode = HttpStatus.serviceUnavailable;
+        return false;
+      }
       entries[host] = (category: int.parse(form['favcat']!), note: form['favnote']!);
       request.response.write('<script>window.close();</script>');
     }
@@ -228,6 +235,21 @@ void main() {
         await save();
         expect(await saved(), {_address(_ex).url: _title(_ex)});
         shelves.expectForms(_ex, []);
+
+        // The first write leaves the source unchanged. Checking it reads once; only the next click may write.
+        final writes = ehRequest.favoriteWrites;
+        final session = writes.currentSession!;
+        final origin = listing.galleryUrl;
+        final page = DetailsPageLogic.current!;
+        shelves.refuseNextPost = true;
+        await click(heart);
+        await pumpUntil(tester, () => page.state.favoriteState == LoadingState.error);
+        expect(writes.pendingVerification(session, origin), isNotNull);
+        shelves.expectForms(_ex, ['GET', 'POST 2', 'GET']);
+        await click(heart);
+        await pumpUntil(tester, () => writes.pendingVerification(session, origin) == null && page.state.favoriteState == LoadingState.error);
+        shelves.expectForms(_ex, ['GET']);
+        expect(shelves.entries[_ex], (category: 5, note: _exNote));
 
         // The target is already selected on EH. On EX this heart must move, keeping the EX note.
         await click(heart);

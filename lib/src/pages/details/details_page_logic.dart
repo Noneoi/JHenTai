@@ -160,7 +160,7 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
   CancelToken? _readLaterLoad;
   Future<void>? _readLaterWrite;
   CancelToken? _favoriteOperation;
-  ({FavoriteWriteItem item, FavoriteSession session})? _lastFavorite;
+  ({FavoriteWriteItem item, FavoriteSession session})? _confirmedFavorite;
   GalleryDownloadInfo? _retainedDownload;
   int _readRequest = 0;
 
@@ -563,9 +563,9 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
   ({int? index, String? name}) get displayedFavorite {
     final details = _sourceFavoriteDetails;
     final listing = state.gallery;
-    final last = _lastFavorite;
-    if (details == null && listing == null && last != null && last.item.isConfirmed && ehRequest.favoriteSession == last.session) {
-      return (index: last.item.category, name: last.item.categoryName);
+    final confirmed = _confirmedFavorite;
+    if (details == null && listing == null && confirmed != null && ehRequest.favoriteSession == confirmed.session) {
+      return (index: confirmed.item.category, name: confirmed.item.categoryName);
     }
     return (index: details?.favoriteTagIndex ?? listing?.favoriteTagIndex, name: details?.favoriteTagName ?? listing?.favoriteTagName);
   }
@@ -734,11 +734,11 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
     var removing = false;
     try {
       final FavoriteWriteItem item;
-      final last = _lastFavorite;
-      if (last != null && last.session == session && last.item.canVerify && last.item.gallery.url == gallery.url) {
+      final pending = service.pendingVerification(session, gallery);
+      if (pending != null) {
         state.favoriteState = LoadingState.loading;
         updateSafely([favoriteId]);
-        item = await service.verify(last.item, cancelToken: token);
+        item = await service.verify(pending, cancelToken: token);
       } else {
         final FavoriteWriteAction action;
         final defaultCategory = userSetting.defaultFavoriteIndex.value;
@@ -804,10 +804,11 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
       if (!sameGallery() || service.currentSession != session) {
         return;
       }
-      if (item.canVerify || item.isConfirmed) {
-        _lastFavorite = (item: item, session: session);
+      if (item.canVerify) {
+        _confirmedFavorite = null;
       }
       if (item.isConfirmed) {
+        _confirmedFavorite = (item: item, session: session);
         state.gallery
           ?..favoriteTagIndex = item.category
           ..favoriteTagName = item.categoryName;
@@ -819,7 +820,7 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
           toast((item.category == null ? 'removeFavoriteSuccess' : 'favoriteGallerySuccess').tr, isCenter: false);
         }
       } else if (visible() && item.issue != FavoriteWriteIssue.cancelled) {
-        _showFavoriteFailure(item.issue, removing: removing, unknown: item.status == FavoriteWriteStatus.unknown);
+        _showFavoriteFailure(item.issue, removing: removing, needsVerification: item.canVerify);
       }
     } on FavoriteRequestFailure catch (failure) {
       if (visible() && service.currentSession == session && failure.issue != FavoriteWriteIssue.cancelled) {
@@ -835,10 +836,11 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
     }
   }
 
-  void _showFavoriteFailure(FavoriteWriteIssue? issue, {required bool removing, bool unknown = false}) {
+  void _showFavoriteFailure(FavoriteWriteIssue? issue, {required bool removing, bool needsVerification = false}) {
     state.favoriteState = LoadingState.error;
     final reason = switch (issue) {
-      _ when unknown => 'favoriteWriteUnknown',
+      _ when needsVerification => 'favoriteWriteUnknown',
+      FavoriteWriteIssue.stateChanged => 'favoriteStateChanged',
       FavoriteWriteIssue.authenticationRequired => 'needLoginToOperate',
       FavoriteWriteIssue.sessionChanged || FavoriteWriteIssue.sourceMismatch => 'favoriteSourceChanged',
       _ => 'getGalleryFavoriteInfoFailed',
