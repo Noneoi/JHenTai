@@ -75,8 +75,8 @@ class StyleSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircl
   }
 
   /// The layout actually applied for [layoutMode], degrade to mobile layout if the window width is under 600.
-  LayoutMode resolveActualLayout(LayoutMode layoutMode) {
-    if (layoutMode == LayoutMode.mobileV2 || layoutMode == LayoutMode.mobile || Get.width < 600) {
+  LayoutMode resolveActualLayout(LayoutMode layoutMode, {double? windowWidth}) {
+    if (layoutMode == LayoutMode.mobileV2 || layoutMode == LayoutMode.mobile || (windowWidth ?? Get.width) < 600) {
       return LayoutMode.mobileV2;
     }
     if (layoutMode == LayoutMode.tabletV2 || layoutMode == LayoutMode.tablet) {

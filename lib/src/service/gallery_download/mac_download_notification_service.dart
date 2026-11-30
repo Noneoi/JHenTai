@@ -63,6 +63,7 @@ class MacDownloadNotificationService with JHLifeCircleBeanErrorCatch implements 
   final _openRequests = ValueNotifier<int>(0);
   Listenable get openRequests => _openRequests;
   bool _pendingOpen = false;
+  bool get hasBufferedOpenRequest => _pendingOpen;
 
   StreamSubscription<GalleryDownloadNotificationSummary>? _summaries;
   bool get isListening => _summaries != null;

@@ -18,6 +18,20 @@ WindowService windowService = WindowService();
 
 class WindowService with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
   bool windowManagerInited = false;
+  Future<void>? _initialWindowRestore;
+
+  /// AppKit's window width can reach the saved size before Flutter receives its new view metrics.
+  Future<double?> restoredWindowWidth() async {
+    await _initialWindowRestore;
+    if (!windowManagerInited) {
+      return null;
+    }
+    try {
+      return (await windowManager.getSize()).width;
+    } on Exception {
+      return null;
+    }
+  }
 
   double windowWidth = 1280;
   double windowHeight = 720;
@@ -55,7 +69,7 @@ class WindowService with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean 
         titleBarStyle: GetPlatform.isWindows ? TitleBarStyle.hidden : TitleBarStyle.normal,
       );
 
-      windowManager.waitUntilReadyToShow(windowOptions, () async {
+      _initialWindowRestore = windowManager.waitUntilReadyToShow(windowOptions).then((_) async {
         await windowManager.show();
         await windowManager.focus();
         if (preferenceSetting.launchInFullScreen.isTrue) {
@@ -65,6 +79,8 @@ class WindowService with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean 
           await windowManager.maximize();
         }
         windowManagerInited = true;
+      }).catchError((Object error, StackTrace stack) {
+        log.error('Restore initial window failed', error, stack);
       });
     }
   }

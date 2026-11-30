@@ -15,6 +15,7 @@ import 'package:jhentai/src/pages/layout/mobile_v2/mobile_layout_page_v2.dart';
 import 'package:jhentai/src/pages/layout/mobile_v2/mobile_layout_page_v2_logic.dart';
 import 'package:jhentai/src/pages/layout/tablet_v2/tablet_layout_page_v2.dart';
 import 'package:jhentai/src/service/gallery_download/mac_download_notification_service.dart';
+import 'package:jhentai/src/service/windows_service.dart';
 import 'package:jhentai/src/setting/style_setting.dart';
 import 'package:jhentai/src/setting/user_setting.dart';
 import 'package:jhentai/src/service/log.dart';
@@ -92,6 +93,9 @@ class _HomePageState extends State<HomePage> with LoginRequiredMixin, WindowList
   @override
   void didChangeMetrics() {
     relayout();
+    if (macDownloadNotificationService.hasBufferedOpenRequest) {
+      _scheduleDownloadNotificationOpen();
+    }
   }
 
   @override
@@ -127,11 +131,17 @@ class _HomePageState extends State<HomePage> with LoginRequiredMixin, WindowList
   }
 
   Future<void> _openDownloadNotification() async {
-    if (!mounted || Get.currentRoute == Routes.lock) {
+    if (!mounted) {
       return;
     }
     final pending = await macDownloadNotificationService.hasPendingOpenRequest();
-    if (!mounted || !pending) {
+    if (!mounted || !pending || Get.currentRoute == Routes.lock) {
+      return;
+    }
+    // AppKit restores the saved window size after Flutter can already build a desktop home.
+    final windowWidth = await windowService.restoredWindowWidth();
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) {
       return;
     }
     final home = ModalRoute.of(context);
@@ -139,25 +149,49 @@ class _HomePageState extends State<HomePage> with LoginRequiredMixin, WindowList
       return;
     }
     // A resumed app can present its lock screen while the channel call is pending.
-    home.navigator?.popUntil((route) => identical(route, home) || route.settings.name == Routes.lock);
-    if (!home.isCurrent) {
+    if (!home.isCurrent || home.willHandlePopInternally) {
+      home.navigator?.popUntil((route) => route.settings.name == Routes.lock || (identical(route, home) && !route.willHandlePopInternally));
+      // Popping a full-screen page can itself trigger a deferred layout change.
+      if (home.isCurrent) {
+        _scheduleDownloadNotificationOpen();
+      }
       return;
     }
 
+    final layout = styleSetting.actualLayout;
+    if (windowWidth != null && layout != styleSetting.resolveActualLayout(styleSetting.preferredLayout, windowWidth: windowWidth)) {
+      return; // didChangeMetrics will retry on the layout for the restored window.
+    }
+    final GlobalKey<DownloadPageState> tab;
     if (styleSetting.isInDesktopLayout) {
       final logic = Get.find<DesktopLayoutPageLogic>();
       final index = logic.state.icons.indexWhere((icon) => icon.routeName == Routes.download);
       if (index < 0) {
         return;
       }
+      tab = logic.state.downloadTabKey;
       logic.handleTapTabBarButton(index);
     } else {
       if (styleSetting.isInTabletLayout) {
-        Get.nestedKey(leftV2)?.currentState?.popUntil((route) => route.settings.name == Routes.mobileLayoutV2);
+        Get.nestedKey(leftV2)?.currentState?.popUntil((route) => route.settings.name == Routes.mobileLayoutV2 && !route.willHandlePopInternally);
       }
-      Get.find<MobileLayoutPageV2Logic>().handleTapNavigationBarButton(1);
+      final logic = Get.find<MobileLayoutPageV2Logic>();
+      tab = logic.state.downloadTabKey;
+      logic.handleTapNavigationBarButton(1);
     }
-    DownloadPage.requestOrdinaryDownloads();
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted || !home.isCurrent) {
+      return;
+    }
+    final downloads = tab.currentState;
+    if (layout != styleSetting.actualLayout || downloads == null) {
+      _scheduleDownloadNotificationOpen();
+      return;
+    }
+    // A newer tab choice can supersede the click while the tab is mounting.
+    if (downloads.widget.isActive) {
+      downloads.showOrdinaryDownloads();
+    }
     macDownloadNotificationService.consumeOpenRequest();
   }
 

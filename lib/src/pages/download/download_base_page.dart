@@ -23,18 +23,13 @@ import 'mixin/gallery/gallery_download_selection.dart';
 class DownloadPage extends StatefulWidget {
   const DownloadPage({super.key, this.isActive = true});
 
-  static final _ordinaryRequested = ValueNotifier(false);
-
-  /// Select the regular library in the active download tab, including on first mount.
-  static void requestOrdinaryDownloads() => _ordinaryRequested.value = true;
-
   final bool isActive;
 
   @override
-  State<DownloadPage> createState() => _DownloadPageState();
+  DownloadPageState createState() => DownloadPageState();
 }
 
-class _DownloadPageState extends State<DownloadPage> {
+class DownloadPageState extends State<DownloadPage> {
   DownloadPageGalleryType galleryType = preferenceSetting.defaultDownloadTab.value;
   DownloadPageBodyType bodyType = GetPlatform.isMobile ? DownloadPageBodyType.list : DownloadPageBodyType.grid;
   Completer<void> bodyTypeCompleter = Completer<void>();
@@ -43,9 +38,6 @@ class _DownloadPageState extends State<DownloadPage> {
   @override
   void initState() {
     super.initState();
-    DownloadPage._ordinaryRequested.addListener(_selectRequestedGalleryType);
-    _selectRequestedGalleryType();
-
     localConfigService.read(configKey: ConfigEnum.downloadPageBodyType).then((bodyTypeString) {
       if (bodyTypeString != null) {
         bodyType = DownloadPageBodyType.values[int.tryParse(bodyTypeString) ?? 0];
@@ -65,22 +57,15 @@ class _DownloadPageState extends State<DownloadPage> {
         _galleryLogic?.leaveDownloadScope();
       }
     }
-    _selectRequestedGalleryType();
   }
 
   @override
   void dispose() {
-    DownloadPage._ordinaryRequested.removeListener(_selectRequestedGalleryType);
     _galleryLogic?.leaveDownloadScope();
     super.dispose();
   }
 
-  void _selectRequestedGalleryType() {
-    if (widget.isActive && DownloadPage._ordinaryRequested.value) {
-      DownloadPage._ordinaryRequested.value = false;
-      _changeView(DownloadPageGalleryType.download, bodyType);
-    }
-  }
+  void showOrdinaryDownloads() => _changeView(DownloadPageGalleryType.download, bodyType);
 
   void _changeView(DownloadPageGalleryType nextGalleryType, DownloadPageBodyType nextBodyType) {
     if (nextGalleryType == galleryType && nextBodyType == bodyType) {

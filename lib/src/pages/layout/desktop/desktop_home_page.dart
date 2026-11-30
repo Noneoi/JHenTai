@@ -26,7 +26,7 @@ class DesktopHomePage extends StatelessWidget {
             final page = icon.page();
             return Offstage(
               offstage: !isActive,
-              child: usesMacosDownloadSelection && page is DownloadPage ? DownloadPage(isActive: isActive) : page,
+              child: usesMacosDownloadSelection && page is DownloadPage ? DownloadPage(key: state.downloadTabKey, isActive: isActive) : page,
             );
           }).toList(),
         ),

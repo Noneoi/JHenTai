@@ -25,6 +25,7 @@ import '../../watched/watched_page_logic.dart';
 
 class DesktopLayoutPageState with DoubleTapToRefreshStateMixin {
   late final List<TabBarIcon> icons;
+  late final downloadTabKey = GlobalKey<DownloadPageState>();
 
   final selectedHomeRoute = ValueNotifier<String?>(null);
   final ranklistTabSelected = ValueNotifier(false);

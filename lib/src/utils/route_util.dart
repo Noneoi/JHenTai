@@ -4,6 +4,7 @@ import 'package:jhentai/src/extension/list_extension.dart';
 import 'package:jhentai/src/pages/home_page.dart';
 import 'package:jhentai/src/routes/eh_page.dart';
 import 'package:jhentai/src/routes/routes.dart';
+import 'package:jhentai/src/service/gallery_download/mac_download_notification_service.dart';
 import 'package:jhentai/src/service/log.dart';
 import 'package:jhentai/src/setting/style_setting.dart';
 
@@ -330,6 +331,11 @@ void relayout() {
 
   List<RouteSettings> openedRoutes = _popOpenedRoutes(oldLayout);
   styleSetting.actualLayout = newLayout;
+  // A notification received behind the lock opens the download tab after unlock.
+  // Restore only pages that can stay alongside that tab in the new layout.
+  if (macDownloadNotificationService.hasBufferedOpenRequest) {
+    openedRoutes.removeWhere((route) => newLayout == LayoutMode.mobileV2 || _sideOfRoute(route.name) != Side.right);
+  }
   if (openedRoutes.isNotEmpty) {
     _pushOpenedRoutesAfterLayoutBuilt(openedRoutes, newLayout);
   }

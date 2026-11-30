@@ -32,10 +32,12 @@ import 'package:jhentai/src/pages/gallery_image/gallery_image_page.dart';
 import 'package:jhentai/src/pages/gallery_image/gallery_image_page_logic.dart';
 import 'package:jhentai/src/pages/home_page.dart';
 import 'package:jhentai/src/pages/layout/desktop/desktop_layout_page.dart';
+import 'package:jhentai/src/pages/layout/mobile_v2/mobile_layout_page_v2_state.dart';
 import 'package:jhentai/src/pages/read/layout/horizontal_page/horizontal_page_layout_logic.dart';
 import 'package:jhentai/src/pages/read/read_page.dart';
 import 'package:jhentai/src/pages/read/read_page_logic.dart';
 import 'package:jhentai/src/pages/single_image/single_image.dart';
+import 'package:jhentai/src/routes/getx_router_observer.dart';
 import 'package:jhentai/src/routes/routes.dart';
 import 'package:jhentai/src/service/archive_download_service.dart';
 import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
@@ -46,6 +48,7 @@ import 'package:jhentai/src/service/path_service.dart';
 import 'package:jhentai/src/service/quick_search_service.dart';
 import 'package:jhentai/src/service/read_progress_service.dart';
 import 'package:jhentai/src/service/super_resolution_service.dart';
+import 'package:jhentai/src/service/windows_service.dart';
 import 'package:jhentai/src/setting/advanced_setting.dart';
 import 'package:jhentai/src/setting/eh_setting.dart';
 import 'package:jhentai/src/setting/preference_setting.dart';
@@ -153,6 +156,102 @@ void main() {
     });
   });
 
+  testWidgets('a cold notification lands on the ordinary list after the Mac restores its narrow window', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1160, 690);
+    addTearDown(tester.view.reset);
+    preferenceSetting.defaultTab.value = TabBarIconNameEnum.history;
+    preferenceSetting.defaultDownloadTab.value = DownloadPageGalleryType.archive;
+    await localConfigService.write(configKey: ConfigEnum.windowWidth, value: '470');
+    await localConfigService.write(configKey: ConfigEnum.downloadPageBodyType, value: DownloadPageBodyType.list.index.toString());
+
+    final oldWindow = windowService;
+    final oldNotifications = macDownloadNotificationService;
+    final oldToast = FToast().context;
+    windowService = WindowService();
+    final notifications = macDownloadNotificationService = MacDownloadNotificationService();
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const window = MethodChannel('window_manager');
+    const screen = MethodChannel('screen_retriever');
+    const channel = MacDownloadNotificationService.channel;
+    final restoreSize = Completer<void>();
+    var pending = true;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method != 'takeOpenRequest') {
+        return null;
+      }
+      final result = pending;
+      pending = false;
+      return result;
+    });
+    messenger.setMockMethodCallHandler(window, (call) async {
+      switch (call.method) {
+        case 'isFullScreen':
+        case 'isMaximized':
+        case 'isMinimized':
+          return false;
+        case 'setBounds' when call.arguments['width'] == 470:
+          await restoreSize.future;
+        case 'getBounds':
+          return {'x': 0.0, 'y': 0.0, 'width': 470.0, 'height': 690.0};
+      }
+      return null;
+    });
+    messenger.setMockMethodCallHandler(screen, (call) async => switch (call.method) {
+          'getPrimaryDisplay' => {'id': 1, 'size': {'width': 1280.0, 'height': 800.0}},
+          'getAllDisplays' => {'displays': []},
+          'getCursorScreenPoint' => {'x': 0.0, 'y': 0.0},
+          _ => throw MissingPluginException(call.method),
+        });
+    addTearDown(() async {
+      await notifications.dispose();
+      windowService = oldWindow;
+      macDownloadNotificationService = oldNotifications;
+      FToast().context = oldToast;
+      for (final mock in [window, screen, channel]) {
+        messenger.setMockMethodCallHandler(mock, null);
+      }
+    });
+
+    try {
+      await windowService.doInitBean();
+      await notifications.doInitBean();
+      await tester.pumpWidget(GetMaterialApp(
+        locale: const Locale('en', 'US'),
+        translations: LocaleText(),
+        navigatorObservers: [GetXRouterObserver(), FullScreenPageObserver()],
+        initialRoute: Routes.home,
+        getPages: Routes.pages,
+      ));
+      await _frames(tester);
+      expect(find.byType(DesktopLayoutPage), findsOneWidget);
+      restoreSize.complete();
+      await _frames(tester);
+      expect(windowService.windowManagerInited, isTrue);
+      // AppKit has applied the bounds. The engine can deliver new view metrics later.
+      tester.view.physicalSize = const Size(470, 690);
+      await _frames(tester);
+      expect(styleSetting.actualLayout, LayoutMode.mobileV2);
+      expect(find.byKey(const PageStorageKey('GalleryListDownloadBody')).hitTestable(), findsOneWidget);
+      expect(find.text('history'.tr).hitTestable(), findsNothing);
+      expect(preferenceSetting.defaultTab.value, TabBarIconNameEnum.history);
+      expect(preferenceSetting.defaultDownloadTab.value, DownloadPageGalleryType.archive);
+
+      await tester.tap(find.text('home'.tr).last);
+      await _frames(tester);
+      await messenger.handlePlatformMessage(channel.name, const StandardMethodCodec().encodeMethodCall(const MethodCall('openDownloads')), (_) {});
+      await _frames(tester);
+      expect(find.text('history'.tr).hitTestable(), findsOneWidget);
+      expect(find.byKey(const PageStorageKey('GalleryListDownloadBody')), findsNothing);
+    } finally {
+      if (!restoreSize.isCompleted) {
+        restoreSize.complete();
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+      await pumpOperation(tester, closeFixture());
+    }
+  }, variant: mac, skip: !Platform.isMacOS);
+
   for (final width in [420.0, 1240.0]) {
     testWidgets('a buffered notification opens ordinary downloads after unlock and from a live archive tab at ${width}px', (tester) async {
       tester.view.devicePixelRatio = 1;
@@ -183,6 +282,7 @@ void main() {
       });
       await notifications.doInitBean();
       final segment = find.byType(DownloadPageSegmentControl);
+      final ordinaryGrid = find.byKey(const PageStorageKey('GalleryGridDownloadBody')).hitTestable();
       DownloadPageGalleryType activeType() => tester.widget<DownloadPageSegmentControl>(segment).galleryType;
       Future<void> sendOpenSignal() => messenger.handlePlatformMessage(
             channel.name,
@@ -194,6 +294,7 @@ void main() {
         await tester.pumpWidget(GetMaterialApp(
           locale: const Locale('en', 'US'),
           translations: LocaleText(),
+          navigatorObservers: [GetXRouterObserver(), FullScreenPageObserver()],
           initialRoute: Routes.lock,
           getPages: [
             ...Routes.pages.where((page) => page.name != Routes.lock),
@@ -208,6 +309,7 @@ void main() {
         await _frames(tester);
         expect(styleSetting.actualLayout, width < 600 ? LayoutMode.mobileV2 : LayoutMode.desktop);
         expect(activeType(), DownloadPageGalleryType.download);
+        expect(ordinaryGrid, findsOneWidget);
         expect(preferenceSetting.defaultDownloadTab.value, DownloadPageGalleryType.archive);
 
         void selectArchive() =>
@@ -215,16 +317,50 @@ void main() {
         selectArchive();
         await _frames(tester);
         expect(activeType(), DownloadPageGalleryType.archive);
+        if (width < 600) {
+          MobileLayoutPageV2State.scaffoldKey.currentState!.openDrawer();
+          await _frames(tester);
+          expect(MobileLayoutPageV2State.scaffoldKey.currentState!.isDrawerOpen, isTrue);
+        }
         pending = true;
         await sendOpenSignal();
         await _frames(tester);
         expect(activeType(), DownloadPageGalleryType.download);
+        expect(ordinaryGrid, findsOneWidget);
 
         selectArchive();
         await _frames(tester);
         await sendOpenSignal();
         await _frames(tester);
         expect(activeType(), DownloadPageGalleryType.archive);
+
+        unawaited(Get.toNamed<void>(Routes.download));
+        await _frames(tester);
+        expect(Get.currentRoute, Routes.download);
+        pending = true;
+        await sendOpenSignal();
+        await _frames(tester);
+        expect(Get.currentRoute, Routes.home);
+        expect(ordinaryGrid, findsOneWidget);
+
+        selectArchive();
+        if (width >= 600) {
+          toRoute(Routes.comment, arguments: <GalleryComment>[], offAllBefore: false);
+          await _frames(tester);
+          expect(find.byType(CommentPage), findsOneWidget);
+        }
+        unawaited(Get.toNamed<void>(Routes.lock));
+        await _frames(tester);
+        tester.view.physicalSize = Size(width < 600 ? 1160 : 470, 760);
+        pending = true;
+        await sendOpenSignal();
+        await _frames(tester);
+        expect(Get.currentRoute, Routes.lock);
+        expect(ordinaryGrid, findsNothing);
+        Get.back<void>();
+        await _frames(tester);
+        expect(Get.currentRoute, Routes.home);
+        expect(ordinaryGrid, findsOneWidget);
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.runAsync(closeFixture);
