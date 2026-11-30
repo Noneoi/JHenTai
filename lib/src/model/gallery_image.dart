@@ -22,6 +22,7 @@ class GalleryImage {
   String? path;
   String? imageHash;
   DownloadStatus downloadStatus;
+  final int? downloadSourceRevision;
 
   GalleryImage({
     required this.url,
@@ -34,6 +35,7 @@ class GalleryImage {
     this.imageHash,
     this.path,
     this.downloadStatus = DownloadStatus.none,
+    this.downloadSourceRevision,
   });
 
   Map<String, dynamic> toJson() {
@@ -75,6 +77,7 @@ class GalleryImage {
       path: d.path,
       imageHash: d.imageHash.isEmpty ? null : d.imageHash,
       downloadStatus: DownloadStatus.values[d.downloadStatusIndex],
+      downloadSourceRevision: d.sourceRevision,
     );
   }
 
@@ -88,6 +91,7 @@ class GalleryImage {
     String? imageHash,
     String? path,
     DownloadStatus? downloadStatus,
+    int? downloadSourceRevision,
   }) {
     return GalleryImage(
       url: url ?? this.url,
@@ -100,6 +104,7 @@ class GalleryImage {
       imageHash: imageHash ?? this.imageHash,
       path: path ?? this.path,
       downloadStatus: downloadStatus ?? this.downloadStatus,
+      downloadSourceRevision: downloadSourceRevision ?? this.downloadSourceRevision,
     );
   }
 

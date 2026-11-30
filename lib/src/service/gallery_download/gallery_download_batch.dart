@@ -409,12 +409,12 @@ Future<T> _retryGalleryQueueWrite<T>(Future<T> Function() write, {bool Function(
       retryIf: (error) => _isGalleryQueueBusy(error) && canRetry?.call() != false,
     );
 
-Future<bool> _hasCurrentDownloadRoot(AppDb db, String expected) async {
+Future<bool> _hasCurrentDownloadRoot(AppDb db, String expected, {bool allowUnset = false}) async {
   final config = await (db.select(db.localConfig)
         ..where((row) => row.configKey.equals(ConfigEnum.downloadSetting.key) & row.subConfigKey.equals(LocalConfigService.defaultSubConfigKey)))
       .getSingleOrNull();
   final String? stored = config == null ? null : (jsonDecode(config.value) as Map)['downloadPath'] as String?;
-  return expected == path.normalize(stored ?? downloadSetting.defaultDownloadPath);
+  return (allowUnset && stored == null) || expected == path.normalize(stored ?? downloadSetting.defaultDownloadPath);
 }
 
 Future<Map<int, GalleryQueueEntry>> _readBatchEntries(AppDb db, Iterable<int> gids) async => {

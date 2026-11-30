@@ -14,6 +14,9 @@ class _StagedGalleryImage {
   final _RepairFile? _previous;
   final String _name;
   bool _published = false;
+  _RepairStage? _metadataBackup;
+  io.File? _portableMetadataBackup;
+  io.FileStat? _portableMetadataWritten;
 
   _StagedGalleryImage._(this.root, this.destination, this._name, this._file, this._album, this._fd, this._previous);
 
@@ -95,12 +98,22 @@ class _StagedGalleryImage {
     }
   }
 
-  String readAsString() {
+  void _rewind() {
     final fd = _fd;
     if (fd != null && _repairPosix.seek(fd, 0, 0) < 0) {
       throw _repairPosix.failure('rewind temporary gallery image');
     }
+  }
+
+  String readAsString() {
+    _rewind();
     return _file.readAsStringSync();
+  }
+
+  Future<bool> containsCachedImage() async {
+    _rewind();
+    final header = await readImageFileHeader(_file);
+    return identifyImageFileType(header.bytes, fileLength: header.length) != null;
   }
 
   Future<void> copyFrom(io.File source) async {
@@ -163,6 +176,51 @@ class _StagedGalleryImage {
     return true;
   }
 
+  /// Retain the previous restore file until the user's SQLite edit commits.
+  void backUpMetadata() {
+    final album = _album;
+    if (album != null) {
+      if (_previous != null) {
+        _metadataBackup = album.stage(destination, allowEmpty: true);
+      }
+      return;
+    }
+    final target = io.File(destination);
+    if (target.existsSync()) {
+      final backup = _portableMetadataBackup = io.File('${_file.path}.backup.part');
+      target.copySync(backup.path);
+    }
+    _portableMetadataWritten = _file.statSync();
+  }
+
+  void rollBackMetadata() {
+    if (!_published) {
+      return;
+    }
+    final album = _album;
+    if (album != null) {
+      final written = _repairPosix.file(_fd!, regular: true);
+      if (_repairPosix.fileAt(album._fd, path.basename(destination)) == written) {
+        final backup = _metadataBackup;
+        _metadataBackup = null; // Keep the backup on disk if rollback itself fails.
+        album.replaceMetadata(backup, written);
+      }
+      return;
+    }
+    final target = io.File(destination);
+    final stat = target.statSync();
+    final written = _portableMetadataWritten;
+    if (written == null || stat.type != written.type || stat.size != written.size || stat.modified != written.modified) {
+      return;
+    }
+    if (_portableMetadataBackup case final backup?) {
+      _portableMetadataBackup = null;
+      backup.renameSync(destination);
+    } else {
+      target.deleteSync();
+    }
+  }
+
   void discard() {
     final album = _album;
     try {
@@ -174,6 +232,12 @@ class _StagedGalleryImage {
         } else if (_ownedEntry(album) != null) {
           album._remove(_name);
         }
+      }
+      if (_metadataBackup case final backup?) {
+        album!.discardStage(backup);
+      }
+      if (_portableMetadataBackup case final backup? when backup.existsSync()) {
+        backup.deleteSync();
       }
     } catch (error, stack) {
       log.error('Remove temporary gallery image failed', error, stack);

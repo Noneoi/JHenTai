@@ -663,8 +663,10 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
       // A site-wide stop is valid only if the failing attempt still owns
       // its row and is the one that stopped it.
       final gallery = origin.gallery;
+      await _reserveGalleryQueueWriter(appDb);
       if (!origin.isCurrent() ||
           identities.remove(gallery.gid) != origin.run ||
+          !await origin.isPageCurrent() ||
           await GalleryDao.updateStatusForTask(gallery.gid, origin.run, from.index, to.index) == 0) {
         return changed;
       }
@@ -808,10 +810,12 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
     await Future<void>.value();
   }
 
-  Future<void> _pauseFailedDownload(GalleryDownloadInfo gallery, GalleryDownloadRun run, String message) async {
+  Future<void> _pauseFailedDownload(_GalleryStopOrigin origin) async {
+    final (gallery: gallery, run: run, message: message, isCurrent: isCurrent, isPageCurrent: isPageCurrent) = origin;
     final outcome = gallery._everDownloaded ? GalleryDownloadBatchOutcome.skipped : GalleryDownloadBatchOutcome.failed;
     final (saved, batchId) = await appDb.transaction(() async {
-      if (await GalleryDao.updateStatusForTask(
+      await _reserveGalleryQueueWriter(appDb);
+      if (!isCurrent() || !await isPageCurrent() || await GalleryDao.updateStatusForTask(
         gallery.gid, run, DownloadStatus.downloading.index, DownloadStatus.paused.index,
       ) == 0) {
         return (false, null);
@@ -1112,29 +1116,37 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
       return;
     }
     await gallery.ensureImagesLoaded();
-
-    final startsRun = status != DownloadStatus.downloading;
-    final db = appDb;
-    final row = await db.transaction(() async {
-      await _reserveGalleryQueueWriter(db);
-      if (await GalleryDao.selectGalleryForRun(gid, run, status: status.index) == null || _downloadClosed) {
-        return null;
-      }
-      final row = await GalleryImageDao.selectImage(gid, serialNo);
-      if (row == null) {
-        return null;
-      }
-      if (startsRun && await GalleryDao.updateStatusForTask(gid, run, status.index, DownloadStatus.downloading.index) == 0) {
-        return null;
-      }
-      await GalleryImageDao.deleteImage(gid, serialNo);
-      return row;
-    });
-    if (row == null) {
+    final expected = gallery._pageRow(serialNo);
+    if (expected == null) {
       return;
     }
-    final image = gallery._imageMatchingRow(row) ?? GalleryImage.fromImageData(row);
+
+    final startsRun = status != DownloadStatus.downloading;
     final activeRun = startsRun ? (taskId: run.taskId, attempt: run.attempt + 1) : run;
+    final db = appDb;
+    final reloadKey = gallery.imageAtSync(serialNo)?.reloadKey;
+    final ImageData? invalidated;
+    try {
+      invalidated = await db.transaction(() async {
+        await _reserveGalleryQueueWriter(db);
+        if (_downloadClosed || await GalleryDao.selectGalleryForRun(gid, run, status: status.index) == null) {
+          return null;
+        }
+        if (startsRun && await GalleryDao.updateStatusForTask(gid, run, status.index, DownloadStatus.downloading.index) == 0) {
+          return null;
+        }
+        final page = await _invalidatePageSource(expected, activeRun);
+        if (page == null) {
+          throw const _PagePublicationRejected();
+        }
+        return page;
+      });
+    } on _PagePublicationRejected {
+      return;
+    }
+    if (invalidated == null) {
+      return;
+    }
     final progress = gallery.downloadProgress;
     final downloaded = progress.hasDownloaded;
     if (status == DownloadStatus.downloaded) {
@@ -1146,7 +1158,7 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
         _notifyCompletedGalleryChanged(gid);
       }
     }
-    gallery.clearImage(serialNo);
+    gallery._rememberInvalidatedPage(invalidated);
     if (downloaded[serialNo]) {
       progress.curCount--;
     }
@@ -1155,38 +1167,19 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
 
     _publishImageChange(gallery, serialNo, activeRun);
     update(['$galleryDownloadSuccessId::${gallery.gid}', '$galleryDownloadProgressId::${gallery.gid}']);
-
-    try {
-      await db.transaction(() async {
-        await _reserveGalleryQueueWriter(db);
-        if (await GalleryDao.selectGalleryForRun(gid, activeRun, status: DownloadStatus.downloading.index) != null &&
-            await GalleryImageDao.selectImage(gid, serialNo) == null) {
-          _deleteImageInDisk(image);
-        }
-      });
-    } catch (error, stack) {
-      log.error('Could not remove the previous download for gallery $gid, page $serialNo', error, stack);
-    }
-
-    _GalleryDownloadTaskRunner(this, gallery).replaceImageAttempt(serialNo, refreshUrl: true, reloadKey: image.reloadKey);
+    _GalleryDownloadTaskRunner(this, gallery).replaceImageAttempt(serialNo, refreshUrl: true, reloadKey: reloadKey);
+    await _flushMetadataSave(gallery, run: activeRun);
   }
 
-  Future<void> assignPriority(GalleryDownloadInfo gallery, int priority) => _mutateQueue(gallery.gid, () async {
-        if (_taskHasBeenRemoved(gallery) || priority == gallery.priority) {
-          return;
+  Future<bool> assignPriority(GalleryDownloadInfo gallery, int priority) => _mutateQueue(gallery.gid, () async {
+        if (_taskHasBeenRemoved(gallery) || !await _metadataStore.saveUserChange(gallery, priority: priority)) {
+          return false;
         }
-        final saved = await appDb.transaction(() async {
-          await _reserveGalleryQueueWriter(appDb);
-          return await GalleryDao.selectGallery(gallery.gid, taskId: gallery._databaseTaskId) != null &&
-              await _updateGalleryInDatabase(GalleryDownloadedCompanion(gid: Value(gallery.gid), priority: Value(priority)));
-        });
-        if (saved) {
-          gallery.priority = priority;
-          _downloadQueue.updateOrder(gallery, priorityChanged: true);
-          _saveGalleryMetadataInDisk(gallery);
-          update([galleryQueueChangedId]);
-          log.info('Assign priority, gid: ${gallery.gid}, priority: $priority');
-        }
+        gallery.priority = priority;
+        _downloadQueue.updateOrder(gallery, priorityChanged: true);
+        update([galleryQueueChangedId]);
+        log.info('Assign priority, gid: ${gallery.gid}, priority: $priority');
+        return true;
       });
 
   Future<bool> updateGroupByGid(int gid, String group) async {
@@ -1204,19 +1197,7 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
       return false;
     }
 
-    final bool success = await appDb.transaction(() async {
-      await _reserveGalleryQueueWriter(appDb);
-      if (await GalleryDao.selectGallery(gallery.gid, taskId: gallery.taskId) == null) {
-        return false;
-      }
-      if (!await _updateGalleryInDatabase(GalleryDownloadedCompanion(gid: Value(gallery.gid), groupName: Value(group)))) {
-        return false;
-      }
-      await GalleryGroupDao.insertGalleryGroup(GalleryGroupData(groupName: group, sortOrder: 0));
-      return true;
-    });
-
-    if (!success) {
+    if (!await _metadataStore.saveUserChange(gallery, group: group)) {
       return false;
     }
 
@@ -1225,7 +1206,6 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
     }
     gallery.group = group;
     _invalidateGalleriesCache();
-    _saveGalleryMetadataInDisk(gallery);
     update([galleryQueueChangedId]);
 
     return true;
@@ -1563,45 +1543,45 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
     for (int i = 0; i < allGalleries.length; i += _pathUpdateBatchSize) {
       final List<GalleryDownloadInfo> batch = allGalleries.skip(i).take(_pathUpdateBatchSize).toList();
 
-      await appDb.transaction(() async {
-        for (final GalleryDownloadInfo info in batch) {
-          await info.ensureImagesLoaded();
-
-          for (int serialNo = 0; serialNo < info.pageCount; serialNo++) {
-            final GalleryImage? img = info.imageAtSync(serialNo);
-            if (img == null) {
+      await _mutateQueues(batch.map((info) => info.gid).toList(), () async {
+        final db = appDb;
+        final moved = await db.transaction(() async {
+          await _reserveGalleryQueueWriter(db);
+          final entries = await _readBatchEntries(db, batch.map((info) => info.gid));
+          final updated = <GalleryDownloadInfo, ({List<ImageData> rows, List<int> changed})>{};
+          for (final info in batch) {
+            final entry = entries[info.gid];
+            if (entry == null || entry.taskId != info.taskId || _taskHasBeenRemoved(info)) {
               continue;
             }
-
-            final String newPath = DownloadPathResolver.computeImageDownloadRelativePath(
-              info.toGalleryDownloadedData(),
-              _downloadUrlFor(info.toGalleryDownloadedData(), img),
-              serialNo,
-            );
-
-            if (img.path == newPath) {
-              continue;
+            final rows = await GalleryImageDao.selectImagesByGalleryId(info.gid);
+            final changed = <int>[];
+            for (var i = 0; i < rows.length; i++) {
+              final row = rows[i];
+              final url = entry.gallery.downloadOriginalImage ? row.originalImageUrl ?? row.url : row.url;
+              final relativePath = DownloadPathResolver.computeImageDownloadRelativePath(
+                entry.gallery, url, row.serialNo, storedPath: row.path,
+              );
+              if (row.path != relativePath) {
+                await GalleryImageDao.updateImage(ImageCompanion(gid: Value(row.gid), serialNo: Value(row.serialNo), path: Value(relativePath)));
+                rows[i] = row.copyWith(path: relativePath);
+                changed.add(row.serialNo);
+              }
             }
-
-            if (!await _updateImageInDatabase(
-              ImageCompanion(gid: Value(info.gid), serialNo: Value(serialNo), path: Value(newPath)),
-            )) {
-              log.error('Update image path after download path changed failed');
-            }
-            info.updateImagePath(serialNo, newPath);
-
+            updated[info] = (rows: rows, changed: changed);
+          }
+          return updated;
+        });
+        for (final MapEntry(key: info, value: (rows: rows, changed: changed)) in moved.entries) {
+          info._setImagesFromRows(rows, keepRuntimeFields: true);
+          if (info.downloadProgress.downloadStatus == DownloadStatus.downloaded) {
+            info.evictImages();
+          }
+          for (final serialNo in changed) {
             update(['$downloadImageId::${info.gid}::$serialNo', '$downloadImageUrlId::${info.gid}::$serialNo']);
           }
         }
       });
-
-      /// Evict completed galleries after each batch to release memory. In-
-      /// complete galleries keep their images resident for the download loop.
-      for (final GalleryDownloadInfo info in batch) {
-        if (info.downloadProgress.downloadStatus == DownloadStatus.downloaded) {
-          info.evictImages();
-        }
-      }
     }
   }
 
@@ -1732,16 +1712,18 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
     required bool pauseAll,
     required String message,
     required bool Function() isCurrent,
+    required Future<bool> Function() isPageCurrent,
   }) {
+    final origin = (gallery: gallery, run: run, message: message, isCurrent: isCurrent, isPageCurrent: isPageCurrent);
     if (pauseAll) {
       return _mutateMatchingGalleries(
         GalleryBatchAction.pause.accepts,
-        (downloading) => _pauseAllDownloadGallery(downloading, origin: (gallery: gallery, run: run, message: message, isCurrent: isCurrent)),
+        (downloading) => _pauseAllDownloadGallery(downloading, origin: origin),
       );
     }
     return _mutateQueue(gallery.gid, () async {
       if (isCurrent()) {
-        await _pauseFailedDownload(gallery, run, message);
+        await _pauseFailedDownload(origin);
       }
     });
   }
@@ -1822,43 +1804,60 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
     }
   }
 
-  Future<void> _finishGalleryIfComplete(GalleryDownloadInfo gallery, GalleryDownloadRun run) async {
+  Future<void> _finishGalleryIfComplete(GalleryDownloadInfo gallery, GalleryDownloadRun run, {bool reconcilePages = false}) async {
     if (_downloadClosed || _liveInfoOrSkip(gallery, DownloadStatus.downloading) == null || gallery._downloadRun != run) {
       return;
     }
 
     final firstCompletion = !gallery._everDownloaded;
-    final (saved, batchId) = await _retryGalleryQueueWrite(() => appDb.transaction(() async {
-      if (await GalleryDao.updateStatusForTask(
+    final (saved, batchId, rows) = await _retryGalleryQueueWrite(() => appDb.transaction(() async {
+      final saved = await GalleryDao.updateStatusForTask(
             gallery.gid,
             run,
             DownloadStatus.downloading.index,
             DownloadStatus.downloaded.index,
             requireAllPages: true,
-          ) ==
-          0) {
-        return (false, null);
+          ) !=
+          0;
+      if (!saved &&
+          (!reconcilePages || await GalleryDao.selectGalleryForRun(gallery.gid, run, status: DownloadStatus.downloaded.index) == null)) {
+        return (false, null, null);
       }
-      if (firstCompletion) {
+      final rows = reconcilePages ? await GalleryImageDao.selectImagesByGalleryId(gallery.gid) : null;
+      if (saved && firstCompletion) {
         final batches = await _settleNotificationMembers([run], GalleryDownloadBatchOutcome.completed);
-        return (true, batches[run]);
+        return (true, batches[run], rows);
       }
-      return (true, null);
+      return (saved, null, rows);
     }));
-    if (!saved) {
+    if (!saved && rows == null) {
       return;
     }
 
+    final changedPages = [
+      for (final row in rows ?? const <ImageData>[])
+        if (row.serialNo >= 0 && row.serialNo < gallery.pageCount && gallery._pageRow(row.serialNo) != row) row.serialNo,
+    ];
+    if (rows != null) {
+      gallery._setImagesFromRows(rows, keepRuntimeFields: true);
+    }
     gallery._everDownloaded = true;
     gallery.downloadProgress.curCount = gallery.pageCount;
     gallery.downloadProgress.downloadStatus = DownloadStatus.downloaded;
     _notifyCompletedGalleryChanged(gallery.gid);
     _publishGalleryActivity(gallery);
-    update([galleryQueueStatusChangedId, '$galleryDownloadSuccessId::${gallery.gid}']);
-    _saveGalleryMetadataInDisk(gallery, run: run);
+    update([
+      galleryQueueStatusChangedId,
+      '$galleryDownloadSuccessId::${gallery.gid}',
+      '$galleryDownloadProgressId::${gallery.gid}',
+      for (final serialNo in changedPages) ...['$downloadImageId::${gallery.gid}::$serialNo', '$downloadImageUrlId::${gallery.gid}::$serialNo'],
+    ]);
+    if (saved) {
+      _saveGalleryMetadataInDisk(gallery, run: run);
+    }
     gallery._speedComputer?.dispose();
     gallery.evictImages();
-    if (firstCompletion) {
+    if (saved && firstCompletion) {
       _publishGalleryTerminal(gallery.gid, run, GalleryDownloadTerminalResult.completed, batchId);
       if (batchId case final id?) {
         await _publishReadyNotificationBatches({id});
@@ -1866,11 +1865,18 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
     }
   }
 
-  Future<bool> _saveImageStatusForTask(int gid, int serialNo, GalleryDownloadRun run, DownloadStatus status) async =>
+  Future<bool> _saveImageStatusForTask(ImageData page, GalleryDownloadRun run, DownloadStatus status) async =>
       await GalleryImageDao.updateImageStatusForTask(
-        gid, serialNo, run, status.index,
+        page, run, status.index,
         activeStatus: DownloadStatus.downloading.index, completedStatus: DownloadStatus.downloaded.index,
       ) > 0;
+
+  Future<ImageData?> _invalidatePageSource(ImageData page, GalleryDownloadRun run) => GalleryImageDao.invalidateImageForTask(
+        page,
+        run,
+        activeStatus: DownloadStatus.downloading.index,
+        pageStatus: DownloadStatus.downloading.index,
+      );
 
   void _publishImageChange(GalleryDownloadInfo gallery, int serialNo, GalleryDownloadRun run) {
     update(['$downloadImageId::${gallery.gid}::$serialNo', '$downloadImageUrlId::${gallery.gid}::$serialNo']);
@@ -1985,27 +1991,13 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
     return true;
   }
 
-  Future<bool> _putImageInDatabase(GalleryImage image, int serialNo, GalleryDownloadInfo gallery, GalleryDownloadRun run, DownloadStatus status) async {
-    final row = ImageData(
-      gid: gallery.gid,
-      serialNo: serialNo,
-      url: image.url,
-      originalImageUrl: image.originalImageUrl,
-      path: image.path!,
-      imageHash: image.imageHash ?? '',
-      downloadStatusIndex: status.index,
-    );
-    return await GalleryImageDao.saveImageForTask(
-      row, run, activeStatus: DownloadStatus.downloading.index, completedStatus: DownloadStatus.downloaded.index,
-    ) > 0;
-  }
+  Future<bool> _putImageInDatabase(ImageData page, ImageData? expected, GalleryDownloadRun run) async =>
+      await GalleryImageDao.saveImageForTask(
+        page, expected, run, activeStatus: DownloadStatus.downloading.index, completedStatus: DownloadStatus.downloaded.index,
+      ) > 0;
 
   Future<bool> _updateGalleryInDatabase(GalleryDownloadedCompanion gallery) async {
     return await GalleryDao.updateGallery(gallery) > 0;
-  }
-
-  Future<bool> _updateImageInDatabase(ImageCompanion image) async {
-    return await GalleryImageDao.updateImage(image) > 0;
   }
 
   /// Persist a restored gallery + its images to DB. Caller ([restoreTasks])
@@ -2051,18 +2043,6 @@ class GalleryDownloadService extends GetxController with GridBasePageServiceMixi
 
   Future<void> _flushMetadataSave(GalleryDownloadInfo gallery, {GalleryDownloadRun? run}) => _metadataStore.flush(gallery, run ?? gallery._downloadRun);
 
-  void _deleteImageInDisk(GalleryImage image) {
-    try {
-      io.File file = io.File(image.path!);
-      if (!file.existsSync()) {
-        return;
-      }
-      file.deleteSync();
-    } on Exception catch (e) {
-      log.error('Delete image in disk error', e);
-      log.uploadError(e);
-    }
-  }
 }
 
 enum GalleryEnqueueResult {
@@ -2109,7 +2089,13 @@ typedef GalleryDownloadTerminalEvent = ({int gid, String taskId, int attempt, Ga
 
 typedef GalleryDownloadNotificationSummary = ({String id, int completed, int failed});
 
-typedef _GalleryStopOrigin = ({GalleryDownloadInfo gallery, GalleryDownloadRun run, String message, bool Function() isCurrent});
+typedef _GalleryStopOrigin = ({
+  GalleryDownloadInfo gallery,
+  GalleryDownloadRun run,
+  String message,
+  bool Function() isCurrent,
+  Future<bool> Function() isPageCurrent,
+});
 
 enum DownloadStatus {
   none,
@@ -2358,16 +2344,41 @@ class GalleryDownloadInfo implements Comparable<GalleryDownloadInfo> {
         image.url == row.url &&
         image.originalImageUrl == row.originalImageUrl &&
         image.path == row.path &&
-        (image.imageHash ?? '') == row.imageHash) {
+        (image.imageHash ?? '') == row.imageHash &&
+        image.downloadSourceRevision == row.sourceRevision) {
       return image;
     }
     return null;
   }
 
+  ImageData? _pageRow(int serialNo) {
+    final image = imageAtSync(serialNo);
+    if (image?.path == null) {
+      return _invalidatedPages?[serialNo];
+    }
+    return _rowForImage(serialNo, image!);
+  }
+
+  ImageData _rowForImage(int serialNo, GalleryImage image) => ImageData(
+        gid: gid,
+        serialNo: serialNo,
+        url: image.url,
+        originalImageUrl: image.originalImageUrl,
+        path: image.path!,
+        imageHash: image.imageHash ?? '',
+        downloadStatusIndex: image.downloadStatus.index,
+        sourceRevision: image.downloadSourceRevision,
+      );
+
   void _setImagesFromRows(List<ImageData> rows, {bool keepRuntimeFields = false}) {
     final List<GalleryImage?> loaded = List.generate(pageCount, (_) => null);
+    _invalidatedPages = null;
     for (final d in rows) {
       if (d.serialNo >= 0 && d.serialNo < pageCount) {
+        if (d.url.isEmpty && d.originalImageUrl == null) {
+          (_invalidatedPages ??= {})[d.serialNo] = d;
+          continue;
+        }
         final cached = keepRuntimeFields ? _imageMatchingRow(d) : null;
         loaded[d.serialNo] = cached == null
             ? GalleryImage.fromImageData(d)
@@ -2484,9 +2495,17 @@ class GalleryDownloadInfo implements Comparable<GalleryDownloadInfo> {
     return images?[serialNo];
   }
 
+  Map<int, ImageData>? _invalidatedPages;
+
+  void _rememberInvalidatedPage(ImageData page) {
+    clearImage(page.serialNo);
+    (_invalidatedPages ??= {})[page.serialNo] = page;
+  }
+
   /// Write a freshly parsed/created [GalleryImage] at [serialNo]: updates
   /// [images] (if resident) and [coverImage] (if serialNo == 0).
   void upsertImage(int serialNo, GalleryImage image) {
+    _invalidatedPages?.remove(serialNo);
     images ??= List.generate(pageCount, (_) => null);
     images![serialNo] = image;
     if (serialNo == 0) coverImage = image;
@@ -2497,12 +2516,8 @@ class GalleryDownloadInfo implements Comparable<GalleryDownloadInfo> {
     if (serialNo == 0) coverImage?.downloadStatus = status;
   }
 
-  void updateImagePath(int serialNo, String? newPath) {
-    images?[serialNo]?.path = newPath;
-    if (serialNo == 0) coverImage?.path = newPath;
-  }
-
   void clearImage(int serialNo) {
+    _invalidatedPages?.remove(serialNo);
     images?[serialNo] = null;
     if (serialNo == 0) coverImage = null;
   }

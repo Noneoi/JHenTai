@@ -2,11 +2,12 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show instantiateImageCodec;
 
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
-import 'package:extended_image/extended_image.dart' show cacheImageFolderName, keyToMd5;
+import 'package:extended_image/extended_image.dart' show cacheImageFolderName, getCachedImageFile, keyToMd5;
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -414,28 +415,46 @@ void main() {
     expect(fixture.stagingFiles, isEmpty);
   });
 
-  test('an empty cached file falls back to HTTP without replacing the target', () async {
-    final row = await fixture.insertGallery(10, 2);
-    await fixture.addImage(row, 0, '/healthy.jpg', complete: true);
-    final second = await fixture.addImage(row, 1, '/target.jpg');
-    final target = fixture.page(row, 1);
-    await target.writeAsBytes([6, 1]);
-    final cached = File(path.join(fixture.root.path, cacheImageFolderName, keyToMd5(second.url)));
-    await cached.create(recursive: true);
-    final transfer = fixture.network.hold('/target.jpg', _pagePng);
+  for (final (name, bytes) in [('empty', <int>[]), ('HTML', utf8.encode('<html>Image unavailable</html>'))]) {
+    test('an $name cached file falls back to HTTP without replacing the target', () async {
+      final row = await fixture.insertGallery(10, 2);
+      await fixture.addImage(row, 0, '/healthy.jpg', complete: true);
+      final second = await fixture.addImage(row, 1, '/target.jpg');
+      final target = fixture.page(row, 1);
+      await target.writeAsBytes([6, 1]);
+      final cached = File(path.join(fixture.root.path, cacheImageFolderName, keyToMd5(second.url)));
+      await cached.create(recursive: true);
+      await cached.writeAsBytes(bytes);
+      final transfer = fixture.network.hold('/target.jpg', _pagePng);
 
+      await fixture.start();
+      await transfer.arrived.future.timeout(_wait);
+      final gallery = fixture.service.galleryDownloadInfos[row.gid]!;
+      expect(await target.readAsBytes(), [6, 1]);
+      expect(gallery.downloadProgress.curCount, 1);
+      expect((await GalleryImageDao.selectImagesByGalleryId(row.gid)).last, second);
+      transfer.finish();
+      await fixture.service.executor.join(withWaiting: true).timeout(_wait);
+      expect(await target.readAsBytes(), _pagePng);
+      expect(gallery.downloadProgress.curCount, 2);
+      expect(fixture.network.requests, ['/target.jpg']);
+      expect(fixture.stagingFiles, isEmpty);
+    });
+  }
+
+  test('a readable cached image can still complete the current page without HTTP', () async {
+    final row = await fixture.insertGallery(10, 1);
+    final page = await fixture.addImage(row, 0, '/cached.jpg');
+    final cache = File(path.join(fixture.root.path, cacheImageFolderName, keyToMd5(page.url)));
+    await cache.create(recursive: true);
+    await cache.writeAsBytes(_bluePng);
+    expect((await getCachedImageFile(page.url))?.path, cache.path);
     await fixture.start();
-    await transfer.arrived.future.timeout(_wait);
-    final gallery = fixture.service.galleryDownloadInfos[row.gid]!;
-    expect(await target.readAsBytes(), [6, 1]);
-    expect(gallery.downloadProgress.curCount, 1);
-    expect((await GalleryImageDao.selectImagesByGalleryId(row.gid)).last, second);
-    transfer.finish();
-    await fixture.service.executor.join(withWaiting: true).timeout(_wait);
-    expect(await target.readAsBytes(), _pagePng);
-    expect(gallery.downloadProgress.curCount, 2);
-    expect(fixture.network.requests, ['/target.jpg']);
-    expect(fixture.stagingFiles, isEmpty);
+    await _until(() => fixture.service.galleryDownloadInfos[row.gid]!.downloadProgress.downloadStatus == DownloadStatus.downloaded);
+    expect(fixture.network.requests, isEmpty);
+    expect(await fixture.page(row, 0).readAsBytes(), _bluePng);
+    expect(await GalleryImageDao.selectImage(row.gid, 0), page.copyWith(downloadStatusIndex: DownloadStatus.downloaded.index));
+    expect((await GalleryDao.selectGallery(row.gid))!.downloadStatusIndex, DownloadStatus.downloaded.index);
   });
 
   test('writes to a writable album under a read-only download root', () async {
@@ -694,50 +713,253 @@ void main() {
         expect(savedPages.last['url'], currentPage.url);
         expect(savedPages.last['downloadStatus'], DownloadStatus.downloaded.index);
         appDb = firstDb;
-        // A stale instance's throttled write still carries its original attempt.
-        await fixture.service.assignPriority(gallery, gallery.priority + 1);
+        // A new user edit follows the task, while the old run's callbacks do not.
+        final newPriority = gallery.priority + 1;
+        expect(await fixture.service.assignPriority(gallery, newPriority), isTrue);
         await fixture.service.shutdown();
-        expect(await fixture.metadataFile(row).readAsString(), metadata);
+        final edited = jsonDecode(await fixture.metadataFile(row).readAsString()) as Map;
+        final original = jsonDecode(metadata) as Map;
+        expect(edited['gallery'], {...original['gallery'] as Map, 'priority': newPriority});
+        expect(jsonDecode(edited['images'] as String), savedPages);
         expect(fixture.stagingFiles, isEmpty);
       });
     });
   }
 
-  test('a late image URL cannot replace a page row in the next attempt', () async {
-    const gid = 73;
-    final row = await fixture.insertGallery(gid, 1);
-    final imagePage = imagePagePath(1, gid: gid);
-    final detail = fixture.network.detailHtml([imageLink(1, gid: gid).url]);
-    for (var request = 0; request < 2; request++) {
-      fixture.network.replyHtml('/gallery/$gid?p=0', detail);
-    }
-    final staleUrl = fixture.network.hold(imagePage, utf8.encode(fixture.network.imageHtml('/stale.jpg')), type: ContentType.html);
-    fixture.network.replyHtml(imagePage, fixture.network.imageHtml('/current.jpg'));
-    final otherInitial = fixture.network.hold('/current.jpg', _pagePng);
-    final resumed = fixture.network.hold('/current.jpg', _bluePng);
-    await fixture.start();
-    await staleUrl.arrived.future.timeout(_wait);
+  for (final acrossAttempts in [false, true]) {
+    test('a late image URL cannot replace a newer page row, after resume: $acrossAttempts', () async {
+      const gid = 73;
+      final row = await fixture.insertGallery(gid, 1);
+      final imagePage = imagePagePath(1, gid: gid);
+      final detail = fixture.network.detailHtml([imageLink(1, gid: gid).url]);
+      for (var request = 0; request < 2; request++) {
+        fixture.network.replyHtml('/gallery/$gid?p=0', detail);
+      }
+      final staleUrl = fixture.network.hold(imagePage, utf8.encode(fixture.network.imageHtml('/stale.jpg')), type: ContentType.html);
+      fixture.network.replyHtml(imagePage, fixture.network.imageHtml('/current.jpg'));
+      final otherInitial = acrossAttempts ? fixture.network.hold('/current.jpg', _pagePng) : null;
+      final current = fixture.network.hold('/current.jpg', _bluePng);
+      await fixture.start();
+      await staleUrl.arrived.future.timeout(_wait);
 
-    await _withSecondDownloadService(fixture, (firstDb, secondDb, other) async {
-      await otherInitial.arrived.future.timeout(_wait);
-      await other.pauseDownloadGalleryByGid(gid);
-      await other.resumeDownloadGalleryByGid(gid);
-      await resumed.arrived.future.timeout(_wait);
-      final page = (await GalleryImageDao.selectImagesByGalleryId(gid)).single;
+      await _withSecondDownloadService(fixture, (firstDb, secondDb, other) async {
+        if (otherInitial != null) {
+          await otherInitial.arrived.future.timeout(_wait);
+          await other.pauseDownloadGalleryByGid(gid);
+          await other.resumeDownloadGalleryByGid(gid);
+        }
+        await current.arrived.future.timeout(_wait);
+        final page = (await GalleryImageDao.selectImagesByGalleryId(gid)).single;
 
-      appDb = firstDb;
-      staleUrl.finish();
-      await fixture.service.executor.join(withWaiting: true).timeout(_wait);
-      expect((await GalleryImageDao.selectImagesByGalleryId(gid)).single, page);
-      expect(fixture.network.requests, isNot(contains('/stale.jpg')));
-      expect(fixture.page(row, 0).existsSync(), isFalse);
+        appDb = firstDb;
+        staleUrl.finish();
+        await fixture.service.executor.join(withWaiting: true).timeout(_wait);
+        expect((await GalleryImageDao.selectImagesByGalleryId(gid)).single, page);
+        expect(fixture.network.requests, isNot(contains('/stale.jpg')));
+        expect(fixture.page(row, 0).existsSync(), isFalse);
 
-      appDb = secondDb;
-      resumed.finish();
-      await other.executor.join(withWaiting: true).timeout(_wait);
-      expect(await fixture.page(row, 0).readAsBytes(), _bluePng);
-      expect((await GalleryDao.selectGallery(gid))!.downloadStatusIndex, DownloadStatus.downloaded.index);
+        appDb = secondDb;
+        current.finish();
+        await other.executor.join(withWaiting: true).timeout(_wait);
+        expect(await fixture.page(row, 0).readAsBytes(), _bluePng);
+        expect((await GalleryDao.selectGallery(gid))!.downloadStatusIndex, DownloadStatus.downloaded.index);
+      });
     });
+  }
+
+  for (final (newUrl, freshFirst) in [
+    ('/renewed.png', false),
+    ('/renewed.png', true),
+    ('/renewed.jpg', false),
+    ('/expired.jpg', false),
+  ]) {
+    test('403 renews $newUrl within the same attempt, fresh response first: $freshFirst', () async {
+      const gid = 94;
+      final row = await fixture.insertGallery(gid, 1);
+      final original = await fixture.addImage(row, 0, '/expired.jpg', hash: 'deadbeef');
+      final stale = fixture.network.hold('/expired.jpg', _pagePng);
+      final forbidden = fixture.network.hold('/expired.jpg', [], status: HttpStatus.forbidden);
+      final href = imagePagePath(1, gid: gid);
+      fixture.network.replyHtml('/gallery/$gid?p=0', fixture.network.detailHtml([href]));
+      fixture.network.replyHtml(href, fixture.network.imageHtml(newUrl, hash: original.imageHash));
+      final fresh = fixture.network.hold(newUrl, _bluePng);
+      final events = <GalleryDownloadTerminalEvent>[];
+      final notices = <GalleryDownloadNotificationSummary>[];
+      addTearDown(fixture.service.terminalEvents.listen(events.add).cancel);
+      addTearDown(fixture.service.notificationSummaries.listen(notices.add).cancel);
+      await fixture.start();
+      await stale.arrived.future.timeout(_wait);
+      final taskId = fixture.service.galleryDownloadInfos[gid]!.taskId;
+      await _withSecondDownloadService(fixture, (firstDb, secondDb, other) async {
+        addTearDown(other.terminalEvents.listen(events.add).cancel);
+        addTearDown(other.notificationSummaries.listen(notices.add).cancel);
+        await forbidden.arrived.future.timeout(_wait);
+        forbidden.finish();
+        await fresh.arrived.future.timeout(_wait);
+        final parsed = (await GalleryImageDao.selectImage(gid, 0))!;
+        expect(parsed.url, '${fixture.network.origin}$newUrl');
+        expect(parsed.imageHash, original.imageHash);
+        expect(parsed.sourceRevision, isNot(original.sourceRevision));
+        expect(path.extension(parsed.path), path.extension(newUrl));
+        final readerFile = File(DownloadPathResolver.computeImageDownloadAbsolutePathFromRelativePath(parsed.path));
+        Future<void> finishStale() async {
+          appDb = firstDb;
+          stale.finish();
+          await fixture.service.executor.join(withWaiting: true).timeout(_wait);
+        }
+
+        Future<void> finishFresh() async {
+          appDb = secondDb;
+          fresh.finish();
+          await other.executor.join(withWaiting: true).timeout(_wait);
+          await other.shutdown();
+        }
+
+        if (freshFirst) {
+          await finishFresh();
+          expect(await readerFile.readAsBytes(), _bluePng);
+          await finishStale();
+        } else {
+          await finishStale();
+          expect(await readerFile.exists(), isFalse);
+          expect(await GalleryImageDao.selectImage(gid, 0), parsed);
+          expect((await GalleryDao.selectGallery(gid))!.downloadStatusIndex, DownloadStatus.downloading.index);
+          expect(events, isEmpty);
+          expect(notices, isEmpty);
+          await finishFresh();
+        }
+        final bytes = await readerFile.readAsBytes();
+        expect(bytes, _bluePng);
+        final codec = await instantiateImageCodec(bytes);
+        final frame = await codec.getNextFrame();
+        expect((frame.image.width, frame.image.height), (1, 1));
+        frame.image.dispose();
+        codec.dispose();
+        if (!path.equals(parsed.path, original.path)) {
+          expect(await fixture.page(row, 0).exists(), isFalse);
+        }
+        await fixture.service.shutdown();
+        final saved = jsonDecode(await fixture.metadataFile(row).readAsString()) as Map;
+        final savedPage = (jsonDecode(saved['images'] as String) as List).single as Map;
+        final finished = (await GalleryDao.selectQueueEntries(appDb, gids: [gid])).single;
+        expect((finished.taskId, finished.attempt, finished.gallery.downloadStatusIndex), (taskId, 0, DownloadStatus.downloaded.index));
+        expect(await GalleryImageDao.selectImage(gid, 0), parsed.copyWith(downloadStatusIndex: DownloadStatus.downloaded.index));
+        expect(saved['gallery'], finished.gallery.toJson());
+        expect((savedPage['url'], savedPage['path'], savedPage['downloadStatus']), (parsed.url, parsed.path, DownloadStatus.downloaded.index));
+        expect(events, [(gid: gid, taskId: taskId, attempt: 0, result: GalleryDownloadTerminalResult.completed)]);
+        if (Platform.isMacOS) {
+          expect(notices, [(id: 'gallery-$taskId-0', completed: 1, failed: 0)]);
+        }
+        expect(fixture.stagingFiles, isEmpty);
+      });
+    });
+  }
+
+  test('new settings from an older window save the current task for keep-files restore', () async {
+    const gid = 95;
+    final row = await fixture.insertGallery(gid, 1, status: DownloadStatus.paused);
+    final page = await fixture.addImage(row, 0, '/stored.jpg', complete: true);
+    final readerFile = fixture.page(row, 0);
+    await readerFile.writeAsBytes(_bluePng);
+    await fixture.start();
+    final older = fixture.service.galleryDownloadInfos[gid]!;
+    await _withSecondDownloadService(fixture, (firstDb, secondDb, other) async {
+      await other.resumeDownloadGalleryByGid(gid);
+      await other.executor.join(withWaiting: true).timeout(_wait);
+      await other.shutdown();
+    });
+    final finished = (await GalleryDao.selectQueueEntries(appDb, gids: [gid])).single;
+    expect((finished.taskId, finished.attempt, finished.gallery.downloadStatusIndex), (older.taskId, 1, DownloadStatus.downloaded.index));
+
+    // An unavailable folder cannot receive a restore copy of either edit.
+    final offline = await fixture.downloads.rename('${fixture.downloads.path}-offline');
+    try {
+      expect(await fixture.service.updateGroup(older, 'New group'), isFalse);
+      expect(await fixture.service.assignPriority(older, 2), isFalse);
+      expect(await GalleryDao.selectGallery(gid), finished.gallery);
+      expect((older.group, older.priority), (row.groupName, row.priority));
+    } finally {
+      await offline.rename(fixture.downloads.path);
+    }
+    expect(await fixture.service.updateGroup(older, 'New group'), isTrue);
+    expect(await fixture.service.assignPriority(older, 2), isTrue);
+    final changed = finished.gallery.copyWith(groupName: 'New group', priority: 2);
+    expect(await GalleryDao.selectGallery(gid), changed);
+    expect(fixture.metadataFile(row).existsSync(), isTrue);
+    expect(fixture.metadata(row), changed.toJson());
+
+    await fixture.restart();
+    final reopened = fixture.service.galleryDownloadInfos[gid]!;
+    expect((reopened.group, reopened.priority), ('New group', 2));
+    await fixture.service.deleteGallery(reopened, deleteImages: false);
+    expect(await GalleryDao.selectGallery(gid), isNull);
+    expect(await fixture.service.restoreTasks(), 1);
+    final restored = (await GalleryDao.selectQueueEntries(appDb, gids: [gid])).single;
+    expect(restored.taskId, isNot(finished.taskId));
+    expect((restored.gallery.groupName, restored.gallery.priority), ('New group', 2));
+    expect(restored.gallery.downloadStatusIndex, DownloadStatus.downloaded.index);
+    expect(await GalleryImageDao.selectImage(gid, 0), page);
+    expect(await readerFile.readAsBytes(), _bluePng);
+    expect(fixture.network.requests, isEmpty);
+  });
+
+  test('metadata and image bytes survive a failed commit of user settings', () async {
+    const gid = 95;
+    final row = await fixture.insertGallery(gid, 1, status: DownloadStatus.paused);
+    await fixture.addImage(row, 0, '/stored.jpg', complete: true);
+    await fixture.start();
+    final gallery = fixture.service.galleryDownloadInfos[gid]!;
+    expect(await fixture.service.assignPriority(gallery, 3), isTrue);
+    final metadata = fixture.metadataFile(row);
+    final previous = await metadata.readAsBytes();
+    await appDb.customStatement('PRAGMA foreign_keys = ON');
+    await appDb.customStatement('''
+      CREATE TABLE reject_gallery_edit (
+        gid INTEGER REFERENCES gallery_downloaded_v2(gid) DEFERRABLE INITIALLY DEFERRED
+      )
+    ''');
+    await appDb.customStatement('''
+      CREATE TRIGGER reject_gallery_group AFTER UPDATE OF group_name ON gallery_downloaded_v2
+      BEGIN INSERT INTO reject_gallery_edit VALUES (-1); END
+    ''');
+    expect(await fixture.service.updateGroup(gallery, 'Other group'), isFalse);
+    expect(await GalleryDao.selectGallery(gid), row.copyWith(priority: 3));
+    expect(await metadata.readAsBytes(), previous);
+    expect(await fixture.page(row, 0).readAsBytes(), [30]);
+    await appDb.customStatement('DROP TRIGGER reject_gallery_group');
+    expect(await fixture.service.updateGroup(gallery, 'Other group'), isTrue);
+    expect(fixture.metadata(row)!['groupName'], 'Other group');
+    expect(fixture.network.requests, isEmpty);
+    expect(fixture.stagingFiles, isEmpty);
+  });
+
+  test('relocating downloads uses the current row and the file that was actually stored', () async {
+    const gid = 95;
+    final row = await fixture.insertGallery(gid, 1, status: DownloadStatus.paused);
+    final oldPage = await fixture.addImage(row, 0, '/old.jpg');
+    await fixture.start();
+    final gallery = fixture.service.galleryDownloadInfos[gid]!;
+    await gallery.ensureImagesLoaded();
+    final current = oldPage.copyWith(url: '${fixture.network.origin}/new.jpg', path: path.setExtension(oldPage.path, '.png'));
+    await fixture.page(row, 0).parent.create(recursive: true);
+    final currentFile = File(DownloadPathResolver.computeImageDownloadAbsolutePathFromRelativePath(current.path));
+    await currentFile.writeAsBytes(_bluePng);
+    await _withSecondDownloadService(fixture, (firstDb, secondDb, other) => GalleryImageDao.updateImage(current.toCompanion(true)));
+
+    final moved = Directory(path.join(fixture.root.path, 'moved'));
+    await fixture.service.runWithGalleryDownloadPathChange(() async {
+      await fixture.downloads.rename(moved.path);
+      await downloadSetting.saveDownloadPath(moved.path);
+      await fixture.service.updateImagePathAfterDownloadPathChanged();
+    });
+    final latest = (await GalleryImageDao.selectImage(gid, 0))!;
+    expect(latest.url, current.url);
+    expect(path.extension(latest.path), '.png');
+    final readerFile = File(DownloadPathResolver.computeImageDownloadAbsolutePathFromRelativePath(latest.path));
+    expect(path.isWithin(moved.path, readerFile.path), isTrue);
+    expect(await readerFile.readAsBytes(), _bluePng);
+    expect(gallery.imageAtSync(0)!.path, latest.path);
+    await moved.rename(fixture.downloads.path);
   });
 
   test('two windows that publish different pages of the same attempt complete once', () async {
@@ -885,6 +1107,7 @@ void main() {
         await fixture.service.resumeDownloadGallery(gallery);
         await fixture.service.reDownloadImage(row.gid, 1);
         expect(await fixture.service.updateGroup(gallery, 'stale group'), isFalse);
+        expect(await fixture.service.assignPriority(gallery, 2), isFalse);
         await fixture.service.deleteGallery(gallery);
         await fixture.service.reDownloadGallery(gallery);
         expect((await GalleryDao.selectQueueEntries(db, gids: [row.gid])).single, replacement);
@@ -1583,6 +1806,7 @@ void main() {
     await fixture.insertGallery(20, 1, status: DownloadStatus.paused);
     final before = {for (final entry in await GalleryDao.selectQueueEntries(appDb)) entry.gallery.gid: entry.taskId};
     // Reproduce the notification-independent schema from the preceding version.
+    await appDb.customStatement('ALTER TABLE image DROP COLUMN source_revision');
     await appDb.customStatement('DROP TABLE gallery_download_batch_registration');
     await appDb.customStatement('DROP TABLE gallery_download_batch_member');
     await appDb.customStatement('DROP TRIGGER gallery_queue_download_run');
@@ -1605,6 +1829,20 @@ void main() {
     expect(rows[20]!.everDownloaded, isFalse);
     expect(rows.values.map((row) => row.attempt), everyElement(0));
     expect(outcomes, isEmpty);
+  });
+
+  test('schema 28 retains stored page identity and bytes when a source revision is added', () async {
+    final old = await fixture.insertGallery(10, 1, status: DownloadStatus.downloaded);
+    final page = await fixture.addImage(old, 0, '/legacy.jpg', complete: true, hash: 'legacy-source');
+    final entry = (await GalleryDao.selectQueueEntries(appDb, gids: [old.gid])).single;
+    await appDb.customStatement('ALTER TABLE image DROP COLUMN source_revision');
+    await appDb.customStatement('PRAGMA user_version = 28');
+    await fixture.restart();
+    expect((await GalleryDao.selectQueueEntries(appDb, gids: [old.gid])).single, entry);
+    expect(await GalleryImageDao.selectImage(old.gid, 0), page);
+    expect(await fixture.page(old, 0).readAsBytes(), [30]);
+    expect((await appDb.customSelect('PRAGMA user_version').getSingle()).read<int>('user_version'), 29);
+    expect(fixture.network.requests, isEmpty);
   });
 
   test('notification preference and mocked system failures leave real queue commits independent of the channel', () async {

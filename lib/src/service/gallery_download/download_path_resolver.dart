@@ -115,9 +115,13 @@ class DownloadPathResolver {
     return '$serialNo.$ext';
   }
 
-  static String computeImageDownloadRelativePath(GalleryDownloadedData gallery, String imageUrl, int serialNo) {
+  static String computeImageDownloadRelativePath(GalleryDownloadedData gallery, String imageUrl, int serialNo, {String? storedPath}) {
+    final name = storedPath == null ? '' : path.basename(storedPath);
+    final prefix = '$serialNo.';
     return path.relative(
-      computeImageDownloadAbsolutePath(gallery, imageUrl, serialNo),
+      name.startsWith(prefix) && name.length > prefix.length
+          ? path.join(computeGalleryDownloadAbsolutePath(gallery), name)
+          : computeImageDownloadAbsolutePath(gallery, imageUrl, serialNo),
       from: pathService.getVisibleDir().path,
     );
   }

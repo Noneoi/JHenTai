@@ -67,7 +67,7 @@ class AppDb extends _$AppDb {
   AppDb() : super(_openConnection());
 
   @override
-  int get schemaVersion => 28;
+  int get schemaVersion => 29;
 
   @override
   MigrationStrategy get migration {
@@ -200,6 +200,9 @@ class AppDb extends _$AppDb {
             }
             if (from < 28) {
               await _createGalleryDownloadBatchRegistration();
+            }
+            if (from >= 2 && from < 29) {
+              await m.addColumn(image, image.sourceRevision);
             }
           });
         } on Exception catch (e) {

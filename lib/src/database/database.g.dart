@@ -4856,6 +4856,12 @@ class $ImageTable extends Image with TableInfo<$ImageTable, ImageData> {
   late final GeneratedColumn<int> downloadStatusIndex = GeneratedColumn<int>(
       'downloadStatusIndex', aliasedName, false,
       type: DriftSqlType.int, requiredDuringInsert: true);
+  static const VerificationMeta _sourceRevisionMeta =
+      const VerificationMeta('sourceRevision');
+  @override
+  late final GeneratedColumn<int> sourceRevision = GeneratedColumn<int>(
+      'source_revision', aliasedName, true,
+      type: DriftSqlType.int, requiredDuringInsert: false);
   @override
   List<GeneratedColumn> get $columns => [
         gid,
@@ -4864,7 +4870,8 @@ class $ImageTable extends Image with TableInfo<$ImageTable, ImageData> {
         serialNo,
         path,
         imageHash,
-        downloadStatusIndex
+        downloadStatusIndex,
+        sourceRevision
       ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -4920,6 +4927,12 @@ class $ImageTable extends Image with TableInfo<$ImageTable, ImageData> {
     } else if (isInserting) {
       context.missing(_downloadStatusIndexMeta);
     }
+    if (data.containsKey('source_revision')) {
+      context.handle(
+          _sourceRevisionMeta,
+          sourceRevision.isAcceptableOrUnknown(
+              data['source_revision']!, _sourceRevisionMeta));
+    }
     return context;
   }
 
@@ -4943,6 +4956,8 @@ class $ImageTable extends Image with TableInfo<$ImageTable, ImageData> {
           .read(DriftSqlType.string, data['${effectivePrefix}imageHash'])!,
       downloadStatusIndex: attachedDatabase.typeMapping.read(
           DriftSqlType.int, data['${effectivePrefix}downloadStatusIndex'])!,
+      sourceRevision: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}source_revision']),
     );
   }
 
@@ -4959,12 +4974,16 @@ class ImageData extends DataClass implements Insertable<ImageData> {
   /// Original (full-size) image URL. Null for galleries downloaded without
   /// `downloadOriginalImage`, or for legacy rows written before this column
   /// existed — runtime falls back to `url` via
-  /// `GalleryImageIndex.downloadUrlFor`.
+  /// `_downloadUrlFor` in gallery_download_service.dart.
   final String? originalImageUrl;
   final int serialNo;
   final String path;
   final String imageHash;
   final int downloadStatusIndex;
+
+  /// Distinguishes renewed sources even when the site returns the same URL.
+  /// Legacy and restored rows start without a revision.
+  final int? sourceRevision;
   const ImageData(
       {required this.gid,
       required this.url,
@@ -4972,7 +4991,8 @@ class ImageData extends DataClass implements Insertable<ImageData> {
       required this.serialNo,
       required this.path,
       required this.imageHash,
-      required this.downloadStatusIndex});
+      required this.downloadStatusIndex,
+      this.sourceRevision});
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
@@ -4985,6 +5005,9 @@ class ImageData extends DataClass implements Insertable<ImageData> {
     map['path'] = Variable<String>(path);
     map['imageHash'] = Variable<String>(imageHash);
     map['downloadStatusIndex'] = Variable<int>(downloadStatusIndex);
+    if (!nullToAbsent || sourceRevision != null) {
+      map['source_revision'] = Variable<int>(sourceRevision);
+    }
     return map;
   }
 
@@ -4999,6 +5022,9 @@ class ImageData extends DataClass implements Insertable<ImageData> {
       path: Value(path),
       imageHash: Value(imageHash),
       downloadStatusIndex: Value(downloadStatusIndex),
+      sourceRevision: sourceRevision == null && nullToAbsent
+          ? const Value.absent()
+          : Value(sourceRevision),
     );
   }
 
@@ -5014,6 +5040,7 @@ class ImageData extends DataClass implements Insertable<ImageData> {
       imageHash: serializer.fromJson<String>(json['imageHash']),
       downloadStatusIndex:
           serializer.fromJson<int>(json['downloadStatusIndex']),
+      sourceRevision: serializer.fromJson<int?>(json['sourceRevision']),
     );
   }
   @override
@@ -5027,6 +5054,7 @@ class ImageData extends DataClass implements Insertable<ImageData> {
       'path': serializer.toJson<String>(path),
       'imageHash': serializer.toJson<String>(imageHash),
       'downloadStatusIndex': serializer.toJson<int>(downloadStatusIndex),
+      'sourceRevision': serializer.toJson<int?>(sourceRevision),
     };
   }
 
@@ -5037,7 +5065,8 @@ class ImageData extends DataClass implements Insertable<ImageData> {
           int? serialNo,
           String? path,
           String? imageHash,
-          int? downloadStatusIndex}) =>
+          int? downloadStatusIndex,
+          Value<int?> sourceRevision = const Value.absent()}) =>
       ImageData(
         gid: gid ?? this.gid,
         url: url ?? this.url,
@@ -5048,6 +5077,8 @@ class ImageData extends DataClass implements Insertable<ImageData> {
         path: path ?? this.path,
         imageHash: imageHash ?? this.imageHash,
         downloadStatusIndex: downloadStatusIndex ?? this.downloadStatusIndex,
+        sourceRevision:
+            sourceRevision.present ? sourceRevision.value : this.sourceRevision,
       );
   ImageData copyWithCompanion(ImageCompanion data) {
     return ImageData(
@@ -5062,6 +5093,9 @@ class ImageData extends DataClass implements Insertable<ImageData> {
       downloadStatusIndex: data.downloadStatusIndex.present
           ? data.downloadStatusIndex.value
           : this.downloadStatusIndex,
+      sourceRevision: data.sourceRevision.present
+          ? data.sourceRevision.value
+          : this.sourceRevision,
     );
   }
 
@@ -5074,14 +5108,15 @@ class ImageData extends DataClass implements Insertable<ImageData> {
           ..write('serialNo: $serialNo, ')
           ..write('path: $path, ')
           ..write('imageHash: $imageHash, ')
-          ..write('downloadStatusIndex: $downloadStatusIndex')
+          ..write('downloadStatusIndex: $downloadStatusIndex, ')
+          ..write('sourceRevision: $sourceRevision')
           ..write(')'))
         .toString();
   }
 
   @override
   int get hashCode => Object.hash(gid, url, originalImageUrl, serialNo, path,
-      imageHash, downloadStatusIndex);
+      imageHash, downloadStatusIndex, sourceRevision);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -5092,7 +5127,8 @@ class ImageData extends DataClass implements Insertable<ImageData> {
           other.serialNo == this.serialNo &&
           other.path == this.path &&
           other.imageHash == this.imageHash &&
-          other.downloadStatusIndex == this.downloadStatusIndex);
+          other.downloadStatusIndex == this.downloadStatusIndex &&
+          other.sourceRevision == this.sourceRevision);
 }
 
 class ImageCompanion extends UpdateCompanion<ImageData> {
@@ -5103,6 +5139,7 @@ class ImageCompanion extends UpdateCompanion<ImageData> {
   final Value<String> path;
   final Value<String> imageHash;
   final Value<int> downloadStatusIndex;
+  final Value<int?> sourceRevision;
   final Value<int> rowid;
   const ImageCompanion({
     this.gid = const Value.absent(),
@@ -5112,6 +5149,7 @@ class ImageCompanion extends UpdateCompanion<ImageData> {
     this.path = const Value.absent(),
     this.imageHash = const Value.absent(),
     this.downloadStatusIndex = const Value.absent(),
+    this.sourceRevision = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   ImageCompanion.insert({
@@ -5122,6 +5160,7 @@ class ImageCompanion extends UpdateCompanion<ImageData> {
     required String path,
     required String imageHash,
     required int downloadStatusIndex,
+    this.sourceRevision = const Value.absent(),
     this.rowid = const Value.absent(),
   })  : gid = Value(gid),
         url = Value(url),
@@ -5137,6 +5176,7 @@ class ImageCompanion extends UpdateCompanion<ImageData> {
     Expression<String>? path,
     Expression<String>? imageHash,
     Expression<int>? downloadStatusIndex,
+    Expression<int>? sourceRevision,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -5148,6 +5188,7 @@ class ImageCompanion extends UpdateCompanion<ImageData> {
       if (imageHash != null) 'imageHash': imageHash,
       if (downloadStatusIndex != null)
         'downloadStatusIndex': downloadStatusIndex,
+      if (sourceRevision != null) 'source_revision': sourceRevision,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -5160,6 +5201,7 @@ class ImageCompanion extends UpdateCompanion<ImageData> {
       Value<String>? path,
       Value<String>? imageHash,
       Value<int>? downloadStatusIndex,
+      Value<int?>? sourceRevision,
       Value<int>? rowid}) {
     return ImageCompanion(
       gid: gid ?? this.gid,
@@ -5169,6 +5211,7 @@ class ImageCompanion extends UpdateCompanion<ImageData> {
       path: path ?? this.path,
       imageHash: imageHash ?? this.imageHash,
       downloadStatusIndex: downloadStatusIndex ?? this.downloadStatusIndex,
+      sourceRevision: sourceRevision ?? this.sourceRevision,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -5197,6 +5240,9 @@ class ImageCompanion extends UpdateCompanion<ImageData> {
     if (downloadStatusIndex.present) {
       map['downloadStatusIndex'] = Variable<int>(downloadStatusIndex.value);
     }
+    if (sourceRevision.present) {
+      map['source_revision'] = Variable<int>(sourceRevision.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -5213,6 +5259,7 @@ class ImageCompanion extends UpdateCompanion<ImageData> {
           ..write('path: $path, ')
           ..write('imageHash: $imageHash, ')
           ..write('downloadStatusIndex: $downloadStatusIndex, ')
+          ..write('sourceRevision: $sourceRevision, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -9265,6 +9312,7 @@ typedef $$ImageTableCreateCompanionBuilder = ImageCompanion Function({
   required String path,
   required String imageHash,
   required int downloadStatusIndex,
+  Value<int?> sourceRevision,
   Value<int> rowid,
 });
 typedef $$ImageTableUpdateCompanionBuilder = ImageCompanion Function({
@@ -9275,6 +9323,7 @@ typedef $$ImageTableUpdateCompanionBuilder = ImageCompanion Function({
   Value<String> path,
   Value<String> imageHash,
   Value<int> downloadStatusIndex,
+  Value<int?> sourceRevision,
   Value<int> rowid,
 });
 
@@ -9326,6 +9375,10 @@ class $$ImageTableFilterComposer extends Composer<_$AppDb, $ImageTable> {
       column: $table.downloadStatusIndex,
       builder: (column) => ColumnFilters(column));
 
+  ColumnFilters<int> get sourceRevision => $composableBuilder(
+      column: $table.sourceRevision,
+      builder: (column) => ColumnFilters(column));
+
   $$GalleryDownloadedTableFilterComposer get gid {
     final $$GalleryDownloadedTableFilterComposer composer = $composerBuilder(
         composer: this,
@@ -9375,6 +9428,10 @@ class $$ImageTableOrderingComposer extends Composer<_$AppDb, $ImageTable> {
       column: $table.downloadStatusIndex,
       builder: (column) => ColumnOrderings(column));
 
+  ColumnOrderings<int> get sourceRevision => $composableBuilder(
+      column: $table.sourceRevision,
+      builder: (column) => ColumnOrderings(column));
+
   $$GalleryDownloadedTableOrderingComposer get gid {
     final $$GalleryDownloadedTableOrderingComposer composer = $composerBuilder(
         composer: this,
@@ -9421,6 +9478,9 @@ class $$ImageTableAnnotationComposer extends Composer<_$AppDb, $ImageTable> {
 
   GeneratedColumn<int> get downloadStatusIndex => $composableBuilder(
       column: $table.downloadStatusIndex, builder: (column) => column);
+
+  GeneratedColumn<int> get sourceRevision => $composableBuilder(
+      column: $table.sourceRevision, builder: (column) => column);
 
   $$GalleryDownloadedTableAnnotationComposer get gid {
     final $$GalleryDownloadedTableAnnotationComposer composer =
@@ -9474,6 +9534,7 @@ class $$ImageTableTableManager extends RootTableManager<
             Value<String> path = const Value.absent(),
             Value<String> imageHash = const Value.absent(),
             Value<int> downloadStatusIndex = const Value.absent(),
+            Value<int?> sourceRevision = const Value.absent(),
             Value<int> rowid = const Value.absent(),
           }) =>
               ImageCompanion(
@@ -9484,6 +9545,7 @@ class $$ImageTableTableManager extends RootTableManager<
             path: path,
             imageHash: imageHash,
             downloadStatusIndex: downloadStatusIndex,
+            sourceRevision: sourceRevision,
             rowid: rowid,
           ),
           createCompanionCallback: ({
@@ -9494,6 +9556,7 @@ class $$ImageTableTableManager extends RootTableManager<
             required String path,
             required String imageHash,
             required int downloadStatusIndex,
+            Value<int?> sourceRevision = const Value.absent(),
             Value<int> rowid = const Value.absent(),
           }) =>
               ImageCompanion.insert(
@@ -9504,6 +9567,7 @@ class $$ImageTableTableManager extends RootTableManager<
             path: path,
             imageHash: imageHash,
             downloadStatusIndex: downloadStatusIndex,
+            sourceRevision: sourceRevision,
             rowid: rowid,
           ),
           withReferenceMapper: (p0) => p0

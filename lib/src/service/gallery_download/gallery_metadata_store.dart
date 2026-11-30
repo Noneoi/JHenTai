@@ -126,6 +126,68 @@ class _GalleryMetadataStore {
     ]);
   }
 
+  /// Apply a new user edit to the stable task and save its current rows in
+  /// the same writer transaction. The caller may still display an older run.
+  Future<bool> saveUserChange(GalleryDownloadInfo gallery, {String? group, int? priority}) async {
+    final gid = gallery.gid;
+    final scope = GalleryBatchDiskScope.capture(downloadSetting.downloadPath.value, _service.downloadPathRevision, [GalleryBatchTarget(gallery)]);
+    try {
+      return await _withWrite(gid, () async {
+        final db = appDb;
+        _StagedGalleryImage? staged;
+        try {
+          return await _retryGalleryQueueWrite(
+            () => db.transaction(() async {
+              await _reserveGalleryQueueWriter(db);
+              final data = await GalleryDao.selectGallery(gid, taskId: gallery.taskId);
+              if (data == null || _service._downloadClosed || _service._taskHasBeenRemoved(gallery)) {
+                return false;
+              }
+              if (scope == null ||
+                  scope._pathRevision != _service.downloadPathRevision ||
+                  scope._root != path.normalize(downloadSetting.downloadPath.value) ||
+                  scope._directories[gid]?.path != path.normalize(DownloadPathResolver.computeGalleryDownloadAbsolutePath(data)) ||
+                  !await _hasCurrentDownloadRoot(db, scope._root) ||
+                  !scope._isCurrent) {
+                throw const _RepairDiskFailure('download folder changed or is unavailable');
+              }
+              if (data.downloadStatusIndex == DownloadStatus.downloaded.index && scope._rootIdentity.type != io.FileSystemEntityType.directory) {
+                throw const _RepairDiskFailure('download folder is unavailable');
+              }
+              if (await GalleryDao.updateGallery(GalleryDownloadedCompanion(
+                    gid: Value(gid),
+                    groupName: group == null ? const Value.absent() : Value(group),
+                    priority: priority == null ? const Value.absent() : Value(priority),
+                  )) ==
+                  0) {
+                return false;
+              }
+              if (group != null) {
+                await GalleryGroupDao.insertGalleryGroup(GalleryGroupData(groupName: group, sortOrder: 0));
+              }
+              final snapshot = staged = await _stageSnapshot(data.copyWith(groupName: group, priority: priority), scope._root, scope: scope);
+              snapshot.backUpMetadata();
+              _publishSnapshot(snapshot);
+              return true;
+            }),
+            canRetry: () => staged == null,
+          );
+        } catch (_) {
+          staged?.rollBackMetadata();
+          rethrow;
+        } finally {
+          staged?.discard();
+        }
+      });
+    } catch (error, stack) {
+      log.error('Save gallery settings and restore metadata failed, gid: $gid', error, stack);
+      if (Get.context != null) {
+        toast('saveFailed'.tr);
+      }
+      return false;
+    }
+  }
+
   Future<void> _write(GalleryDownloadInfo gallery, GalleryDownloadRun run) async {
     bool isCurrent() => identical(_service.galleryDownloadInfos[gallery.gid], gallery) && gallery._downloadRun == run;
     try {
@@ -140,26 +202,53 @@ class _GalleryMetadataStore {
         if (data == null || !isCurrent()) {
           return;
         }
-        final rows = await GalleryImageDao.selectImagesByGalleryId(gallery.gid);
-        final images = List<Map<String, dynamic>?>.filled(data.pageCount, null);
-        for (final row in rows) {
-          if (row.serialNo >= 0 && row.serialNo < images.length) {
-            final image = gallery._imageMatchingRow(row) ?? GalleryImage.fromImageData(row);
-            images[row.serialNo] = image.toJson()..['downloadStatus'] = row.downloadStatusIndex;
-          }
+        final root = downloadSetting.downloadPath.value;
+        if (!await _hasCurrentDownloadRoot(db, path.normalize(root), allowUnset: true)) {
+          return;
         }
-        final metadata = _encode(data, images);
-        if (io.Platform.isMacOS) {
-          _requireMountedDownloadVolume(downloadSetting.downloadPath.value);
+        final staged = await _stageSnapshot(data, root, gallery: gallery);
+        try {
+          _publishSnapshot(staged);
+        } finally {
+          staged.discard();
         }
-        final file = io.File(path.join(DownloadPathResolver.computeGalleryDownloadAbsolutePath(data), metadataFileName));
-        if (!await file.exists()) {
-          await file.create(recursive: true);
-        }
-        await file.writeAsString(metadata);
       });
     } catch (e, st) {
       log.error('Save gallery metadata failed, gid: ${gallery.gid}', e, st);
+    }
+  }
+
+  Future<_StagedGalleryImage> _stageSnapshot(
+    GalleryDownloadedData data,
+    String root, {
+    GalleryDownloadInfo? gallery,
+    GalleryBatchDiskScope? scope,
+  }) async {
+    final rows = await GalleryImageDao.selectImagesByGalleryId(data.gid);
+    final images = List<Map<String, dynamic>?>.filled(data.pageCount, null);
+    for (final row in rows) {
+      if (row.serialNo >= 0 && row.serialNo < images.length && (row.url.isNotEmpty || row.originalImageUrl != null)) {
+        final image = gallery?._imageMatchingRow(row) ?? GalleryImage.fromImageData(row);
+        images[row.serialNo] = image.toJson()..['downloadStatus'] = row.downloadStatusIndex;
+      }
+    }
+    final directory = DownloadPathResolver.computeGalleryDownloadAbsolutePath(data);
+    if (!path.equals(root, downloadSetting.downloadPath.value) || scope?._isCurrent == false) {
+      throw const _RepairDiskFailure('download folder changed while saving restore metadata');
+    }
+    final staged = _StagedGalleryImage.open(root, path.join(directory, metadataFileName));
+    try {
+      await io.File(staged.downloadPath).writeAsString(_encode(data, images));
+      return staged;
+    } catch (_) {
+      staged.discard();
+      rethrow;
+    }
+  }
+
+  void _publishSnapshot(_StagedGalleryImage staged) {
+    if (!staged.publish()) {
+      throw const _RepairDiskFailure('publish restore metadata');
     }
   }
 
@@ -236,8 +325,9 @@ class _GalleryMetadataStore {
       if (images[serialNo] == null) {
         continue;
       }
-      images[serialNo]!.path = DownloadPathResolver.computeImageDownloadRelativePath(gallery, _downloadUrlFor(gallery, images[serialNo]!), serialNo);
-      images[serialNo]!.imageHash ??= '';
+      final image = images[serialNo]!;
+      image.path = DownloadPathResolver.computeImageDownloadRelativePath(gallery, _downloadUrlFor(gallery, image), serialNo, storedPath: image.path);
+      image.imageHash ??= '';
     }
 
     /// For some reason, downloaded status is not updated correctly, check it again

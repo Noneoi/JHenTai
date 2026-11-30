@@ -12,6 +12,30 @@ class GalleryImageDao {
     )
   ''';
 
+  static const _sameSource = 'url = ? AND originalImageUrl IS ? AND path = ? AND imageHash = ? AND source_revision IS ?';
+
+  static List<Variable<Object>> _sourceValues(ImageData page) => [
+        Variable<String>(page.url),
+        Variable<String>(page.originalImageUrl),
+        Variable<String>(page.path),
+        Variable<String>(page.imageHash),
+        Variable<int>(page.sourceRevision),
+      ];
+
+  static List<Variable<Object>> _taskValues(int gid, GalleryDownloadRun run, int activeStatus) => [
+        Variable<int>(gid),
+        Variable<String>(run.taskId),
+        Variable<int>(run.attempt),
+        Variable<int>(activeStatus),
+      ];
+
+  static bool sameSource(ImageData a, ImageData b) =>
+      a.url == b.url &&
+      a.originalImageUrl == b.originalImageUrl &&
+      a.path == b.path &&
+      a.imageHash == b.imageHash &&
+      a.sourceRevision == b.sourceRevision;
+
   static Future<List<ImageData>> selectImages() {
     return appDb.select(appDb.image).get();
   }
@@ -26,11 +50,25 @@ class GalleryImageDao {
   static Future<ImageData?> selectImage(int gid, int serialNo) =>
       (appDb.select(appDb.image)..where((row) => row.gid.equals(gid) & row.serialNo.equals(serialNo))).getSingleOrNull();
 
+  /// Distinguishes a page with no source yet from a task that is no longer active.
+  static Future<({ImageData? page})?> selectPageForRun(int gid, int serialNo, GalleryDownloadRun run, int activeStatus) async {
+    final db = appDb;
+    final row = await db.customSelect('''
+      SELECT image.* FROM gallery_downloaded_v2 AS gallery
+      JOIN gallery_queue_identity USING (gid)
+      LEFT JOIN image ON image.gid = gallery.gid AND image.serialNo = ?
+      WHERE gallery.gid = ? AND task_id = ? AND download_attempt = ? AND gallery.download_status_index = ?
+    ''', variables: [Variable<int>(serialNo), ..._taskValues(gid, run, activeStatus)]).getSingleOrNull();
+    return row == null ? null : (page: row.readNullable<int>('serialNo') == null ? null : db.image.map(row.data));
+  }
+
   /// Returns cover images (serialNo == 0) for all galleries, keyed by gid.
   /// Used at startup to populate [GalleryDownloadInfo.coverImage] without
   /// loading every image into memory.
   static Future<Map<int, GalleryImage>> selectCoverImages() async {
-    final List<ImageData> rows = await (appDb.select(appDb.image)..where((tbl) => tbl.serialNo.equals(0))).get();
+    final List<ImageData> rows = await (appDb.select(appDb.image)
+          ..where((tbl) => tbl.serialNo.equals(0) & (tbl.url.equals('').not() | tbl.originalImageUrl.isNotNull())))
+        .get();
     return {for (final d in rows) d.gid: GalleryImage.fromImageData(d)};
   }
 
@@ -78,36 +116,32 @@ class GalleryImageDao {
     return (appDb.update(appDb.image)..where((tbl) => tbl.gid.equals(image.gid.value) & tbl.serialNo.equals(image.serialNo.value))).write(image);
   }
 
-  static Future<int> saveImageForTask(ImageData image, GalleryDownloadRun run, {required int activeStatus, required int completedStatus}) {
+  static Future<int> saveImageForTask(
+    ImageData image,
+    ImageData? expected,
+    GalleryDownloadRun run, {
+    required int activeStatus,
+    required int completedStatus,
+  }) {
     final db = appDb;
+    final task = _taskValues(image.gid, run, activeStatus);
+    final key = [Variable<int>(image.gid), Variable<int>(image.serialNo)];
+    final values = [..._sourceValues(image), Variable<int>(image.downloadStatusIndex)];
+    if (expected == null) {
+      return db.customUpdate('''
+        INSERT INTO image (gid, serialNo, url, originalImageUrl, path, imageHash, source_revision, downloadStatusIndex)
+        SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE $_activeQueueTask
+        ON CONFLICT(gid, serialNo) DO NOTHING
+      ''', variables: [...key, ...values, ...task], updates: {db.image});
+    }
     return db.customUpdate('''
-      INSERT INTO image (gid, serialNo, url, originalImageUrl, path, imageHash, downloadStatusIndex)
-      SELECT ?, ?, ?, ?, ?, ?, ? WHERE $_activeQueueTask
-      ON CONFLICT(gid, serialNo) DO UPDATE SET
-        url = excluded.url, originalImageUrl = excluded.originalImageUrl, path = excluded.path,
-        imageHash = excluded.imageHash, downloadStatusIndex = excluded.downloadStatusIndex
-      WHERE image.downloadStatusIndex != ?
-    ''', variables: [
-      Variable<int>(image.gid),
-      Variable<int>(image.serialNo),
-      Variable<String>(image.url),
-      Variable<String>(image.originalImageUrl),
-      Variable<String>(image.path),
-      Variable<String>(image.imageHash),
-      Variable<int>(image.downloadStatusIndex),
-      Variable<int>(image.gid),
-      Variable<String>(run.taskId),
-      Variable<int>(run.attempt),
-      Variable<int>(activeStatus),
-      Variable<int>(completedStatus),
-    ], updates: {
-      db.image
-    });
+      UPDATE image SET url = ?, originalImageUrl = ?, path = ?, imageHash = ?, source_revision = ?, downloadStatusIndex = ?
+      WHERE gid = ? AND serialNo = ? AND downloadStatusIndex != ? AND $_sameSource AND $_activeQueueTask
+    ''', variables: [...values, ...key, Variable<int>(completedStatus), ..._sourceValues(expected), ...task], updates: {db.image});
   }
 
   static Future<int> updateImageStatusForTask(
-    int gid,
-    int serialNo,
+    ImageData page,
     GalleryDownloadRun run,
     int status, {
     required int activeStatus,
@@ -116,36 +150,35 @@ class GalleryImageDao {
     final db = appDb;
     return db.customUpdate('''
       UPDATE image SET downloadStatusIndex = ?
-      WHERE gid = ? AND serialNo = ? AND downloadStatusIndex != ? AND $_activeQueueTask
+      WHERE gid = ? AND serialNo = ? AND downloadStatusIndex != ? AND $_sameSource AND $_activeQueueTask
     ''', variables: [
       Variable<int>(status),
-      Variable<int>(gid),
-      Variable<int>(serialNo),
+      Variable<int>(page.gid),
+      Variable<int>(page.serialNo),
       Variable<int>(completedStatus),
-      Variable<int>(gid),
-      Variable<String>(run.taskId),
-      Variable<int>(run.attempt),
-      Variable<int>(activeStatus),
-    ], updates: {
-      db.image
-    });
+      ..._sourceValues(page),
+      ..._taskValues(page.gid, run, activeStatus),
+    ], updates: {db.image});
   }
 
-  static Future<int> deleteImageForTask(int gid, int serialNo, GalleryDownloadRun run, {required int activeStatus, required int completedStatus}) {
+  /// Retain the row while the source is refreshed so an older parser that
+  /// observed an absent page cannot insert into the gap.
+  static Future<ImageData?> invalidateImageForTask(ImageData page, GalleryDownloadRun run, {required int activeStatus, required int pageStatus}) async {
     final db = appDb;
-    return db.customUpdate('''
-      DELETE FROM image WHERE gid = ? AND serialNo = ? AND downloadStatusIndex != ? AND $_activeQueueTask
+    final rows = await db.customWriteReturning('''
+      UPDATE image SET url = '', originalImageUrl = NULL, imageHash = '', downloadStatusIndex = ?,
+        source_revision = coalesce(source_revision, 0) + 1
+      WHERE gid = ? AND serialNo = ? AND downloadStatusIndex = ? AND $_sameSource AND $_activeQueueTask
+      RETURNING *
     ''', variables: [
-      Variable<int>(gid),
-      Variable<int>(serialNo),
-      Variable<int>(completedStatus),
-      Variable<int>(gid),
-      Variable<String>(run.taskId),
-      Variable<int>(run.attempt),
-      Variable<int>(activeStatus),
-    ], updates: {
-      db.image
-    }, updateKind: UpdateKind.delete);
+      Variable<int>(pageStatus),
+      Variable<int>(page.gid),
+      Variable<int>(page.serialNo),
+      Variable<int>(page.downloadStatusIndex),
+      ..._sourceValues(page),
+      ..._taskValues(page.gid, run, activeStatus),
+    ], updates: {db.image});
+    return rows.isEmpty ? null : db.image.map(rows.single.data);
   }
 
   /// Batch-update image status for a gallery: all images whose status matches
