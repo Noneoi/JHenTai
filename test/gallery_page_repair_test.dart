@@ -750,7 +750,7 @@ END
   test('cancels an old request when the task is removed and replaced', () async {
     final row = await insertGallery(pages: 1);
     final directory = await createDirectory(row);
-    await addRow(directory, 0);
+    final oldImage = await addRow(directory, 0);
     await service.doInitBean();
     final gallery = service.galleries.single;
     final check = await service.checkGalleryRepair(gallery);
@@ -758,16 +758,33 @@ END
     final repairing = service.repairGalleryPages(check);
     try {
       await pending.arrived.future;
+      final metadata = File(path.join(directory.path, GalleryDownloadService.metadataFileName));
+      expect(await metadata.exists(), isFalse);
       await service.deleteGallery(gallery, deleteImages: false);
+      expect(directory.listSync().map((entry) => entry.path), [metadata.path]);
+      final savedBytes = await metadata.readAsBytes();
+      final snapshot = jsonDecode(utf8.decode(savedBytes)) as Map<String, dynamic>;
+      expect(snapshot['gallery'], row.toJson());
+      expect(jsonDecode(snapshot['images'] as String), [GalleryImage.fromImageData(oldImage).toJson()]);
+      final modified = await metadata.lastModified();
+
       // Register a new task without enqueueing unrelated network work.
       final replacement = row.copyWith(insertTime: '2026-01-03 00:00:00');
-      await GalleryDao.insertGalleryIfAbsent(replacement);
+      expect(await GalleryDao.insertGalleryIfAbsent(replacement), isTrue);
+      final newIdentity = (await GalleryDao.selectQueueEntries(appDb, gids: [_gid])).single;
+      expect(newIdentity.taskId, isNot(gallery.taskId));
+      pending.release.complete();
+      await pending.responded.future;
       expect((await repairing).status, GalleryRepairResultStatus.taskChanged);
       expect((await GalleryDao.selectGallery(_gid)), replacement);
       expect(await GalleryImageDao.selectImagesByGalleryId(_gid), isEmpty);
-      expect(directory.listSync(), isEmpty);
+      expect(directory.listSync().map((entry) => entry.path), [metadata.path]);
+      expect(await metadata.readAsBytes(), savedBytes);
+      expect(await metadata.lastModified(), modified);
     } finally {
-      pending.release.complete();
+      if (!pending.release.isCompleted) {
+        pending.release.complete();
+      }
     }
   }, skip: !Platform.isMacOS);
 
@@ -1007,6 +1024,7 @@ class _TestPaths extends PathProviderPlatform {
 class _HeldImage {
   final arrived = Completer<void>();
   final release = Completer<void>();
+  final responded = Completer<void>();
 }
 
 class _LoopbackImages extends EHRequest {
@@ -1091,7 +1109,7 @@ class _LoopbackImages extends EHRequest {
       response.headers.contentType = ContentType('image', 'jpeg');
       response.add(imageBytes);
     }
-    await response.close();
+    await response.close().whenComplete(() => hold?.responded.complete());
   }
 
   @override
