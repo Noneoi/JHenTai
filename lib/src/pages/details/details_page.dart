@@ -42,6 +42,7 @@ import '../../utils/string_uril.dart';
 import '../../widget/eh_gallery_category_tag.dart';
 import 'details_page_logic.dart';
 import 'details_page_state.dart';
+import 'read_later_menu_entry.dart';
 
 class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
   final String tag = newUUID();
@@ -102,8 +103,9 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
       global: false,
       init: logic,
       builder: (_) {
+        final showReadLater = UIConfig.isMacOS && !_isPreview;
         if (state.galleryDetails == null && state.galleryMetadata == null) {
-          return const SizedBox();
+          return showReadLater ? PopupMenuButton<int>(itemBuilder: (_) => [_readLaterMenuEntry()]) : const SizedBox();
         }
 
         return GetBuilder<ArchiveDownloadService>(
@@ -114,9 +116,10 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
               bool containGallery = galleryDownloadService.containGallery(state.galleryUrl.gid);
               bool containArchive = archiveDownloadService.containArchive(state.galleryUrl.gid);
 
-              return PopupMenuButton(
+              return PopupMenuButton<int>(
                 itemBuilder: (context) {
                   return [
+                    if (showReadLater) _readLaterMenuEntry(),
                     if ((state.galleryDetails?.thumbnailsPageCount ?? 0) > 0 && (state.galleryDetails?.pageCount ?? 0) > 0)
                       PopupMenuItem(
                         value: 0,
@@ -208,7 +211,47 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
     );
   }
 
+  ReadLaterMenuEntry _readLaterMenuEntry() {
+    final url = state.galleryUrl.url;
+    final title = logic.mainTitleText;
+    return ReadLaterMenuEntry(
+      canAdd: title.trim().isNotEmpty,
+      loadSaved: () => logic.isSavedForLater(url),
+      onChange: (save) => logic.changeReadLater(url, title, save: save),
+    );
+  }
+
   Widget buildBody(BuildContext context) {
+    if (logic.openedFromReadLater) {
+      return GetBuilder<DetailsPageLogic>(
+        id: DetailsPageLogic.loadingStateId,
+        global: false,
+        init: logic,
+        builder: (_) => state.galleryDetails != null
+            ? _buildGalleryBody(context)
+            : LoadingStateIndicator(
+                loadingState: state.loadingState,
+                errorWidgetBuilder: () => SingleChildScrollView(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(state.errorMessage ?? 'getGalleryDetailFailed'.tr, textAlign: TextAlign.center),
+                      TextButton.icon(
+                        onPressed: () => logic.getDetails(useCacheIfAvailable: false),
+                        icon: const Icon(Icons.refresh),
+                        label: Text('refresh'.tr),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+      );
+    }
+    return _buildGalleryBody(context);
+  }
+
+  Widget _buildGalleryBody(BuildContext context) {
     return NotificationListener<UserScrollNotification>(
       onNotification: logic.onUserScroll,
       child: EHWheelSpeedController(
@@ -861,7 +904,8 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
           child: category == null
               ? const EHGalleryCategoryTag(
                   enabled: false,
-                  category: '               ',
+                  width: 56,
+                  category: '',
                   padding: EdgeInsets.only(top: 2, bottom: 4, left: 4, right: 4),
                   textStyle: TextStyle(fontSize: UIConfig.detailsPageRatingTextSize, color: UIConfig.galleryCategoryTagTextColor, height: 1),
                   borderRadius: 3,
@@ -1049,8 +1093,7 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
       init: logic,
       builder: (_) {
         bool disabled = state.galleryDetails == null && state.gallery == null;
-        int? favoriteTagIndex = state.galleryDetails?.favoriteTagIndex ?? state.gallery?.favoriteTagIndex;
-        String? favoriteTagName = state.galleryDetails?.favoriteTagName ?? state.gallery?.favoriteTagName;
+        final (index: favoriteTagIndex, name: favoriteTagName) = logic.displayedFavorite;
 
         return LoadingStateIndicator(
           loadingState: state.favoriteState,

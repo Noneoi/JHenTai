@@ -7,6 +7,7 @@ import 'package:get/get.dart';
 
 import '../../model/gallery.dart';
 import '../../model/jh_layout.dart';
+import '../../network/eh_request.dart';
 import '../../service/gallery_download/gallery_download_service.dart';
 import '../../setting/download_setting.dart';
 import '../../setting/style_setting.dart';
@@ -17,29 +18,33 @@ import '../../widget/eh_gallery_collection.dart';
 import '../../widget/loading_state_indicator.dart';
 import '../layout/home_tab_scope.dart';
 import 'base_page_logic.dart';
+import 'mac_gallery_favorites.dart';
 
 typedef _DownloadOptions = ({String group, bool downloadOriginalImage});
 typedef _SelectedRow = ({Gallery row, GalleryDownloadCandidate snapshot});
-typedef _LayoutDraft = ({LayoutMode layout, int epoch, Map<int, _SelectedRow> rows});
+typedef _LayoutDraft = ({LayoutMode layout, int epoch, int credentials, Map<int, _SelectedRow> rows});
 
-class MacGalleryDownloadPicker extends StatefulWidget {
-  const MacGalleryDownloadPicker({super.key, required this.logic, required this.results});
+class MacGallerySelectionPicker extends StatefulWidget {
+  const MacGallerySelectionPicker({super.key, required this.logic, required this.results});
 
   final BasePageLogic logic;
   final Widget Function(GalleryCardBuilder? decorateCard) results;
 
   @override
-  State<MacGalleryDownloadPicker> createState() => _MacGalleryDownloadPickerState();
+  State<MacGallerySelectionPicker> createState() => _MacGallerySelectionPickerState();
 }
 
-class _MacGalleryDownloadPickerState extends State<MacGalleryDownloadPicker> {
+class _MacGallerySelectionPickerState extends State<MacGallerySelectionPicker> {
   static final _layoutDrafts = Expando<_LayoutDraft>();
   LayoutMode _layout = styleSetting.actualLayout;
   final _selected = <int, _SelectedRow>{};
+  int _membershipRevision = 0;
   final _focus = FocusNode();
   Object? _session;
   CancelToken? _operation;
   DialogRoute<_DownloadOptions>? _dialog;
+  bool _choosingFavorites = false;
+  Worker? _credentials;
   ValueListenable<String?>? _homeTab;
   VoidCallback? _unwatchRoute;
   GalleryDownloadGroupChoice? _group;
@@ -64,7 +69,7 @@ class _MacGalleryDownloadPickerState extends State<MacGalleryDownloadPicker> {
     final draft = _layoutDrafts[logic];
     if (_session == null && _onTab && draft != null && draft.layout == styleSetting.actualLayout && draft.epoch == logic.gallerySelectionEpoch.value) {
       _layoutDrafts[logic] = null;
-      if (draft.rows.entries.every(_sameRow)) {
+      if (draft.credentials == ehRequest.favoriteSessionRevision.value && draft.rows.entries.every(_sameRow)) {
         _start();
         if (_session != null) {
           _selected.addAll(draft.rows);
@@ -77,9 +82,20 @@ class _MacGalleryDownloadPickerState extends State<MacGalleryDownloadPicker> {
   void deactivate() {
     // A home resize rebuilds its navigators. A replacement displaying the same loaded rows
     // can claim the checkmarks during this frame. Operations and dialogs stay with their source.
-    if (_session != null && _operation == null && _report == null && _selected.isNotEmpty && _layout != styleSetting.actualLayout) {
+    if (_session != null &&
+        _dialog == null &&
+        !_choosingFavorites &&
+        _operation == null &&
+        _report == null &&
+        _selected.isNotEmpty &&
+        _layout != styleSetting.actualLayout) {
       final source = logic;
-      final draft = (layout: styleSetting.actualLayout, epoch: source.gallerySelectionEpoch.value, rows: Map.of(_selected));
+      final draft = (
+        layout: styleSetting.actualLayout,
+        epoch: source.gallerySelectionEpoch.value,
+        credentials: ehRequest.favoriteSessionRevision.value,
+        rows: Map.of(_selected)
+      );
       _layoutDrafts[source] = draft;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (_layoutDrafts[source] == draft) {
@@ -91,12 +107,27 @@ class _MacGalleryDownloadPickerState extends State<MacGalleryDownloadPicker> {
   }
 
   @override
-  void didUpdateWidget(MacGalleryDownloadPicker oldWidget) {
+  void didUpdateWidget(MacGallerySelectionPicker oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.logic != logic) {
       oldWidget.logic.gallerySelectionEpoch.removeListener(_end);
       _reset();
     }
+    _pruneMissingRows();
+  }
+
+  bool _pruneMissingRows() {
+    if (_membershipRevision == logic.galleryMembershipRevision) {
+      return false;
+    }
+    _membershipRevision = logic.galleryMembershipRevision;
+    final count = _selected.length;
+    _selected.removeWhere((position, selected) => !logic.isCurrentGalleryAt(position, selected.row));
+    if (count == _selected.length) {
+      return false;
+    }
+    _dismissDownloadDialog();
+    return true;
   }
 
   void _tabChanged() {
@@ -113,6 +144,7 @@ class _MacGalleryDownloadPickerState extends State<MacGalleryDownloadPicker> {
     final session = Object();
     setState(() => _session = session);
     logic.gallerySelectionEpoch.addListener(_end);
+    _credentials = ever(ehRequest.favoriteSessionRevision, (_) => _end());
     if (route != null) {
       final unwatch = RouteDepartureObserver.watchPageVisibility(route, (visible) {
         if (!visible) {
@@ -130,11 +162,23 @@ class _MacGalleryDownloadPickerState extends State<MacGalleryDownloadPicker> {
 
   void _reset() {
     _session = null;
+    _choosingFavorites = false;
+    _credentials?.dispose();
+    _credentials = null;
     _unwatchRoute?.call();
     _unwatchRoute = null;
     logic.gallerySelectionEpoch.removeListener(_end);
     _operation?.cancel();
     _operation = null;
+    _dismissDownloadDialog();
+    _selected.clear();
+    _group = null;
+    _report = null;
+    _counts.clear();
+    _retryAfter = null;
+  }
+
+  void _dismissDownloadDialog() {
     final dialog = _dialog;
     _dialog = null;
     if (dialog != null) {
@@ -146,11 +190,6 @@ class _MacGalleryDownloadPickerState extends State<MacGalleryDownloadPicker> {
       });
       WidgetsBinding.instance.ensureVisualUpdate();
     }
-    _selected.clear();
-    _group = null;
-    _report = null;
-    _counts.clear();
-    _retryAfter = null;
   }
 
   void _end() {
@@ -177,19 +216,17 @@ class _MacGalleryDownloadPickerState extends State<MacGalleryDownloadPicker> {
     super.dispose();
   }
 
-  bool _rowIsCurrent(int position, Gallery row) {
-    final index = position - logic.state.firstGalleryIndex;
-    final loaded = logic.state.galleries;
-    return index >= 0 && index < loaded.length && identical(loaded[index], row) && !row.blockedByLocalRules;
-  }
-
   bool _sameRow(MapEntry<int, _SelectedRow> entry) {
     final selected = entry.value;
-    return _rowIsCurrent(entry.key, selected.row) && selected.row.galleryUrl.url == selected.snapshot.galleryUrl.url;
+    return logic.isCurrentGalleryAt(entry.key, selected.row) && selected.row.galleryUrl.url == selected.snapshot.galleryUrl.url;
   }
 
   bool _validSelection(Object session) {
     if (!mounted || _session != session) {
+      return false;
+    }
+    if (_pruneMissingRows()) {
+      setState(() {});
       return false;
     }
     if (!_selected.entries.every(_sameRow)) {
@@ -200,7 +237,7 @@ class _MacGalleryDownloadPickerState extends State<MacGalleryDownloadPicker> {
   }
 
   void _toggle(int position, Gallery row) {
-    if (_session == null || _dialog != null || _operation != null || _report != null || !_rowIsCurrent(position, row)) {
+    if (_session == null || _dialog != null || _choosingFavorites || _operation != null || _report != null || !logic.isCurrentGalleryAt(position, row)) {
       return;
     }
     setState(() {
@@ -214,9 +251,10 @@ class _MacGalleryDownloadPickerState extends State<MacGalleryDownloadPicker> {
 
   Future<void> _confirm() async {
     final session = _session;
-    if (session == null || _selected.isEmpty || _report != null || _dialog != null || _operation != null || !_validSelection(session)) {
+    if (session == null || _selected.isEmpty || _report != null || _dialog != null || _choosingFavorites || _operation != null || !_validSelection(session)) {
       return;
     }
+    final selection = Map.of(_selected);
     final choices = downloadSetting.captureGalleryDownloadGroups(galleryDownloadService.allGroups);
     final canChooseOriginal = userSetting.hasLoggedIn();
     final dialog = DialogRoute<_DownloadOptions>(
@@ -236,12 +274,33 @@ class _MacGalleryDownloadPickerState extends State<MacGalleryDownloadPicker> {
       return;
     }
     _dialog = null;
-    if (options == null) {
+    if (options == null || !selection.entries.every(_sameRow)) {
       return;
     }
     _group = choices.confirm(options.group);
     _original = options.downloadOriginalImage;
-    await _submit(session, _selected.values.map((row) => row.snapshot));
+    await _submit(session, selection.values.map((row) => row.snapshot));
+  }
+
+  Future<void> _favorites() async {
+    final session = _session;
+    if (session == null || _selected.isEmpty || _report != null || _dialog != null || _choosingFavorites || _operation != null || !_validSelection(session)) {
+      return;
+    }
+    _choosingFavorites = true;
+    try {
+      final finished = await showGalleryFavorites(context, logic: logic, singleCard: false, selection: [
+        for (final entry in _selected.entries)
+          (row: entry.value.row, address: entry.value.snapshot.galleryUrl, title: entry.value.snapshot.title, position: entry.key),
+      ]);
+      if (mounted && _session == session && finished) {
+        _end();
+      }
+    } finally {
+      if (_session == session) {
+        _choosingFavorites = false;
+      }
+    }
   }
 
   Future<void> _submit(Object session, Iterable<GalleryDownloadCandidate> selection, {int? retryIndex}) async {
@@ -276,10 +335,10 @@ class _MacGalleryDownloadPickerState extends State<MacGalleryDownloadPicker> {
   }
 
   Widget _selectableCard(Gallery row, int index, Widget card) {
-    if (row.blockedByLocalRules) {
+    final position = logic.gallerySelectionPosition(row, index);
+    if (position == null) {
       return IgnorePointer(child: ExcludeFocus(child: card));
     }
-    final position = logic.state.firstGalleryIndex + index;
     final selected = identical(_selected[position]?.row, row);
     final colors = Theme.of(context).colorScheme;
     return Stack(children: [
@@ -331,35 +390,50 @@ class _MacGalleryDownloadPickerState extends State<MacGalleryDownloadPicker> {
         focusNode: _focus,
         skipTraversal: true,
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          if (session != null || logic.state.galleries.isNotEmpty)
+          if (session != null || logic.visibleGalleries.isNotEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 8),
-              child: Wrap(spacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
-                if (session == null)
-                  TextButton.icon(
-                    key: const ValueKey('gallery-download-select'),
-                    onPressed: logic.state.refreshState == LoadingState.loading ? null : _start,
-                    icon: const Icon(Icons.checklist),
-                    label: Text('selectGalleriesForDownload'.tr),
-                  )
-                else if (busy) ...[
-                  const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2)),
-                  Text('addingToDownloads'.tr),
-                  TextButton(onPressed: _operation!.isCancelled ? null : _stop, child: Text('stopUnsubmittedDownloads'.tr)),
-                ] else ...[
-                  if (report == null) ...[
-                    Text('downloadSelectedCount'.trParams({'count': '${_selected.length}'})),
-                    TextButton.icon(
-                      key: const ValueKey('gallery-download-confirm'),
-                      onPressed: _selected.isEmpty ? null : _confirm,
-                      icon: const Icon(Icons.file_download_outlined),
-                      label: Text('download'.tr),
-                    ),
-                  ] else
-                    Text('downloadQueueResults'.tr, style: Theme.of(context).textTheme.titleSmall),
-                  IconButton(tooltip: close, onPressed: _end, icon: const Icon(Icons.close)),
-                ],
-              ]),
+              child: LayoutBuilder(
+                  builder: (_, constraints) => Wrap(spacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                        if (session == null)
+                          TextButton.icon(
+                            key: const ValueKey('gallery-download-select'),
+                            onPressed: logic.state.refreshState == LoadingState.loading ? null : _start,
+                            icon: const Icon(Icons.checklist),
+                            label: Text('selectGalleries'.tr),
+                          )
+                        else if (busy) ...[
+                          const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+                          Text('addingToDownloads'.tr),
+                          TextButton(onPressed: _operation!.isCancelled ? null : _stop, child: Text('stopUnsubmittedDownloads'.tr)),
+                        ] else ...[
+                          if (report == null) ...[
+                            Text('downloadSelectedCount'.trParams({'count': '${_selected.length}'})),
+                            TextButton.icon(
+                              key: const ValueKey('gallery-download-confirm'),
+                              onPressed: _selected.isEmpty ? null : _confirm,
+                              icon: const Icon(Icons.file_download_outlined),
+                              label: Text('download'.tr),
+                            ),
+                            if (constraints.maxWidth < 520)
+                              IconButton(
+                                key: const ValueKey('gallery-manage-favorites'),
+                                tooltip: 'manageFavorites'.tr,
+                                icon: const Icon(Icons.favorite_border),
+                                onPressed: _selected.isEmpty ? null : _favorites,
+                              )
+                            else
+                              TextButton.icon(
+                                key: const ValueKey('gallery-manage-favorites'),
+                                icon: const Icon(Icons.favorite_border),
+                                label: Text('manageFavorites'.tr),
+                                onPressed: _selected.isEmpty ? null : _favorites,
+                              ),
+                          ] else
+                            Text('downloadQueueResults'.tr, style: Theme.of(context).textTheme.titleSmall),
+                          IconButton(tooltip: close, onPressed: _end, icon: const Icon(Icons.close)),
+                        ],
+                      ])),
             ),
           if (report != null)
             Padding(

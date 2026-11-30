@@ -373,13 +373,13 @@ final _warningPattern = RegExp(
   caseSensitive: false,
 );
 
-String? siteRateLimitWarning(Object? data) {
+String? siteRateLimitWarning(Object? data, {String? extraExcludedElements}) {
   if (data is! String || !_warningKeywords.hasMatch(data)) {
     return null;
   }
   final body = parse(data).body!;
   // Gallery titles and tags can quote the site. Exclude the entire results table.
-  for (final table in body.querySelectorAll('table.itg, script, style, template')) {
+  for (final table in body.querySelectorAll('table.itg, script, style, template${extraExcludedElements == null ? '' : ', $extraExcludedElements'}')) {
     table.remove();
   }
   for (final lineBreak in body.querySelectorAll('br')) {

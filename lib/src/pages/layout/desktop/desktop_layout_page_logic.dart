@@ -45,6 +45,10 @@ class DesktopLayoutPageLogic extends GetxController with DoubleTapToRefreshLogic
   /// at gallery bar and tap gallery bar again -> scroll to top
   /// at gallery bar and tap gallery bar twice -> scroll to top and refresh
   void handleTapTabBarButton(int index) {
+    if (state.icons[index].enterNewRoute) {
+      toRoute(state.icons[index].routeName);
+      return;
+    }
     state.icons[index].shouldRender = true;
 
     int prevIndex = state.selectedTabIndex;

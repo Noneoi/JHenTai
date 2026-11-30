@@ -80,6 +80,7 @@ class _AppManagerState extends State<AppManager> with WidgetsBindingObserver {
       onExitRequested: RanklistSetting.isSupported
           ? () async {
               await ehRequest.finishRanklistCooldownWrites();
+              await ehRequest.finishFavoriteCooldownWrites();
               return AppExitResponse.exit;
             }
           : null,

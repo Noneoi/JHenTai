@@ -21,6 +21,7 @@ import 'package:jhentai/src/model/gallery_url.dart';
 import 'package:jhentai/src/model/search_config.dart';
 import 'package:jhentai/src/network/eh_cache_manager.dart';
 import 'package:jhentai/src/network/eh_request.dart';
+import 'package:jhentai/src/network/favorite_popup.dart' show FavoriteSession;
 import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
 import 'package:jhentai/src/service/isolate_service.dart';
 import 'package:jhentai/src/service/local_config_service.dart';
@@ -203,8 +204,11 @@ class GallerySelectionFixture {
 class GallerySelectionNetwork extends EHRequest {
   final lookups = StreamController<GallerySelectionLookup>.broadcast();
   final detailRequests = <String>[];
-  String Function(GalleryUrl gallery)? detailHtml;
+  FutureOr<String> Function(GalleryUrl gallery)? detailHtml;
   FutureOr<GalleryPageInfo> Function(SearchConfig query, String? next)? page;
+
+  @override
+  FavoriteSession? favoriteSession;
 
   @override
   Future<T> requestGalleryPage<T>(
@@ -239,7 +243,7 @@ class GallerySelectionNetwork extends EHRequest {
     detailRequests.add(galleryUrl);
     final html = detailHtml;
     if (html != null) {
-      return parser(Headers(), html(GalleryUrl.parse(galleryUrl)));
+      return parser(Headers(), await html(GalleryUrl.parse(galleryUrl)));
     }
     throw StateError('No synthetic detail request was configured');
   }

@@ -65,10 +65,25 @@ class FileUtil {
   }
 
   static List<_NaturalSortPart> _naturalSortKey(String value) {
-    return _naturalSortPattern.allMatches(value).map((match) {
-      final text = match.group(0)!;
-      return (text, int.tryParse(text));
-    }).toList(growable: false);
+    // Match the original \d and \D runs. Only ASCII digits form a number run.
+    final parts = <_NaturalSortPart>[];
+    var start = 0;
+    while (start < value.length) {
+      final first = value.codeUnitAt(start);
+      final isDigitRun = first >= 0x30 && first <= 0x39;
+      var end = start + 1;
+      while (end < value.length) {
+        final next = value.codeUnitAt(end);
+        if ((next >= 0x30 && next <= 0x39) != isDigitRun) {
+          break;
+        }
+        end++;
+      }
+      final text = value.substring(start, end);
+      parts.add((text, isDigitRun ? int.tryParse(text) : null));
+      start = end;
+    }
+    return parts;
   }
 
   static int _compareNaturalParts(List<_NaturalSortPart> aParts, List<_NaturalSortPart> bParts) {

@@ -32,6 +32,7 @@ class EHGalleryListCard extends StatelessWidget {
   final ListMode listMode;
   final CardCallback handleTapCard;
   final GalleryCoverBuilder? decorateCover;
+  final Widget? favoriteButton;
   final CardContextMenuCallback? handleLongPressCard;
   final CardContextMenuCallback? handleSecondaryTapCard;
   final bool withTags;
@@ -44,6 +45,7 @@ class EHGalleryListCard extends StatelessWidget {
     required this.listMode,
     required this.handleTapCard,
     this.decorateCover,
+    this.favoriteButton,
     this.withTags = true,
     this.handleLongPressCard,
     this.handleSecondaryTapCard,
@@ -155,16 +157,20 @@ class EHGalleryListCard extends StatelessWidget {
   }
 
   Widget buildGalleryCardInfoHeader(BuildContext context) {
+    final title = Text(
+      rank == null ? gallery.title : '#$rank · ${gallery.title}',
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+      style: const TextStyle(fontSize: UIConfig.galleryCardTitleSize, height: 1.2),
+    );
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          rank == null ? gallery.title : '#$rank · ${gallery.title}',
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontSize: UIConfig.galleryCardTitleSize, height: 1.2),
-        ),
+        if (favoriteButton case final button?)
+          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [Expanded(child: title), button])
+        else
+          title,
         if (gallery.uploader != null)
           Text(
             gallery.uploader!,

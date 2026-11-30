@@ -27,6 +27,7 @@ class EHGalleryWaterFlowCard extends StatelessWidget {
   final ListMode listMode;
   final CardCallback handleTapCard;
   final GalleryCoverBuilder? decorateCover;
+  final Widget? favoriteButton;
   final CardContextMenuCallback? handleLongPressCard;
   final CardContextMenuCallback? handleSecondaryTapCard;
 
@@ -38,6 +39,7 @@ class EHGalleryWaterFlowCard extends StatelessWidget {
     required this.listMode,
     required this.handleTapCard,
     this.decorateCover,
+    this.favoriteButton,
     this.handleLongPressCard,
     this.handleSecondaryTapCard,
   }) : super(key: key);
@@ -186,7 +188,15 @@ class EHGalleryWaterFlowCard extends StatelessWidget {
             bottomRight: Radius.circular(listMode == ListMode.waterfallFlowBig || listMode == ListMode.waterfallFlowMedium ? 0 : 8),
           ),
         );
-        return decorateCover?.call(gallery, cover) ?? cover;
+        final decorated = decorateCover?.call(gallery, cover) ?? cover;
+        if (favoriteButton case final button?) {
+          if ((decorateCover != null && constraints.maxWidth < 88) || fittedSizes.destination.height < 56) {
+            // A short cover or a dense grid has no free corner beside its download and badges.
+            return Column(crossAxisAlignment: CrossAxisAlignment.end, children: [button, decorated]);
+          }
+          return Stack(children: [decorated, PositionedDirectional(top: 4, end: 4, child: button)]);
+        }
+        return decorated;
       },
     );
   }

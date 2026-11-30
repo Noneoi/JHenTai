@@ -11,7 +11,7 @@ import 'gallery_thumbnail.dart';
 import 'thumbnail_group.dart';
 
 class GalleryDetail {
-  GalleryUrl galleryUrl;
+  final GalleryUrl galleryUrl;
   String rawTitle;
   String? japaneseTitle;
   String category;

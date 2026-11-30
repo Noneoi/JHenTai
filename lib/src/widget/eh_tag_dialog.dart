@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:jhentai/src/widget/eh_tag_dialog_desktop_actions.dart';
 
+import '../config/ui_config.dart';
 import '../database/database.dart';
 import '../model/gallery_tag.dart';
 import 'eh_tag_dialog_shared.dart';
+import 'local_tag_subscription_button.dart';
 
 /// Centered tag dialog for desktop / wide screens.
 class EHTagDialog extends StatefulWidget {
@@ -74,36 +76,48 @@ class _EHTagDialogState extends State<EHTagDialog> with EHTagVoteLogicMixin<EHTa
             if (tagData.tagName != null) Flexible(child: EHTagDialogInfo(tagData: tagData, maxHeight: 300, scrollController: scrollController)),
             const Divider(height: 1),
             const SizedBox(height: 4),
-            EHTagDialogDesktopActions(
-              currentVote: currentVote,
-              voteUpState: voteUpState,
-              voteDownState: voteDownState,
-              addWatchedTagState: addWatchedTagState,
-              addHiddenTagState: addHiddenTagState,
-              tagInfo: findOnlineTag(),
-              onVoteUp: () => vote(isVotingUp: true),
-              onVoteDown: () => vote(isVotingUp: false),
-              onFollow: () {
-                ({int tagSetNo, bool watched, bool hidden})? info = findOnlineTag();
-                if (info != null) {
-                  showTagEditDialog(tagSetNo: info.tagSetNo);
-                } else {
-                  handleAddTagToSet(watch: true);
-                }
-              },
-              onHide: () {
-                ({int tagSetNo, bool watched, bool hidden})? info = findOnlineTag();
-                if (info != null) {
-                  showTagEditDialog(tagSetNo: info.tagSetNo);
-                } else {
-                  handleAddTagToSet(watch: false);
-                }
-              },
-              onGotoTagSets: gotoTagSets,
-            ),
+            if (UIConfig.isMacOS)
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                    LocalTagSubscriptionButton(tag: tagData),
+                    _buildSiteActions(),
+                  ]),
+                ),
+              )
+            else
+              _buildSiteActions(),
           ],
         ),
       ),
     );
   }
+
+  Widget _buildSiteActions() => EHTagDialogDesktopActions(
+        currentVote: currentVote,
+        voteUpState: voteUpState,
+        voteDownState: voteDownState,
+        addWatchedTagState: addWatchedTagState,
+        addHiddenTagState: addHiddenTagState,
+        tagInfo: findOnlineTag(),
+        onVoteUp: () => vote(isVotingUp: true),
+        onVoteDown: () => vote(isVotingUp: false),
+        onFollow: () {
+          ({int tagSetNo, bool watched, bool hidden})? info = findOnlineTag();
+          if (info != null) {
+            showTagEditDialog(tagSetNo: info.tagSetNo);
+          } else {
+            handleAddTagToSet(watch: true);
+          }
+        },
+        onHide: () {
+          ({int tagSetNo, bool watched, bool hidden})? info = findOnlineTag();
+          if (info != null) {
+            showTagEditDialog(tagSetNo: info.tagSetNo);
+          } else {
+            handleAddTagToSet(watch: false);
+          }
+        },
+        onGotoTagSets: gotoTagSets,
+      );
 }

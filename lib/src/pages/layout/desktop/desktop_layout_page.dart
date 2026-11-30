@@ -76,6 +76,7 @@ class DesktopLayoutPage extends StatelessWidget {
                   border: state.selectedTabIndex == index ? Border(left: BorderSide(width: 3, color: UIConfig.desktopLeftTabIconColor(context))) : null,
                 ),
                 child: IconButton(
+                  tooltip: state.icons[index].enterNewRoute ? state.icons[index].name.name.tr : null,
                   onPressed: () => logic.handleTapTabBarButton(index),
                   icon: state.selectedTabIndex == index ? state.icons[index].selectedIcon : state.icons[index].unselectedIcon,
                   color: UIConfig.desktopLeftTabIconColor(context),

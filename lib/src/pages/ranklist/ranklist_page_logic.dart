@@ -11,6 +11,7 @@ import 'package:jhentai/src/pages/ranklist/ranklist_page_state.dart';
 import 'package:jhentai/src/utils/eh_spider_parser.dart';
 import 'package:jhentai/src/widget/loading_state_indicator.dart';
 
+import '../../model/gallery.dart';
 import '../../network/ranklist_request_gate.dart';
 import '../../service/local_block_rule_service.dart';
 import '../../service/log.dart';
@@ -25,6 +26,9 @@ enum _RanklistNavigation { next, previous, jump, refresh, initial }
 class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
   @override
   final RanklistPageState state = RanklistPageState();
+
+  @override
+  List<Gallery> get visibleGalleries => usesRanklistFill ? state.visibleGalleries : super.visibleGalleries;
 
   static const _pagesPerDemand = 3;
   final scanProgressId = 'ranklistScanProgress';
@@ -220,6 +224,7 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
   }
 
   void _handleFiltersChanged() {
+    leaveGallerySelection();
     if (usesRanklistFill) {
       _cancelScan();
       state.filterRevision++;
@@ -392,6 +397,7 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
   }
 
   void _resetRanklistScope() {
+    leaveGallerySelection();
     _suspendBrowsing();
     _needsInitialPage = false;
     _cache = RanklistPageCache();
@@ -418,6 +424,9 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
       return;
     }
     final replace = action == _RanklistNavigation.initial || action == _RanklistNavigation.refresh || action == _RanklistNavigation.jump;
+    if (replace) {
+      leaveGallerySelection();
+    }
     final refresh = action == _RanklistNavigation.refresh;
     if (explicit) {
       _viewportDemandPending = false;
