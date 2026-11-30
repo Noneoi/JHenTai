@@ -833,6 +833,18 @@ class ru_RU {
       'day': 'День',
       'favoriteHint': 'Квалификаторы: tag/title/comment/favnote',
 
+      'favoriteAllFolders': 'Все папки избранного',
+      'favoriteSiteSearch': 'Поиск на сайте по названию или тегу',
+      'favoriteSiteOrder': 'Порядок на сайте',
+      'favoriteAllCategories': 'Все категории',
+      'favoriteLoadedCategory': 'Фильтровать загруженные галереи по категории',
+      'favoriteTitleOrder': 'По названию с учётом чисел',
+      'favoriteRandomMatch': 'Открыть случайное совпадение среди загруженных',
+      'favoriteLoadedRange': 'Загружено страниц @pages · Галерей @loaded · Показано @shown',
+      'favoriteMorePages': 'Есть ещё страницы',
+      'favoriteQueryComplete': 'Все страницы по этому запросу загружены',
+      'favoriteNoLoadedMatches': 'На загруженных страницах совпадений нет.',
+
       /// popular page
       'getPopularListFailed': 'Не удалось получить список популярного',
 

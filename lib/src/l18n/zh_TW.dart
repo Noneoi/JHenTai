@@ -830,6 +830,18 @@ comment：配對評論
 favnote：配對收藏備註
       ''',
 
+      'favoriteAllFolders': '所有收藏夾',
+      'favoriteSiteSearch': '在網站依標題或標籤搜尋收藏',
+      'favoriteSiteOrder': '網站排序',
+      'favoriteAllCategories': '所有作品類別',
+      'favoriteLoadedCategory': '依作品類別篩選已載入的收藏',
+      'favoriteTitleOrder': '標題自然排序',
+      'favoriteRandomMatch': '從已載入的符合結果中隨機開啟一冊',
+      'favoriteLoadedRange': '已載入 @pages 頁 · 共 @loaded 冊 · 顯示 @shown 冊',
+      'favoriteMorePages': '還有頁面可載入',
+      'favoriteQueryComplete': '本次搜尋結果已全部載入',
+      'favoriteNoLoadedMatches': '已載入的頁面中沒有符合的作品。',
+
       /// popular page
       'getPopularListFailed': '獲取熱門畫廊列表失敗',
 

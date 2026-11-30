@@ -1,0 +1,182 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_socks_proxy/socks_proxy.dart' show createProxyHttpClient;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:jhentai/src/enum/config_enum.dart';
+import 'package:jhentai/src/model/gallery_url.dart';
+import 'package:jhentai/src/network/eh_request.dart';
+import 'package:jhentai/src/service/local_config_service.dart';
+import 'package:jhentai/src/setting/eh_setting.dart';
+import 'package:jhentai/src/setting/network_setting.dart';
+import 'package:jhentai/src/setting/user_setting.dart';
+import 'package:system_network_proxy_platform_interface/system_network_proxy_platform_interface.dart';
+
+import 'gallery_selection.dart' show selectionMetadata;
+import 'linked_gallery_pages.dart';
+
+String favoritePageHtml(List<(int, String, String)> rows, {String? prev, String? next, bool published = false}) {
+  return '''
+<div class="nosel"><div class="fp">Sample folder</div></div>
+<div class="searchnav"><div><select><option selected>${published ? 'Published Time' : 'Favorited Time'}</option></select></div></div>
+${prev == null ? '' : '<a id="uprev" href="/favorites.php?prev=$prev">Previous</a>'}
+${next == null ? '' : '<a id="unext" href="/favorites.php?next=$next">Next</a>'}
+<table class="itg gltc"><tbody>
+${rows.map((row) {
+    final (gid, title, category) = row;
+    return '''
+<tr>
+  <td class="gl1c"><div class="cn">$category</div></td>
+  <td class="gl2c"><div class="glthumb"><div><img src="https://example.invalid/cover" style="height:10px;width:10px"></div></div>
+    <div><div id="posted_$gid">2024-05-12 12:00</div><div class="ir" style="background-position:-16px -1px"></div></div></td>
+  <td class="gl3c glname"><a href="https://e-hentai.org/g/$gid/fixture001/"><div class="glink">$title</div></a></td>
+</tr>''';
+  }).join()}
+</tbody></table>''';
+}
+
+class FavoriteBrowseSite {
+  FavoriteBrowseSite._(this.server) : _transport = _LoopbackOverrides(server.port);
+
+  final HttpServer server;
+  final _LoopbackOverrides _transport;
+  final _oldHttp = HttpOverrides.current;
+  final _oldProxy = SystemNetworkProxyPlatform.instance;
+  final _oldRequest = ehRequest;
+  final _oldNetwork = networkSetting;
+  final _oldSite = ehSetting;
+  final _oldUsers = userSetting;
+  late FutureOr<String> Function(Map<String, String>) reply;
+  final queries = <Map<String, String>>[];
+  final details = <GalleryUrl>[];
+  final metadata = <List<int>>[];
+
+  static Future<FavoriteBrowseSite> start() async {
+    final site = FavoriteBrowseSite._(await HttpServer.bind(InternetAddress.loopbackIPv4, 0));
+    site.server.listen(site._serve);
+    try {
+      SystemNetworkProxyPlatform.instance = _NoProxy();
+      ehSetting = EHSetting();
+      networkSetting = NetworkSetting()..proxyType.value = JProxyType.direct;
+      userSetting = UserSetting()
+        ..ipbMemberId.value = 991
+        ..ipbPassHash.value = 'synthetic-fixture-hash';
+      await localConfigService.write(
+        configKey: ConfigEnum.ehCookie,
+        value: jsonEncode(['ipb_member_id=991', 'ipb_pass_hash=synthetic-fixture-hash']),
+      );
+      ehRequest = EHRequest();
+      await HttpOverrides.runWithHttpOverrides(ehRequest.doInitBean, site._transport);
+      // The proxy initializer installs a global override. Keep widget callbacks on loopback too.
+      HttpOverrides.global = site._transport;
+      return site;
+    } catch (_) {
+      await site.close();
+      rethrow;
+    }
+  }
+
+  Future<void> _serve(HttpRequest request) async {
+    try {
+      if (request.uri.path == '/api.php') {
+        expect(request.method, 'POST');
+        expect(request.headers.value(HttpHeaders.cookieHeader), isNull);
+        final body = jsonDecode(await utf8.decoder.bind(request).join());
+        expect(body['method'], 'gdata');
+        expect(body['namespace'], 1);
+        final rows = (body['gidlist'] as List).cast<List<dynamic>>();
+        expect(rows.every((row) => row[1] == 'fixture001'), isTrue);
+        metadata.add([for (final row in rows) row[0] as int]);
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(jsonEncode({
+          'gmetadata': [for (final row in rows) selectionMetadata(row[0], token: row[1])]
+        }));
+        return;
+      }
+      expect(request.method, 'GET');
+      expect(request.headers.value(HttpHeaders.cookieHeader), contains('ipb_member_id=991'));
+      request.response.headers.contentType = ContentType.html;
+      if (request.uri.path == '/favorites.php') {
+        final query = request.uri.queryParameters;
+        queries.add(query);
+        request.response.write(await reply(query));
+      } else {
+        expect(request.uri.queryParameters, {'p': '0', 'hc': '0'});
+        final gallery = GalleryUrl.parse('https://e-hentai.org${request.uri.path}');
+        details.add(gallery);
+        request.response.write(detailPageHtml(gallery, pages: 2));
+      }
+    } finally {
+      await request.response.close();
+    }
+  }
+
+  bool _closed = false;
+  Future<void> close() async {
+    if (_closed) {
+      return;
+    }
+    _closed = true;
+    for (final client in _transport.clients) {
+      client.close(force: true);
+    }
+    await server.close(force: true);
+    HttpOverrides.global = _oldHttp;
+    SystemNetworkProxyPlatform.instance = _oldProxy;
+    ehRequest = _oldRequest;
+    networkSetting = _oldNetwork;
+    ehSetting = _oldSite;
+    userSetting = _oldUsers;
+  }
+}
+
+class _NoProxy extends SystemNetworkProxyPlatform {
+  @override
+  Future<bool> getProxyEnable() async => false;
+}
+
+class _LoopbackOverrides extends HttpOverrides {
+  _LoopbackOverrides(this.port);
+
+  final int port;
+  final clients = <HttpClient>[];
+
+  @override
+  HttpClient createHttpClient(SecurityContext? context) {
+    final native = createProxyHttpClient()..findProxy = (_) => 'DIRECT';
+    clients.add(native);
+    return _LoopbackClient(native, port);
+  }
+}
+
+class _LoopbackClient implements HttpClient {
+  _LoopbackClient(this.native, this.port);
+
+  final HttpClient native;
+  final int port;
+
+  @override
+  Future<HttpClientRequest> openUrl(String method, Uri url) {
+    expect(url.host, url.path == '/api.php' ? 'api.e-hentai.org' : 'e-hentai.org');
+    return native.openUrl(method, Uri.http('127.0.0.1:$port', url.path, url.queryParameters));
+  }
+
+  @override
+  Duration? get connectionTimeout => native.connectionTimeout;
+
+  @override
+  set connectionTimeout(Duration? timeout) => native.connectionTimeout = timeout;
+
+  @override
+  Duration get idleTimeout => native.idleTimeout;
+
+  @override
+  set idleTimeout(Duration timeout) => native.idleTimeout = timeout;
+
+  @override
+  void close({bool force = false}) => native.close(force: force);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}

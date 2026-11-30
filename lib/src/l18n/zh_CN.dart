@@ -830,6 +830,18 @@ comment：匹配评论
 favnote：匹配收藏备注
       ''',
 
+      'favoriteAllFolders': '全部收藏夹',
+      'favoriteSiteSearch': '在站点按标题或标签搜索收藏',
+      'favoriteSiteOrder': '站方排序',
+      'favoriteAllCategories': '全部作品类别',
+      'favoriteLoadedCategory': '按作品类别筛选已载收藏',
+      'favoriteTitleOrder': '标题自然排序',
+      'favoriteRandomMatch': '从已载匹配结果中随机打开一册',
+      'favoriteLoadedRange': '已载 @pages 页 · 已载 @loaded 册 · 显示 @shown 册',
+      'favoriteMorePages': '还有页面可加载',
+      'favoriteQueryComplete': '本次查询已读完',
+      'favoriteNoLoadedMatches': '已载页面中没有匹配的作品。',
+
       /// popular page
       'getPopularListFailed': '获取热门画廊列表失败',
 

@@ -356,8 +356,7 @@ void main() {
         await tap(start);
         await tap(row(0, 510));
         final favoriteLogic = Get.find<FavoritePageLogic>();
-        favoriteLogic.setSortLoadedByTitle(true);
-        await frames();
+        await tap(find.widgetWithText(FilterChip, 'favoriteTitleOrder'.tr));
         expect(tester.getTopLeft(row(1, 511)).dy, lessThan(tester.getTopLeft(row(0, 510)).dy));
         expect(find.text('downloadSelectedCount'.trParams({'count': '1'})), findsOneWidget);
         // Both home layouts display the very same retained favorite result set across this resize.

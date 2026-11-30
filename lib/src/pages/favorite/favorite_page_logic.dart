@@ -45,6 +45,8 @@ class FavoritePageLogic extends BasePageLogic {
   final FavoritePageState state = FavoritePageState();
 
   Worker? _sessionWorker;
+  // Both home layouts edit this draft while sharing the same committed query.
+  TextEditingController? _keywordInput;
   Future<void>? _settlingSiteSort;
   FavoriteSortOrder? _lastSiteSortOrder;
   _DateJump? _dateJump;
@@ -66,6 +68,7 @@ class FavoritePageLogic extends BasePageLogic {
 
   String? get localGalleryCategory => _localGalleryCategory;
   bool get sortLoadedByTitle => _sortLoadedByTitle;
+  TextEditingController get keywordInput => _keywordInput ??= TextEditingController(text: state.searchConfig.keyword);
 
   bool get _usesProjection => localGalleryCategory != null || sortLoadedByTitle;
 
@@ -108,7 +111,14 @@ class FavoritePageLogic extends BasePageLogic {
 
   List<Gallery> get _openableGalleries => _randomCandidates ??= visibleGalleries.where((row) => !row.blockedByLocalRules).toList(growable: false);
 
-  bool get canOpenRandomLoadedGallery => !isClosed && state.refreshState != LoadingState.loading && _openableGalleries.isNotEmpty;
+  bool get canOpenRandomLoadedGallery {
+    if (isClosed || state.refreshState == LoadingState.loading) {
+      return false;
+    }
+    // Most lists start with an openable row. Drawing the button need not copy the entire list.
+    final rows = visibleGalleries;
+    return rows.isNotEmpty && (!rows.first.blockedByLocalRules || _openableGalleries.isNotEmpty);
+  }
 
   bool openRandomLoadedGallery({Random? random}) {
     if (!canOpenRandomLoadedGallery) {
@@ -152,6 +162,7 @@ class FavoritePageLogic extends BasePageLogic {
   Future<void> onInit() async {
     if (UIConfig.isMacOS) {
       _sessionWorker = ever(ehRequest.favoriteSessionRevision, (_) {
+        _showKeyword(state.searchConfig.keyword);
         _settlingSiteSort = null;
         _lastSiteSortOrder = null;
         final generation = clearGalleryResults();
@@ -166,15 +177,35 @@ class FavoritePageLogic extends BasePageLogic {
       });
     }
     await super.onInit();
+    if (UIConfig.isMacOS) {
+      await state.searchConfigInitCompleter.future;
+      if (!isClosed && _keywordInput?.text.isEmpty == true && state.searchConfig.keyword?.isNotEmpty == true) {
+        _showKeyword(state.searchConfig.keyword);
+      }
+    }
   }
 
   @override
   void onClose() {
     _sessionWorker?.dispose();
+    _keywordInput?.dispose();
+    _keywordInput = null;
     super.onClose();
   }
 
-  Future<void> submitFavoriteKeyword(String keyword) => _updateQuery((current) => current.copyWith(keyword: keyword.trim()));
+  void _showKeyword(String? keyword) {
+    final input = _keywordInput;
+    final text = keyword ?? '';
+    if (input != null && input.text != text) {
+      input.value = TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length));
+    }
+  }
+
+  Future<void> submitFavoriteKeyword(String keyword) {
+    final text = keyword.trim();
+    _showKeyword(text);
+    return _updateQuery((current) => text == (current.keyword ?? '') ? current : current.copyWith(keyword: text));
+  }
 
   Future<void> setFavoriteFolder(int? index) => _updateQuery((current) => current.copyWith()..searchFavoriteCategoryIndex = index, persist: true);
 
@@ -188,7 +219,14 @@ class FavoritePageLogic extends BasePageLogic {
     if (isClosed) {
       return;
     }
-    final query = state.searchConfig = edit(state.searchConfig);
+    final query = edit(state.searchConfig);
+    if (identical(query, state.searchConfig)) {
+      return;
+    }
+    state.searchConfig = query;
+    if (persist) {
+      _showKeyword(query.keyword);
+    }
     await Future.wait([handleClearAndRefresh(), if (persist) saveSearchConfig(query)]);
   }
 

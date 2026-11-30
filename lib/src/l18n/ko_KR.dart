@@ -824,6 +824,18 @@ class ko_KR {
       'day': '일별',
       'favoriteHint': 'Qualifiers: tag/title/comment/favnote',
 
+      'favoriteAllFolders': '모든 즐겨찾기 폴더',
+      'favoriteSiteSearch': '사이트에서 제목 또는 태그로 즐겨찾기 검색',
+      'favoriteSiteOrder': '사이트 정렬 순서',
+      'favoriteAllCategories': '모든 카테고리',
+      'favoriteLoadedCategory': '불러온 갤러리를 카테고리로 필터링',
+      'favoriteTitleOrder': '제목 자연순',
+      'favoriteRandomMatch': '불러온 검색 결과 중 하나를 무작위로 열기',
+      'favoriteLoadedRange': '불러온 페이지 @pages · 불러온 갤러리 @loaded · 표시 @shown',
+      'favoriteMorePages': '더 불러올 페이지가 있습니다',
+      'favoriteQueryComplete': '이 검색의 모든 페이지를 불러왔습니다',
+      'favoriteNoLoadedMatches': '불러온 페이지에 조건과 일치하는 갤러리가 없습니다.',
+
       /// popular page
       'getPopularListFailed': '인기 있는 리스트 불러오기 실패',
 

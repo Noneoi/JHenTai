@@ -97,12 +97,16 @@ abstract class BasePage<L extends BasePageLogic, S extends BasePageState> extend
       global: false,
       init: logic,
       builder: (_) {
-        Widget results(GalleryCardBuilder? decorateCard) => state.galleries.isEmpty && state.loadingState != LoadingState.idle
-            ? buildCenterStatusIndicator()
-            : buildScrollView([buildPullDownIndicator(), buildGalleryCollection(context, decorateCard: decorateCard), buildLoadMoreIndicator()]);
+        Widget results(GalleryCardBuilder? decorateCard) => buildGalleryResults(context, decorateCard: decorateCard);
         return logic.supportsGallerySelection ? MacGalleryDownloadPicker(logic: logic, results: results) : results(null);
       },
     );
+  }
+
+  Widget buildGalleryResults(BuildContext context, {GalleryCardBuilder? decorateCard}) {
+    return state.galleries.isEmpty && state.loadingState != LoadingState.idle
+        ? buildCenterStatusIndicator()
+        : buildScrollView([buildPullDownIndicator(), buildGalleryCollection(context, decorateCard: decorateCard), buildLoadMoreIndicator()]);
   }
 
   Widget buildScrollView(List<Widget> slivers) {

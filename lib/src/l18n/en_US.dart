@@ -824,6 +824,18 @@ class en_US {
       'day': 'Day',
       'favoriteHint': 'Qualifiers: tag/title/comment/favnote',
 
+      'favoriteAllFolders': 'All favorite folders',
+      'favoriteSiteSearch': 'Search the site by title or tag',
+      'favoriteSiteOrder': 'Site sort order',
+      'favoriteAllCategories': 'All categories',
+      'favoriteLoadedCategory': 'Filter the loaded galleries by category',
+      'favoriteTitleOrder': 'Natural title order',
+      'favoriteRandomMatch': 'Open a random loaded match',
+      'favoriteLoadedRange': 'Pages loaded @pages · Galleries loaded @loaded · Shown @shown',
+      'favoriteMorePages': 'More pages available',
+      'favoriteQueryComplete': 'All pages for this search loaded',
+      'favoriteNoLoadedMatches': 'No matches on the loaded pages.',
+
       /// popular page
       'getPopularListFailed': 'Get Popular List Failed',
 
