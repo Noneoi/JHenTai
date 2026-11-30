@@ -91,6 +91,15 @@ class FavoriteWriteService {
   /// Consumers should match the captured session and the full gallery URL.
   Stream<FavoriteGalleryChange> get changes => _changes.stream;
 
+  /// Reopen an unresolved write from another result or window in the same session.
+  FavoriteWriteItem? pendingVerification(FavoriteSession session, GalleryUrl gallery) {
+    final attempt = _pending[gallery.url];
+    if (attempt == null || attempt.session != session || currentSession != session) {
+      return null;
+    }
+    return FavoriteWriteItem._(gallery, FavoriteWriteStatus.unknown, issue: FavoriteWriteIssue.needsVerification, attempt: attempt);
+  }
+
   void resetSession() {
     _pending.clear();
     _stoppedSession = null;

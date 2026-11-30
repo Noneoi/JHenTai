@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:get/get.dart';
 import 'package:flutter_list_view/flutter_list_view.dart';
 import 'package:jhentai/src/config/ui_config.dart';
 import 'package:jhentai/src/service/archive_download_service.dart';
@@ -25,12 +26,26 @@ Widget EHGalleryCollection({
   int? Function(Gallery)? rankOf,
   GalleryCoverBuilder? decorateCover,
   GalleryCardBuilder? decorateCard,
+  void Function(Gallery row, int index)? chooseFavorite,
   CardContextMenuCallback? handleLongPressCard,
   CardContextMenuCallback? handleSecondaryTapCard,
   VoidCallback? handleLoadMore,
 }) {
   bool hasLegacyDownload(Gallery gallery) =>
       !UIConfig.isMacOS && (galleryDownloadService.containGallery(gallery.gid) || archiveDownloadService.containArchive(gallery.gid));
+
+  Widget? favoriteButton(Gallery row, int index) {
+    if (chooseFavorite == null || row.blockedByLocalRules) {
+      return null;
+    }
+    return IconButton.filledTonal(
+      key: ValueKey('gallery-favorite-card-$index-${row.gid}'),
+      tooltip: '${'chooseFavoriteFolder'.tr}\n${row.title}',
+      icon: Icon(row.isFavorite ? Icons.folder_special : Icons.folder_special_outlined, size: 18),
+      style: IconButton.styleFrom(visualDensity: VisualDensity.compact, tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+      onPressed: () => chooseFavorite(row, index),
+    );
+  }
 
   Widget _buildGalleryList() {
     /// use FlutterSliverList to [keepPosition] when insert items at top
@@ -55,6 +70,7 @@ Widget EHGalleryCollection({
               downloaded: hasLegacyDownload(galleries[index]),
               listMode: listMode,
               decorateCover: decorateCover,
+              favoriteButton: favoriteButton(galleries[index], index),
               handleTapCard: (gallery) => handleTapCard(gallery),
               handleLongPressCard: handleLongPressCard == null ? null : (gallery, position) => handleLongPressCard(gallery, position),
               handleSecondaryTapCard: handleSecondaryTapCard == null ? null : (gallery, position) => handleSecondaryTapCard(gallery, position),
@@ -99,6 +115,7 @@ Widget EHGalleryCollection({
               downloaded: hasLegacyDownload(galleries[index]),
               listMode: listMode,
               decorateCover: decorateCover,
+              favoriteButton: favoriteButton(galleries[index], index),
               handleTapCard: handleTapCard,
               handleLongPressCard: handleLongPressCard == null ? null : (gallery, position) => handleLongPressCard(gallery, position),
               handleSecondaryTapCard: handleSecondaryTapCard == null ? null : (gallery, position) => handleSecondaryTapCard(gallery, position),

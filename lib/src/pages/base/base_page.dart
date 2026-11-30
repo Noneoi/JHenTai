@@ -11,10 +11,12 @@ import '../../mixin/scroll_to_top_logic_mixin.dart';
 import '../../mixin/scroll_to_top_page_mixin.dart';
 import '../../mixin/scroll_to_top_state_mixin.dart';
 import '../../model/gallery.dart';
+import '../../routes/routes.dart';
 import '../../widget/eh_gallery_collection.dart';
 import '../../widget/eh_gallery_list_card_.dart';
 import '../../widget/loading_state_indicator.dart';
-import 'mac_gallery_download_picker.dart';
+import 'mac_gallery_selection_picker.dart';
+import 'mac_gallery_favorites.dart';
 import 'base_page_logic.dart';
 import 'base_page_state.dart';
 
@@ -98,7 +100,7 @@ abstract class BasePage<L extends BasePageLogic, S extends BasePageState> extend
       init: logic,
       builder: (_) {
         Widget results(GalleryCardBuilder? decorateCard) => buildGalleryResults(context, decorateCard: decorateCard);
-        return logic.supportsGallerySelection ? MacGalleryDownloadPicker(logic: logic, results: results) : results(null);
+        return logic.supportsGallerySelection ? MacGallerySelectionPicker(logic: logic, results: results) : results(null);
       },
     );
   }
@@ -178,6 +180,7 @@ abstract class BasePage<L extends BasePageLogic, S extends BasePageState> extend
   }
 
   Widget buildGallerySliver(BuildContext context, List<Gallery> galleries, VoidCallback? handleLoadMore, {int? Function(Gallery)? rankOf, GalleryCardBuilder? decorateCard}) {
+    final source = logic;
     return EHGalleryCollection(
       key: state.galleryCollectionKey,
       context: context,
@@ -185,11 +188,22 @@ abstract class BasePage<L extends BasePageLogic, S extends BasePageState> extend
       listMode: styleSetting.pageListMode[state.route] ?? styleSetting.listMode.value,
       loadingState: state.loadingState,
       rankOf: rankOf,
-      handleTapCard: logic.handleTapGalleryCard,
+      handleTapCard: source.handleTapGalleryCard,
       decorateCover: decorateCard == null ? decorateGalleryCover : null,
       decorateCard: decorateCard,
-      handleLongPressCard: (gallery, position) => logic.handleLongPressCard(context, gallery, position: position),
-      handleSecondaryTapCard: (gallery, position) => logic.handleSecondaryTapCard(context, gallery, position: position),
+      chooseFavorite: UIConfig.isMacOS && decorateCard == null && state.route != Routes.history
+          ? (row, index) {
+              final position = source.supportsGallerySelection ? source.gallerySelectionPosition(row, index) : null;
+              if (source.supportsGallerySelection && position == null) {
+                return;
+              }
+              showGalleryFavorites(context, logic: source, singleCard: true, selection: [
+                (row: row, address: row.galleryUrl, title: row.title, position: position),
+              ]);
+            }
+          : null,
+      handleLongPressCard: (gallery, position) => source.handleLongPressCard(context, gallery, position: position),
+      handleSecondaryTapCard: (gallery, position) => source.handleSecondaryTapCard(context, gallery, position: position),
       handleLoadMore: handleLoadMore,
     );
   }

@@ -16,21 +16,21 @@ import 'package:system_network_proxy_platform_interface/system_network_proxy_pla
 import 'gallery_selection.dart' show selectionMetadata;
 import 'linked_gallery_pages.dart';
 
-String favoritePageHtml(List<(int, String, String)> rows, {String? prev, String? next, bool published = false}) {
+String favoritePageHtml(List<(int, String, String)> rows, {String? prev, String? next, bool published = false, String Function(int index)? tokenAt}) {
   return '''
 <div class="nosel"><div class="fp">Sample folder</div></div>
 <div class="searchnav"><div><select><option selected>${published ? 'Published Time' : 'Favorited Time'}</option></select></div></div>
 ${prev == null ? '' : '<a id="uprev" href="/favorites.php?prev=$prev">Previous</a>'}
 ${next == null ? '' : '<a id="unext" href="/favorites.php?next=$next">Next</a>'}
 <table class="itg gltc"><tbody>
-${rows.map((row) {
-    final (gid, title, category) = row;
+${rows.indexed.map((entry) {
+    final (gid, title, category) = entry.$2;
     return '''
 <tr>
   <td class="gl1c"><div class="cn">$category</div></td>
   <td class="gl2c"><div class="glthumb"><div><img src="https://example.invalid/cover" style="height:10px;width:10px"></div></div>
     <div><div id="posted_$gid">2024-05-12 12:00</div><div class="ir" style="background-position:-16px -1px"></div></div></td>
-  <td class="gl3c glname"><a href="https://e-hentai.org/g/$gid/fixture001/"><div class="glink">$title</div></a></td>
+  <td class="gl3c glname"><a href="https://e-hentai.org/g/$gid/${tokenAt?.call(entry.$1) ?? 'fixture001'}/"><div class="glink">$title</div></a></td>
 </tr>''';
   }).join()}
 </tbody></table>''';
@@ -48,6 +48,9 @@ class FavoriteBrowseSite {
   final _oldSite = ehSetting;
   final _oldUsers = userSetting;
   late FutureOr<String> Function(Map<String, String>) reply;
+  FutureOr<String> Function(Map<String, String>)? search;
+  String? popular;
+  FutureOr<bool> Function(HttpRequest)? popup;
   final queries = <Map<String, String>>[];
   final details = <GalleryUrl>[];
   final metadata = <List<int>>[];
@@ -78,15 +81,21 @@ class FavoriteBrowseSite {
   }
 
   Future<void> _serve(HttpRequest request) async {
+    var detached = false;
     try {
       if (request.uri.path == '/api.php') {
-        expect(request.method, 'POST');
-        expect(request.headers.value(HttpHeaders.cookieHeader), isNull);
+        expectSync(request.method, 'POST');
         final body = jsonDecode(await utf8.decoder.bind(request).join());
-        expect(body['method'], 'gdata');
-        expect(body['namespace'], 1);
+        if (body['method'] == 'tagsuggest') {
+          request.response.headers.contentType = ContentType.text;
+          request.response.write('{"tags":{}}');
+          return;
+        }
+        expectSync(request.headers.value(HttpHeaders.cookieHeader), isNull);
+        expectSync(body['method'], 'gdata');
+        expectSync(body['namespace'], 1);
         final rows = (body['gidlist'] as List).cast<List<dynamic>>();
-        expect(rows.every((row) => row[1] == 'fixture001'), isTrue);
+        expectSync(rows.every((row) => row[1] == 'fixture001'), isTrue);
         metadata.add([for (final row in rows) row[0] as int]);
         request.response.headers.contentType = ContentType.json;
         request.response.write(jsonEncode({
@@ -94,21 +103,31 @@ class FavoriteBrowseSite {
         }));
         return;
       }
-      expect(request.method, 'GET');
-      expect(request.headers.value(HttpHeaders.cookieHeader), contains('ipb_member_id=991'));
+      expectSync(request.headers.value(HttpHeaders.cookieHeader), contains('ipb_member_id=991'));
       request.response.headers.contentType = ContentType.html;
-      if (request.uri.path == '/favorites.php') {
+      if (request.uri.path == '/gallerypopups.php') {
+        detached = await popup!(request);
+        return;
+      }
+      expectSync(request.method, 'GET');
+      if (request.uri.path == '/popular' && popular != null) {
+        request.response.write(popular);
+      } else if (request.uri.path == '/' && search != null) {
+        request.response.write(await search!(request.uri.queryParameters));
+      } else if (request.uri.path == '/favorites.php') {
         final query = request.uri.queryParameters;
         queries.add(query);
         request.response.write(await reply(query));
       } else {
-        expect(request.uri.queryParameters, {'p': '0', 'hc': '0'});
+        expectSync(request.uri.queryParameters, {'p': '0', 'hc': '0'});
         final gallery = GalleryUrl.parse('https://e-hentai.org${request.uri.path}');
         details.add(gallery);
         request.response.write(detailPageHtml(gallery, pages: 2));
       }
     } finally {
-      await request.response.close();
+      if (!detached) {
+        await request.response.close();
+      }
     }
   }
 
@@ -158,7 +177,7 @@ class _LoopbackClient implements HttpClient {
 
   @override
   Future<HttpClientRequest> openUrl(String method, Uri url) {
-    expect(url.host, url.path == '/api.php' ? 'api.e-hentai.org' : 'e-hentai.org');
+    expectSync(url.host, url.path == '/api.php' ? 'api.e-hentai.org' : 'e-hentai.org');
     return native.openUrl(method, Uri.http('127.0.0.1:$port', url.path, url.queryParameters));
   }
 

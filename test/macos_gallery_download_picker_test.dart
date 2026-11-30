@@ -52,7 +52,7 @@ void main() {
     expect(translations, hasLength(6));
     for (final strings in translations.values) {
       for (final key in [
-        'selectGalleriesForDownload',
+        'selectGalleries',
         'stopUnsubmittedDownloads',
         'downloadQueueResults',
         'retryGallerySubmission',
@@ -190,7 +190,8 @@ void main() {
       Future<void> tap(Finder target, {PointerDeviceKind kind = PointerDeviceKind.mouse}) async {
         expect(target, findsOneWidget);
         await tester.ensureVisible(target);
-        await tester.tap(target, kind: kind);
+        await tester.pump();
+        await tester.tap(target.hitTestable(), kind: kind);
         await frames();
       }
 

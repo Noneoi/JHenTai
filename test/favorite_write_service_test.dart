@@ -21,6 +21,8 @@ import 'package:jhentai/src/setting/network_setting.dart';
 import 'package:jhentai/src/setting/user_setting.dart';
 import 'package:system_network_proxy_platform_interface/system_network_proxy_platform_interface.dart';
 
+import 'fixtures/favorite_form.dart';
+
 const _eh = 'e-hentai.org';
 const _ex = 'exhentai.org';
 const _first = 901;
@@ -725,29 +727,13 @@ class _FavoriteSite {
     }
   }
 
-  String form(_Visit visit, {bool omitNote = false, bool noChecked = false, String? action}) {
-    final existing = _entries[(visit.origin, visit.account, visit.gid)];
-    final label = existing == null ? 'Add to Favorites' : 'Apply Changes';
-    final submitTo = action ?? '?gid=${visit.gid}&amp;t=${_token(visit.gid)}&amp;act=addfav';
-    return '''
-<!doctype html><title>Favorite gallery</title>
-<form method="post" action="$submitTo">
-  <div id="galpop"><div>
-    <div>Choose a favorite color</div>
-    <div class="nosel">
-      ${List.generate(10, (i) => '<div><input type="radio" name="favcat" value="$i"${!noChecked && i == (existing?.category ?? 0) ? ' checked="checked"' : ''}>Fixture $i</div>').join()}
-      ${existing == null ? '' : '<div><input type="radio" name="favcat" value="favdel">Remove from Favorites</div>'}
-    </div>
-    <div>
-      ${omitNote ? '' : '<textarea name="favnote">${const HtmlEscape(HtmlEscapeMode.element).convert(existing?.note ?? '')}</textarea>'}
-      <div>1 / 1000 favorite note slots used.</div>
-      <input type="hidden" name="update" value="1">
-      <input type="submit" name="apply" value="$label">
-    </div>
-  </div></div>
-</form>
-''';
-  }
+  String form(_Visit visit, {bool omitNote = false, bool noChecked = false, String? action}) => favoritePopupHtml(
+        _gallery(visit.gid, isEH: visit.origin == _eh),
+        _entries[(visit.origin, visit.account, visit.gid)],
+        omitNote: omitNote,
+        noChecked: noChecked,
+        action: action,
+      );
 }
 
 class _NoProxy extends SystemNetworkProxyPlatform {

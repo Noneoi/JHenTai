@@ -15,6 +15,7 @@ import 'package:jhentai/src/setting/preference_setting.dart';
 import 'package:jhentai/src/widget/eh_search_config_dialog.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
+import '../../config/ui_config.dart';
 import '../../exception/eh_site_exception.dart';
 import '../../mixin/scroll_to_top_logic_mixin.dart';
 import '../../mixin/scroll_to_top_state_mixin.dart';
@@ -68,15 +69,15 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
   }
 
   void leaveGallerySelection() {
-    if (supportsGallerySelection) {
+    if (UIConfig.isMacOS) {
       gallerySelectionEpoch.value++;
     }
   }
 
   @protected
   int replaceGalleryResultSource() {
+    leaveGallerySelection();
     if (supportsGallerySelection) {
-      leaveGallerySelection();
       _resultGeneration++;
       state.refreshState = LoadingState.idle;
     }
