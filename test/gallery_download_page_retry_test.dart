@@ -566,6 +566,276 @@ void main() {
     expect(await fixture.page(row, 1).readAsBytes(), [4, 5, 6]);
   });
 
+  test('a new single pause follows the same task after another window resumes it', () async {
+    const gid = 71;
+    final row = await fixture.insertGallery(gid, 1);
+    await fixture.addImage(row, 0, '/two-windows.jpg');
+    final first = fixture.network.hold('/two-windows.jpg', _pagePng, ignoreCancellation: true);
+    final otherInitial = fixture.network.hold('/two-windows.jpg', _pagePng);
+    final resumed = fixture.network.hold('/two-windows.jpg', _bluePng, ignoreCancellation: true);
+    final events = <GalleryDownloadTerminalEvent>[];
+    addTearDown(fixture.service.terminalEvents.listen(events.add).cancel);
+    await fixture.start();
+    await first.arrived.future.timeout(_wait);
+    final gallery = fixture.service.galleryDownloadInfos[gid]!;
+    final before = (await GalleryDao.selectQueueEntries(appDb, gids: [gid])).single;
+    final targets = [GalleryBatchTarget(gallery)];
+    final diskScope = GalleryBatchDiskScope.capture(fixture.downloads.path, fixture.service.downloadPathRevision, targets);
+    expect(diskScope, isNotNull);
+
+    await _withSecondDownloadService(fixture, (firstDb, secondDb, other) async {
+      await otherInitial.arrived.future.timeout(_wait);
+      await other.pauseDownloadGalleryByGid(gid);
+      await other.resumeDownloadGalleryByGid(gid);
+      await resumed.arrived.future.timeout(_wait);
+      final active = (await GalleryDao.selectQueueEntries(secondDb, gids: [gid])).single;
+      expect(active.taskId, before.taskId);
+      expect(active.attempt, before.attempt + 1);
+      expect(active.revision, before.revision + 2);
+
+      appDb = firstDb;
+      expect(await fixture.service.applyGalleryBatch(
+        GalleryBatchAction.delete,
+        targets,
+        diskScope: diskScope,
+        hasUpdatingDependent: false,
+        selectionIsCurrent: () => true,
+        onCommitted: () => fail('An earlier confirmation cannot delete the resumed task'),
+      ), isFalse);
+      await Future.wait([
+        fixture.service.pauseDownloadGalleryByGid(gid),
+        fixture.service.pauseDownloadGallery(gallery),
+      ]);
+      final after = (await GalleryDao.selectQueueEntries(firstDb, gids: [gid])).single;
+      expect(after.taskId, before.taskId);
+      expect(after.attempt, active.attempt);
+      expect(after.revision, active.revision + 1);
+      expect(after.gallery.downloadStatusIndex, DownloadStatus.paused.index);
+      expect(gallery.downloadProgress.downloadStatus, DownloadStatus.paused);
+      expect(first.token?.isCancelled, isTrue);
+      expect(resumed.token?.isCancelled, isFalse);
+
+      first.finish();
+      await fixture.service.executor.join(withWaiting: true).timeout(_wait);
+      appDb = secondDb;
+      resumed.finish();
+      await other.executor.join(withWaiting: true).timeout(_wait);
+      expect((await GalleryImageDao.selectImagesByGalleryId(gid)).single.downloadStatusIndex, DownloadStatus.paused.index);
+      expect(fixture.page(row, 0).existsSync(), isFalse);
+      expect(events, isEmpty);
+    });
+  });
+
+  for (final status in [HttpStatus.ok, HttpStatus.forbidden]) {
+    test('a late HTTP $status cannot write into the next attempt of the same task', () async {
+      const gid = 72;
+      final row = await fixture.insertGallery(gid, 2);
+      final neighbor = await fixture.addImage(row, 0, '/healthy.jpg', complete: true);
+      final page = await fixture.addImage(row, 1, '/old-attempt.jpg');
+      final target = await fixture.page(row, 1).writeAsBytes([9]);
+      final first = fixture.network.hold('/old-attempt.jpg', _pagePng, status: status, ignoreCancellation: true);
+      final otherInitial = fixture.network.hold('/old-attempt.jpg', _pagePng);
+      final resumed = fixture.network.hold('/current-attempt.jpg', _bluePng);
+      final events = <GalleryDownloadTerminalEvent>[];
+      final summaries = <GalleryDownloadNotificationSummary>[];
+      addTearDown(fixture.service.terminalEvents.listen(events.add).cancel);
+      addTearDown(fixture.service.notificationSummaries.listen(summaries.add).cancel);
+      await fixture.start();
+      await first.arrived.future.timeout(_wait);
+      final gallery = fixture.service.galleryDownloadInfos[gid]!;
+
+      await _withSecondDownloadService(fixture, (firstDb, secondDb, other) async {
+        addTearDown(other.terminalEvents.listen(events.add).cancel);
+        addTearDown(other.notificationSummaries.listen(summaries.add).cancel);
+        await otherInitial.arrived.future.timeout(_wait);
+        await other.pauseDownloadGalleryByGid(gid);
+        final currentPage = page.copyWith(url: '${fixture.network.origin}/current-attempt.jpg', imageHash: 'current-attempt');
+        await GalleryImageDao.updateImage(currentPage.copyWith(downloadStatusIndex: DownloadStatus.paused.index).toCompanion(true));
+        await other.resumeDownloadGalleryByGid(gid);
+        await resumed.arrived.future.timeout(_wait);
+        final active = (await GalleryDao.selectQueueEntries(secondDb, gids: [gid])).single;
+        expect(active.taskId, gallery.taskId);
+        expect(active.attempt, 1);
+
+        appDb = firstDb;
+        first.finish();
+        await fixture.service.executor.join(withWaiting: true).timeout(_wait);
+        expect(await target.readAsBytes(), [9]);
+        expect(await GalleryImageDao.selectImagesByGalleryId(gid), [neighbor, currentPage]);
+        expect(gallery.downloadProgress.curCount, 1);
+        expect(events, isEmpty);
+        expect(summaries, isEmpty);
+
+        // The old window can request a page retry, but it cannot borrow the new run.
+        expect(fixture.service.retryIncompletePage(gallery, 1), DownloadPageRetryResult.queued);
+        await _until(() => !fixture.service.isPageRetryInProgress(gallery, 1));
+        await fixture.service.reDownloadImage(gid, 1);
+        expect(await GalleryImageDao.selectImagesByGalleryId(gid), [neighbor, currentPage]);
+        expect(fixture.network.requests, ['/old-attempt.jpg', '/old-attempt.jpg', '/current-attempt.jpg']);
+
+        appDb = secondDb;
+        resumed.finish();
+        await other.executor.join(withWaiting: true).timeout(_wait);
+        await other.shutdown();
+        expect(await target.readAsBytes(), _bluePng);
+        expect(await fixture.page(row, 0).readAsBytes(), [30]);
+        expect(await GalleryImageDao.selectImagesByGalleryId(gid), [neighbor, currentPage.copyWith(downloadStatusIndex: DownloadStatus.downloaded.index)]);
+        expect((await GalleryDao.selectGallery(gid))!.downloadStatusIndex, DownloadStatus.downloaded.index);
+        expect(other.galleryDownloadInfos[gid]!.downloadProgress.curCount, 2);
+        expect(events, [(gid: gid, taskId: gallery.taskId, attempt: 1, result: GalleryDownloadTerminalResult.completed)]);
+        if (Platform.isMacOS) {
+          expect(summaries.map((summary) => (summary.completed, summary.failed)), [(1, 0)]);
+        }
+
+        final metadata = await fixture.metadataFile(row).readAsString();
+        final savedPages = jsonDecode((jsonDecode(metadata) as Map)['images'] as String) as List;
+        expect(savedPages.last['url'], currentPage.url);
+        expect(savedPages.last['downloadStatus'], DownloadStatus.downloaded.index);
+        appDb = firstDb;
+        // A stale instance's throttled write still carries its original attempt.
+        await fixture.service.assignPriority(gallery, gallery.priority + 1);
+        await fixture.service.shutdown();
+        expect(await fixture.metadataFile(row).readAsString(), metadata);
+        expect(fixture.stagingFiles, isEmpty);
+      });
+    });
+  }
+
+  test('a late image URL cannot replace a page row in the next attempt', () async {
+    const gid = 73;
+    final row = await fixture.insertGallery(gid, 1);
+    final imagePage = imagePagePath(1, gid: gid);
+    final detail = fixture.network.detailHtml([imageLink(1, gid: gid).url]);
+    for (var request = 0; request < 2; request++) {
+      fixture.network.replyHtml('/gallery/$gid?p=0', detail);
+    }
+    final staleUrl = fixture.network.hold(imagePage, utf8.encode(fixture.network.imageHtml('/stale.jpg')), type: ContentType.html);
+    fixture.network.replyHtml(imagePage, fixture.network.imageHtml('/current.jpg'));
+    final otherInitial = fixture.network.hold('/current.jpg', _pagePng);
+    final resumed = fixture.network.hold('/current.jpg', _bluePng);
+    await fixture.start();
+    await staleUrl.arrived.future.timeout(_wait);
+
+    await _withSecondDownloadService(fixture, (firstDb, secondDb, other) async {
+      await otherInitial.arrived.future.timeout(_wait);
+      await other.pauseDownloadGalleryByGid(gid);
+      await other.resumeDownloadGalleryByGid(gid);
+      await resumed.arrived.future.timeout(_wait);
+      final page = (await GalleryImageDao.selectImagesByGalleryId(gid)).single;
+
+      appDb = firstDb;
+      staleUrl.finish();
+      await fixture.service.executor.join(withWaiting: true).timeout(_wait);
+      expect((await GalleryImageDao.selectImagesByGalleryId(gid)).single, page);
+      expect(fixture.network.requests, isNot(contains('/stale.jpg')));
+      expect(fixture.page(row, 0).existsSync(), isFalse);
+
+      appDb = secondDb;
+      resumed.finish();
+      await other.executor.join(withWaiting: true).timeout(_wait);
+      expect(await fixture.page(row, 0).readAsBytes(), _bluePng);
+      expect((await GalleryDao.selectGallery(gid))!.downloadStatusIndex, DownloadStatus.downloaded.index);
+    });
+  });
+
+  test('two windows that publish different pages of the same attempt complete once', () async {
+    const gid = 74;
+    final row = await fixture.insertGallery(gid, 2);
+    await fixture.addImage(row, 0, '/split-0.jpg');
+    await fixture.addImage(row, 1, '/split-1.jpg');
+    final firstWins = fixture.network.hold('/split-0.jpg', _pagePng);
+    final firstLoses = fixture.network.hold('/split-1.jpg', _pagePng);
+    final otherLoses = fixture.network.hold('/split-0.jpg', _bluePng);
+    final otherWins = fixture.network.hold('/split-1.jpg', _bluePng);
+    final events = <GalleryDownloadTerminalEvent>[];
+    addTearDown(fixture.service.terminalEvents.listen(events.add).cancel);
+    await fixture.start();
+    await Future.wait([firstWins.arrived.future, firstLoses.arrived.future]).timeout(_wait);
+    final gallery = fixture.service.galleryDownloadInfos[gid]!;
+
+    await _withSecondDownloadService(fixture, (firstDb, secondDb, other) async {
+      addTearDown(other.terminalEvents.listen(events.add).cancel);
+      await Future.wait([otherLoses.arrived.future, otherWins.arrived.future]).timeout(_wait);
+      final otherGallery = other.galleryDownloadInfos[gid]!;
+      expect(otherGallery.taskId, gallery.taskId);
+      appDb = firstDb;
+      firstWins.finish();
+      await _until(() => gallery.downloadProgress.curCount == 1);
+      appDb = secondDb;
+      otherWins.finish();
+      await _until(() => otherGallery.downloadProgress.curCount == 1);
+      expect((await GalleryDao.selectGallery(gid))!.downloadStatusIndex, DownloadStatus.downloading.index);
+
+      otherLoses.finish();
+      await _until(() => events.isNotEmpty);
+      appDb = firstDb;
+      firstLoses.finish();
+      await fixture.service.executor.join(withWaiting: true).timeout(_wait);
+      expect(events, [(gid: gid, taskId: gallery.taskId, attempt: 0, result: GalleryDownloadTerminalResult.completed)]);
+      expect((await GalleryDao.selectGallery(gid))!.downloadStatusIndex, DownloadStatus.downloaded.index);
+      expect(otherGallery.downloadProgress.curCount, 2);
+      expect(await fixture.page(row, 0).readAsBytes(), _pagePng);
+      expect(await fixture.page(row, 1).readAsBytes(), _bluePng);
+    });
+  });
+
+  test('a failed page-row update cannot publish bytes and the same attempt can retry', () async {
+    const gid = 75;
+    final row = await fixture.insertGallery(gid, 2);
+    final neighbor = await fixture.addImage(row, 0, '/healthy.jpg', complete: true);
+    final page = await fixture.addImage(row, 1, '/after-rollback.jpg');
+    final target = await fixture.page(row, 1).writeAsBytes([9]);
+    final failed = fixture.network.hold('/after-rollback.jpg', _pagePng);
+    final retried = fixture.network.hold('/after-rollback.jpg', _bluePng);
+    await appDb.customStatement('''
+      CREATE TRIGGER reject_completed_page BEFORE UPDATE ON image
+      WHEN new.gid = $gid AND new.serialNo = 1 AND new.downloadStatusIndex = ${DownloadStatus.downloaded.index}
+      BEGIN SELECT RAISE(ABORT, 'synthetic page write failure'); END
+    ''');
+    final events = <GalleryDownloadTerminalEvent>[];
+    addTearDown(fixture.service.terminalEvents.listen(events.add).cancel);
+    await fixture.start();
+    await failed.arrived.future.timeout(_wait);
+    final gallery = fixture.service.galleryDownloadInfos[gid]!;
+    failed.finish();
+    await fixture.service.executor.join(withWaiting: true).timeout(_wait);
+    expect(await target.readAsBytes(), [9]);
+    expect(await GalleryImageDao.selectImagesByGalleryId(gid), [neighbor, page]);
+    expect(gallery.downloadProgress.curCount, 1);
+    expect(events, isEmpty);
+    expect(fixture.stagingFiles, isEmpty);
+
+    await appDb.customStatement('DROP TRIGGER reject_completed_page');
+    expect(fixture.service.retryIncompletePage(gallery, 1), DownloadPageRetryResult.queued);
+    await retried.arrived.future.timeout(_wait);
+    retried.finish();
+    await fixture.service.executor.join(withWaiting: true).timeout(_wait);
+    expect(await target.readAsBytes(), _bluePng);
+    expect(await fixture.page(row, 0).readAsBytes(), [30]);
+    expect(events, [(gid: gid, taskId: gallery.taskId, attempt: 0, result: GalleryDownloadTerminalResult.completed)]);
+  });
+
+  test('a short SQLite writer conflict does not strand a ready page', () async {
+    const gid = 76;
+    final row = await fixture.insertGallery(gid, 1);
+    await fixture.addImage(row, 0, '/contended.jpg');
+    final transfer = fixture.network.hold('/contended.jpg', _bluePng);
+    await fixture.start();
+    await transfer.arrived.future.timeout(_wait);
+    final other = AppDb();
+    try {
+      await other.customStatement('BEGIN IMMEDIATE');
+      final unlocked = Future<void>.delayed(const Duration(milliseconds: 80), () => other.customStatement('ROLLBACK'));
+      transfer.finish();
+      await unlocked;
+      await fixture.service.executor.join(withWaiting: true).timeout(_wait);
+      expect(await fixture.page(row, 0).readAsBytes(), _bluePng);
+      expect((await GalleryDao.selectGallery(gid))!.downloadStatusIndex, DownloadStatus.downloaded.index);
+    } finally {
+      await other.close();
+    }
+  });
+
   for (final (label, status, type) in [
     ('HTTP 200', HttpStatus.ok, null),
     ('HTTP 403', HttpStatus.forbidden, null),
@@ -606,6 +876,18 @@ void main() {
       final metadata = File(path.join(fixture.page(row, 0).parent.path, GalleryDownloadService.metadataFileName));
       const replacementMetadata = '{"owner":"replacement task"}';
       await metadata.writeAsString(replacementMetadata);
+
+      if (status == HttpStatus.ok && type == null) {
+        final replacement = (await GalleryDao.selectQueueEntries(db, gids: [row.gid])).single;
+        await fixture.service.pauseDownloadGallery(gallery);
+        await fixture.service.resumeDownloadGallery(gallery);
+        await fixture.service.reDownloadImage(row.gid, 1);
+        expect(await fixture.service.updateGroup(gallery, 'stale group'), isFalse);
+        await fixture.service.deleteGallery(gallery);
+        await fixture.service.reDownloadGallery(gallery);
+        expect((await GalleryDao.selectQueueEntries(db, gids: [row.gid])).single, replacement);
+        expect(await fixture.page(row, 0).readAsBytes(), [30]);
+      }
 
       transfer.finish();
       await fixture.service.executor.join(withWaiting: true);
@@ -1321,6 +1603,26 @@ Future<void> _until(bool Function() condition) async {
       throw TimeoutException('The download did not settle');
     }
     await Future<void>.delayed(const Duration(milliseconds: 5));
+  }
+}
+
+Future<void> _withSecondDownloadService(
+  _DownloadFixture fixture,
+  Future<void> Function(AppDb firstDb, AppDb secondDb, GalleryDownloadService service) check,
+) async {
+  final firstDb = appDb;
+  final secondDb = AppDb();
+  final service = GalleryDownloadService();
+  try {
+    appDb = secondDb;
+    await service.doInitBean();
+    await check(firstDb, secondDb, service);
+  } finally {
+    appDb = secondDb;
+    fixture.network.releaseAll();
+    await service.shutdown();
+    appDb = firstDb;
+    await secondDb.close();
   }
 }
 

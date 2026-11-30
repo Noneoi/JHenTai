@@ -38,7 +38,10 @@ class GalleryBatchDiskScope {
 
   GalleryBatchDiskScope._(this._root, this._pathRevision, this._rootIdentity, this._directories);
 
-  static GalleryBatchDiskScope? capture(String root, int pathRevision, List<GalleryBatchTarget> targets) {
+  static GalleryBatchDiskScope? capture(String root, int pathRevision, List<GalleryBatchTarget> targets) =>
+      _capture(root, pathRevision, targets);
+
+  static GalleryBatchDiskScope? _capture(String root, int pathRevision, List<GalleryBatchTarget> targets, {String? subdirectory}) {
     try {
       final normalizedRoot = path.normalize(root);
       if (io.Platform.isMacOS) {
@@ -52,7 +55,8 @@ class GalleryBatchDiskScope {
         if (path.dirname(original) != normalizedRoot || !path.basename(original).startsWith('${gallery.gid} - ')) {
           return null;
         }
-        directories[gallery.gid] = (path: original, identity: _readBatchDirectory(original));
+        final selected = subdirectory == null ? original : path.join(original, subdirectory);
+        directories[gallery.gid] = (path: selected, identity: _readBatchDirectory(selected));
       }
       return GalleryBatchDiskScope._(normalizedRoot, pathRevision, rootIdentity, directories);
     } on _RepairDiskFailure {
@@ -395,6 +399,16 @@ extension GalleryDownloadBatches on GalleryDownloadService {
 // to take SQLite's writer lock before any confirmation reads a snapshot.
 Future<void> _reserveGalleryQueueWriter(AppDb db) => db.customStatement('UPDATE gallery_queue_identity SET scope_revision = scope_revision WHERE 0');
 
+bool _isGalleryQueueBusy(Object error) =>
+    error is SqliteException && (error.resultCode == SqlError.SQLITE_BUSY || error.resultCode == SqlError.SQLITE_LOCKED);
+
+Future<T> _retryGalleryQueueWrite<T>(Future<T> Function() write, {bool Function()? canRetry}) => retry(
+      write,
+      delayFactor: const Duration(milliseconds: 50),
+      maxAttempts: 3,
+      retryIf: (error) => _isGalleryQueueBusy(error) && canRetry?.call() != false,
+    );
+
 Future<bool> _hasCurrentDownloadRoot(AppDb db, String expected) async {
   final config = await (db.select(db.localConfig)
         ..where((row) => row.configKey.equals(ConfigEnum.downloadSetting.key) & row.subConfigKey.equals(LocalConfigService.defaultSubConfigKey)))
@@ -414,11 +428,12 @@ class _GalleryBatchChanged implements Exception {
 
 class _GalleryRemovalStaging {
   final GalleryBatchDiskScope scope;
+  final String? temporaryParent;
   io.Directory? _temporary;
   _BatchDirectoryIdentity? _temporaryIdentity;
   final _moves = <int, ({String taskId, String original, io.Directory staged, _BatchDirectoryIdentity identity})>{};
 
-  _GalleryRemovalStaging(this.scope);
+  _GalleryRemovalStaging(this.scope, {this.temporaryParent});
 
   void move(GalleryQueueEntry entry) {
     final gid = entry.gallery.gid;
@@ -444,7 +459,7 @@ class _GalleryRemovalStaging {
       }
       // The private parent lives on the same volume. Restore only looks for
       // metadata at the top level of each gallery directory.
-      final temporary = _temporary ??= io.Directory(scope._root).createTempSync('.jhentai-delete-');
+      final temporary = _temporary ??= io.Directory(temporaryParent ?? scope._root).createTempSync('.jhentai-delete-');
       _temporaryIdentity ??= _readBatchDirectory(temporary.path);
       final staged = io.Directory(original).renameSync(path.join(temporary.path, path.basename(original)));
       _moves[gid] = (taskId: entry.taskId, original: original, staged: staged, identity: confirmed.identity);

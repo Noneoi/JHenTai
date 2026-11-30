@@ -38,6 +38,17 @@ class GalleryDao {
     return (appDb.select(appDb.galleryDownloaded)..where((gallery) => gallery.gid.equals(gid))).getSingleOrNull();
   }
 
+  static Future<GalleryDownloadedData?> selectGalleryForRun(int gid, GalleryDownloadRun run, {int? status}) async {
+    final entry = (await selectQueueEntries(appDb, gids: [gid])).singleOrNull;
+    if (entry == null ||
+        entry.taskId != run.taskId ||
+        entry.attempt != run.attempt ||
+        (status != null && entry.gallery.downloadStatusIndex != status)) {
+      return null;
+    }
+    return entry.gallery;
+  }
+
   static Future<bool> containsGallery(int gid) async {
     final table = appDb.galleryDownloaded;
     final query = appDb.selectOnly(table)
@@ -91,13 +102,28 @@ class GalleryDao {
         .write(gallery);
   }
 
-  static Future<int> updateStatusForTask(int gid, GalleryDownloadRun run, int fromStatusIndex, int toStatusIndex) {
+  static Future<int> updateStatusForTask(
+    int gid,
+    GalleryDownloadRun run,
+    int fromStatusIndex,
+    int toStatusIndex, {
+    bool requireAllPages = false,
+  }) {
     final db = appDb;
+    final pageCondition = requireAllPages
+        ? '''
+      AND page_count > 0 AND page_count = (
+        SELECT count(*) FROM image WHERE image.gid = gallery_downloaded_v2.gid
+          AND serialNo >= 0 AND serialNo < gallery_downloaded_v2.page_count AND downloadStatusIndex = ?
+      )
+    '''
+        : '';
     return db.customUpdate('''
       UPDATE gallery_downloaded_v2 SET download_status_index = ?
       WHERE gid = ? AND download_status_index = ? AND EXISTS (
         SELECT 1 FROM gallery_queue_identity WHERE gid = ? AND task_id = ? AND download_attempt = ?
       )
+      $pageCondition
     ''', variables: [
       Variable<int>(toStatusIndex),
       Variable<int>(gid),
@@ -105,6 +131,7 @@ class GalleryDao {
       Variable<int>(gid),
       Variable<String>(run.taskId),
       Variable<int>(run.attempt),
+      if (requireAllPages) Variable<int>(toStatusIndex),
     ], updates: {
       db.galleryDownloaded
     });

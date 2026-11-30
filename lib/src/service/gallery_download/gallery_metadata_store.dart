@@ -1,9 +1,7 @@
 part of 'gallery_download_service.dart';
 
 /// Owns gallery metadata JSON persistence: throttled writes, immediate flush,
-/// and disk reads for restore. The in-memory state lives in
-/// [GalleryDownloadService.galleryDownloadInfos]; this class only handles
-/// serializing that state to/from `metadata` files on disk.
+/// and disk reads for restore.
 class _GalleryMetadataStore {
   static const String metadataFileName = 'metadata';
 
@@ -22,11 +20,8 @@ class _GalleryMetadataStore {
   /// gallery goes clean (no writes pending, no new dirty marks since last flush).
   final Map<int, Timer> _metadataSaveTimers = {};
 
-  /// Per-gallery dirty flags. Set by [save], cleared by [_flushPendingWrite].
-  /// Only the latest state is read at write time (from
-  /// [GalleryDownloadService.galleryDownloadInfos]), so we don't need to
-  /// capture the gallery object here.
-  final Set<int> _dirty = {};
+  /// Capture the run when a write is requested, even if a timer coalesces it.
+  final Map<int, GalleryDownloadRun> _dirty = {};
 
   /// Serialize writes so a throttled save cannot overwrite a repair with an
   /// older image snapshot.
@@ -37,12 +32,12 @@ class _GalleryMetadataStore {
   /// Mark [gallery] dirty and ensure a throttle timer is running. Safe to call
   /// from sync contexts. The actual disk write happens at most once per
   /// [_throttleInterval]; rapid successive calls coalesce.
-  void save(GalleryDownloadInfo gallery) {
+  void save(GalleryDownloadInfo gallery, GalleryDownloadRun run) {
     final int gid = gallery.gid;
-    if (!identical(_service.galleryDownloadInfos[gid], gallery)) {
+    if (!identical(_service.galleryDownloadInfos[gid], gallery) || gallery._downloadRun != run) {
       return;
     }
-    _dirty.add(gid);
+    _dirty[gid] = run;
     if (_service._downloadClosed) {
       return;
     }
@@ -57,7 +52,8 @@ class _GalleryMetadataStore {
     if (_service._batchRemovingGids.contains(gid)) {
       return;
     }
-    if (!_dirty.remove(gid)) {
+    final run = _dirty.remove(gid);
+    if (run == null) {
       /// No changes since the last write — stop the timer so the gallery
       /// doesn't keep getting polled.
       _metadataSaveTimers.remove(gid)?.cancel();
@@ -65,19 +61,19 @@ class _GalleryMetadataStore {
     }
     final GalleryDownloadInfo? info = _service.galleryDownloadInfos[gid];
     if (info != null) {
-      unawaited(_withWrite(gid, () => _write(info)));
+      unawaited(_withWrite(gid, () => _write(info, run)));
     }
   }
 
   /// Cancel any pending throttled write and flush the latest state to disk now.
-  Future<void> flush(GalleryDownloadInfo gallery) async {
+  Future<void> flush(GalleryDownloadInfo gallery, GalleryDownloadRun run) async {
     final int gid = gallery.gid;
-    if (!identical(_service.galleryDownloadInfos[gid], gallery)) {
+    if (!identical(_service.galleryDownloadInfos[gid], gallery) || gallery._downloadRun != run) {
       return;
     }
     _metadataSaveTimers.remove(gid)?.cancel();
     _dirty.remove(gid);
-    await _withWrite(gid, () => _write(gallery));
+    await _withWrite(gid, () => _write(gallery, run));
   }
 
   Future<T> _withWrite<T>(int gid, Future<T> Function() write) async {
@@ -109,8 +105,8 @@ class _GalleryMetadataStore {
   }
 
   Future<void> flushIfDirty(GalleryDownloadInfo gallery) async {
-    if (_dirty.contains(gallery.gid)) {
-      await flush(gallery);
+    if (_dirty[gallery.gid] case final run?) {
+      await flush(gallery, run);
     } else {
       await _metadataWrites[gallery.gid];
     }
@@ -125,32 +121,33 @@ class _GalleryMetadataStore {
 
   Future<void> flushOnClose() async {
     await Future.wait([
-      for (final gid in {..._dirty, ..._metadataWrites.keys})
+      for (final gid in {..._dirty.keys, ..._metadataWrites.keys})
         if (_service.galleryDownloadInfos[gid] case final gallery?) flushIfDirty(gallery),
     ]);
   }
 
-  Future<void> _write(GalleryDownloadInfo gallery) async {
-    /// Serialize from [gallery.images]. If images has been evicted (gallery fully
-    /// downloaded and not currently being read), reload from DB so the on-disk
-    /// metadata stays complete. This is rare for completed galleries — save
-    /// is triggered by image-status or config changes, which don't fire on
-    /// evicted galleries except for rare events like group/priority change.
+  Future<void> _write(GalleryDownloadInfo gallery, GalleryDownloadRun run) async {
+    bool isCurrent() => identical(_service.galleryDownloadInfos[gallery.gid], gallery) && gallery._downloadRun == run;
     try {
-      if (!identical(_service.galleryDownloadInfos[gallery.gid], gallery)) {
+      if (!isCurrent()) {
         return;
       }
-      await gallery.ensureImagesLoaded();
       final db = appDb;
       await db.transaction(() async {
-        // Keep ownership stable through the write when another instance
-        // deletes or restores the same GID.
+        // Read both parts of the snapshot under the same lock as publication.
         await _reserveGalleryQueueWriter(db);
-        final data = await GalleryDao.selectGallery(gallery.gid, taskId: gallery._databaseTaskId);
-        if (data == null || !identical(_service.galleryDownloadInfos[gallery.gid], gallery)) {
+        final data = await GalleryDao.selectGalleryForRun(gallery.gid, run);
+        if (data == null || !isCurrent()) {
           return;
         }
-        final images = gallery.images?.map((img) => img?.toJson()).toList() ?? const [];
+        final rows = await GalleryImageDao.selectImagesByGalleryId(gallery.gid);
+        final images = List<Map<String, dynamic>?>.filled(data.pageCount, null);
+        for (final row in rows) {
+          if (row.serialNo >= 0 && row.serialNo < images.length) {
+            final image = gallery._imageMatchingRow(row) ?? GalleryImage.fromImageData(row);
+            images[row.serialNo] = image.toJson()..['downloadStatus'] = row.downloadStatusIndex;
+          }
+        }
         final metadata = _encode(data, images);
         if (io.Platform.isMacOS) {
           _requireMountedDownloadVolume(downloadSetting.downloadPath.value);

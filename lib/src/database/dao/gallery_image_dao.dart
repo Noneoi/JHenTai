@@ -2,12 +2,13 @@ import 'package:drift/drift.dart';
 
 import '../../model/gallery_image.dart';
 import '../database.dart';
+import 'gallery_dao.dart';
 
 class GalleryImageDao {
   static const _activeQueueTask = '''
     EXISTS (
       SELECT 1 FROM gallery_downloaded_v2 AS gallery JOIN gallery_queue_identity USING (gid)
-      WHERE gallery.gid = ? AND task_id = ? AND gallery.download_status_index = ?
+      WHERE gallery.gid = ? AND task_id = ? AND download_attempt = ? AND gallery.download_status_index = ?
     )
   ''';
 
@@ -21,6 +22,9 @@ class GalleryImageDao {
           ..orderBy([(image) => OrderingTerm(expression: image.serialNo)]))
         .get();
   }
+
+  static Future<ImageData?> selectImage(int gid, int serialNo) =>
+      (appDb.select(appDb.image)..where((row) => row.gid.equals(gid) & row.serialNo.equals(serialNo))).getSingleOrNull();
 
   /// Returns cover images (serialNo == 0) for all galleries, keyed by gid.
   /// Used at startup to populate [GalleryDownloadInfo.coverImage] without
@@ -74,7 +78,7 @@ class GalleryImageDao {
     return (appDb.update(appDb.image)..where((tbl) => tbl.gid.equals(image.gid.value) & tbl.serialNo.equals(image.serialNo.value))).write(image);
   }
 
-  static Future<int> saveImageForTask(ImageData image, String taskId, {required int activeStatus, required int completedStatus}) {
+  static Future<int> saveImageForTask(ImageData image, GalleryDownloadRun run, {required int activeStatus, required int completedStatus}) {
     final db = appDb;
     return db.customUpdate('''
       INSERT INTO image (gid, serialNo, url, originalImageUrl, path, imageHash, downloadStatusIndex)
@@ -92,7 +96,8 @@ class GalleryImageDao {
       Variable<String>(image.imageHash),
       Variable<int>(image.downloadStatusIndex),
       Variable<int>(image.gid),
-      Variable<String>(taskId),
+      Variable<String>(run.taskId),
+      Variable<int>(run.attempt),
       Variable<int>(activeStatus),
       Variable<int>(completedStatus),
     ], updates: {
@@ -103,7 +108,7 @@ class GalleryImageDao {
   static Future<int> updateImageStatusForTask(
     int gid,
     int serialNo,
-    String taskId,
+    GalleryDownloadRun run,
     int status, {
     required int activeStatus,
     required int completedStatus,
@@ -118,14 +123,15 @@ class GalleryImageDao {
       Variable<int>(serialNo),
       Variable<int>(completedStatus),
       Variable<int>(gid),
-      Variable<String>(taskId),
+      Variable<String>(run.taskId),
+      Variable<int>(run.attempt),
       Variable<int>(activeStatus),
     ], updates: {
       db.image
     });
   }
 
-  static Future<int> deleteImageForTask(int gid, int serialNo, String taskId, {required int activeStatus, required int completedStatus}) {
+  static Future<int> deleteImageForTask(int gid, int serialNo, GalleryDownloadRun run, {required int activeStatus, required int completedStatus}) {
     final db = appDb;
     return db.customUpdate('''
       DELETE FROM image WHERE gid = ? AND serialNo = ? AND downloadStatusIndex != ? AND $_activeQueueTask
@@ -134,7 +140,8 @@ class GalleryImageDao {
       Variable<int>(serialNo),
       Variable<int>(completedStatus),
       Variable<int>(gid),
-      Variable<String>(taskId),
+      Variable<String>(run.taskId),
+      Variable<int>(run.attempt),
       Variable<int>(activeStatus),
     ], updates: {
       db.image
