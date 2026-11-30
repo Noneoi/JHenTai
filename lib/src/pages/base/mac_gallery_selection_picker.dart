@@ -38,6 +38,7 @@ class _MacGallerySelectionPickerState extends State<MacGallerySelectionPicker> {
   static final _layoutDrafts = Expando<_LayoutDraft>();
   LayoutMode _layout = styleSetting.actualLayout;
   final _selected = <int, _SelectedRow>{};
+  int _membershipRevision = 0;
   final _focus = FocusNode();
   Object? _session;
   CancelToken? _operation;
@@ -112,6 +113,21 @@ class _MacGallerySelectionPickerState extends State<MacGallerySelectionPicker> {
       oldWidget.logic.gallerySelectionEpoch.removeListener(_end);
       _reset();
     }
+    _pruneMissingRows();
+  }
+
+  bool _pruneMissingRows() {
+    if (_membershipRevision == logic.galleryMembershipRevision) {
+      return false;
+    }
+    _membershipRevision = logic.galleryMembershipRevision;
+    final count = _selected.length;
+    _selected.removeWhere((position, selected) => !logic.isCurrentGalleryAt(position, selected.row));
+    if (count == _selected.length) {
+      return false;
+    }
+    _dismissDownloadDialog();
+    return true;
   }
 
   void _tabChanged() {
@@ -154,6 +170,15 @@ class _MacGallerySelectionPickerState extends State<MacGallerySelectionPicker> {
     logic.gallerySelectionEpoch.removeListener(_end);
     _operation?.cancel();
     _operation = null;
+    _dismissDownloadDialog();
+    _selected.clear();
+    _group = null;
+    _report = null;
+    _counts.clear();
+    _retryAfter = null;
+  }
+
+  void _dismissDownloadDialog() {
     final dialog = _dialog;
     _dialog = null;
     if (dialog != null) {
@@ -165,11 +190,6 @@ class _MacGallerySelectionPickerState extends State<MacGallerySelectionPicker> {
       });
       WidgetsBinding.instance.ensureVisualUpdate();
     }
-    _selected.clear();
-    _group = null;
-    _report = null;
-    _counts.clear();
-    _retryAfter = null;
   }
 
   void _end() {
@@ -205,6 +225,10 @@ class _MacGallerySelectionPickerState extends State<MacGallerySelectionPicker> {
     if (!mounted || _session != session) {
       return false;
     }
+    if (_pruneMissingRows()) {
+      setState(() {});
+      return false;
+    }
     if (!_selected.entries.every(_sameRow)) {
       _end();
       return false;
@@ -230,6 +254,7 @@ class _MacGallerySelectionPickerState extends State<MacGallerySelectionPicker> {
     if (session == null || _selected.isEmpty || _report != null || _dialog != null || _choosingFavorites || _operation != null || !_validSelection(session)) {
       return;
     }
+    final selection = Map.of(_selected);
     final choices = downloadSetting.captureGalleryDownloadGroups(galleryDownloadService.allGroups);
     final canChooseOriginal = userSetting.hasLoggedIn();
     final dialog = DialogRoute<_DownloadOptions>(
@@ -249,12 +274,12 @@ class _MacGallerySelectionPickerState extends State<MacGallerySelectionPicker> {
       return;
     }
     _dialog = null;
-    if (options == null) {
+    if (options == null || !selection.entries.every(_sameRow)) {
       return;
     }
     _group = choices.confirm(options.group);
     _original = options.downloadOriginalImage;
-    await _submit(session, _selected.values.map((row) => row.snapshot));
+    await _submit(session, selection.values.map((row) => row.snapshot));
   }
 
   Future<void> _favorites() async {

@@ -53,8 +53,16 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
   late final gallerySelectionEpoch = ValueNotifier(0);
   int _resultGeneration = 0;
   SearchConfig? _refreshingQuery;
+  final _favoriteFoldersByPage = Expando<int>();
+  int? _listedFavoriteFolder;
+
+  /// The explicit folder used to fetch these results, including a saved favorites search.
+  int? get listedFavoriteFolder => _listedFavoriteFolder;
 
   List<Gallery> get visibleGalleries => state.galleries;
+
+  /// Changes when checked rows can leave the current range without a new query.
+  int get galleryMembershipRevision => 0;
 
   /// Stable source positions survive a page being inserted above the selection.
   int? gallerySelectionPosition(Gallery row, int visibleIndex) {
@@ -62,7 +70,10 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
     return isCurrentGalleryAt(position, row) ? position : null;
   }
 
-  bool isCurrentGalleryAt(int position, Gallery row) {
+  bool isCurrentGalleryAt(int position, Gallery row) => isLoadedGalleryAt(position, row);
+
+  /// The original site row behind a confirmation, including one just moved out of a folder.
+  bool isLoadedGalleryAt(int position, Gallery row) {
     final index = position - state.firstGalleryIndex;
     final loaded = state.galleries;
     return index >= 0 && index < loaded.length && identical(loaded[index], row) && !row.blockedByLocalRules;
@@ -91,7 +102,11 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
   bool acceptsResultGeneration(int generation) => generation == _resultGeneration && acceptsGalleryPage;
 
   @protected
-  void didLoadGalleryPage(GalleryPageInfo page, {required bool replacesResults}) {}
+  void didLoadGalleryPage(GalleryPageInfo page, List<Gallery> added, {required bool replacesResults}) {
+    if (UIConfig.isMacOS) {
+      _listedFavoriteFolder = _favoriteFoldersByPage[page];
+    }
+  }
 
   String get searchConfigKey => runtimeType.toString();
 
@@ -202,7 +217,7 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
     state.nextGid = galleryPage.nextGid;
     state.favoriteSortOrder = galleryPage.favoriteSortOrder;
     state.galleryCollectionKey = Key(newUUID());
-    didLoadGalleryPage(galleryPage, replacesResults: true);
+    didLoadGalleryPage(galleryPage, galleries, replacesResults: true);
 
     state.refreshState = LoadingState.idle;
 
@@ -249,6 +264,7 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
   @protected
   int clearGalleryResults() {
     final generation = replaceGalleryResultSource();
+    _listedFavoriteFolder = null;
     state.firstGalleryIndex = 0;
     state.galleries.clear();
     state.prevGid = null;
@@ -317,7 +333,7 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
     state.totalCount = galleryPage.totalCount;
     state.prevGid = galleryPage.prevGid;
     state.favoriteSortOrder = galleryPage.favoriteSortOrder;
-    didLoadGalleryPage(galleryPage, replacesResults: false);
+    didLoadGalleryPage(galleryPage, galleries, replacesResults: false);
 
     state.loadingState = prevState;
 
@@ -380,7 +396,7 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
     state.totalCount = galleryPage.totalCount;
     state.nextGid = galleryPage.nextGid;
     state.favoriteSortOrder = galleryPage.favoriteSortOrder;
-    didLoadGalleryPage(galleryPage, replacesResults: false);
+    didLoadGalleryPage(galleryPage, galleries, replacesResults: false);
 
     if (state.nextGid == null && state.prevGid == null && state.galleries.isEmpty) {
       state.loadingState = LoadingState.noData;
@@ -463,7 +479,7 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
     state.nextGid = galleryPage.nextGid;
     state.favoriteSortOrder = galleryPage.favoriteSortOrder;
     state.galleryCollectionKey = Key(newUUID());
-    didLoadGalleryPage(galleryPage, replacesResults: true);
+    didLoadGalleryPage(galleryPage, galleries, replacesResults: true);
 
     state.seek = dateTime;
 
@@ -562,7 +578,8 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
   @protected
   Future<GalleryPageInfo> getGalleryPageForConfig(SearchConfig config, {String? url, String? prevGid, String? nextGid, DateTime? seek}) {
     log.info('$runtimeType get data, prevGid:$prevGid, nextGid:$nextGid');
-    return ehRequest.requestGalleryPage(
+    final folder = config.searchFavoriteCategoryIndex;
+    final request = ehRequest.requestGalleryPage(
       url: url,
       prevGid: prevGid,
       nextGid: nextGid,
@@ -570,6 +587,13 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
       searchConfig: config,
       parser: galleryPageParser,
     );
+    if (!UIConfig.isMacOS || url != null || config.searchType != SearchType.favorite || folder == null || folder < 0) {
+      return request;
+    }
+    return request.then((page) {
+      _favoriteFoldersByPage[page] = folder;
+      return page;
+    });
   }
 
   Future<void> saveSearchConfig(SearchConfig searchConfig) async {

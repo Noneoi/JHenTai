@@ -774,6 +774,7 @@ class zh_CN {
       'favoriteInOtherFolder': '已在其他收藏夹',
       'notInFavorites': '尚未收藏',
       'favoriteStateChanged': '收藏夹或备注已被更改。',
+      'favoriteSourceFolderChanged': '此画廊已不在所选收藏夹中，本次更改未提交。',
       'favoriteAccessDenied': '站点拒绝访问。',
       'favoriteQuotaReached': '已达到收藏配额',
       'favoriteRateLimited': '站点限制了请求频率。',

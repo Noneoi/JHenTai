@@ -774,6 +774,7 @@ class zh_TW {
       'favoriteInOtherFolder': '已在其他收藏夾',
       'notInFavorites': '尚未收藏',
       'favoriteStateChanged': '收藏夾或備註已變更。',
+      'favoriteSourceFolderChanged': '此畫廊已不在所選收藏夾中，本次變更未送出。',
       'favoriteAccessDenied': '站點拒絕存取。',
       'favoriteQuotaReached': '已達收藏配額',
       'favoriteRateLimited': '站點限制了請求頻率。',

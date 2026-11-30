@@ -780,6 +780,7 @@ class ru_RU {
       'favoriteInOtherFolder': 'Уже в другой папке',
       'notInFavorites': 'Нет в избранном',
       'favoriteStateChanged': 'Папка или заметка изменилась.',
+      'favoriteSourceFolderChanged': 'Галерея больше не в выбранной папке. Изменение не отправлено.',
       'favoriteAccessDenied': 'Сайт отказал в доступе.',
       'favoriteQuotaReached': 'Достигнут лимит избранного',
       'favoriteRateLimited': 'Сайт ограничил частоту запросов.',

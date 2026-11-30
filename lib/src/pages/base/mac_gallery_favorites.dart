@@ -15,6 +15,7 @@ import '../../setting/favorite_setting.dart';
 import '../../setting/style_setting.dart';
 import '../../utils/route_util.dart';
 import '../../widget/loading_state_indicator.dart';
+import '../favorite/favorite_page_logic.dart';
 import '../layout/home_tab_scope.dart';
 import 'base_page_logic.dart';
 
@@ -29,6 +30,9 @@ Future<bool> showGalleryFavorites(
 }) async {
   final service = ehRequest.favoriteWrites;
   final session = service.currentSession;
+  final lastOperationWhenOpened = service.lastStartedOperation;
+  final favoritePage = logic is FavoritePageLogic ? logic : null;
+  final sourceFolder = logic.listedFavoriteFolder;
   final epoch = logic.gallerySelectionEpoch;
   final revision = epoch.value;
   final layout = styleSetting.actualLayout;
@@ -36,7 +40,7 @@ Future<bool> showGalleryFavorites(
   final page = ModalRoute.of(context);
   final lifetime = CancelToken();
 
-  bool sourceIsCurrent() =>
+  bool sourceIsCurrent({bool opening = false}) =>
       context.mounted &&
       !logic.isClosed &&
       !lifetime.isCancelled &&
@@ -50,10 +54,14 @@ Future<bool> showGalleryFavorites(
           return false;
         }
         final position = target.position;
-        return position == null ? logic.visibleGalleries.contains(target.row) : logic.isCurrentGalleryAt(position, target.row);
+        if (position == null) {
+          return logic.visibleGalleries.contains(target.row);
+        }
+        // Each confirmed item may leave the visible folder while the remaining items are still being written.
+        return !opening && favoritePage != null ? logic.isLoadedGalleryAt(position, target.row) : logic.isCurrentGalleryAt(position, target.row);
       });
 
-  if (selection.isEmpty || !sourceIsCurrent() || (page != null && !isRouteVisible(page))) {
+  if (selection.isEmpty || !sourceIsCurrent(opening: true) || (page != null && !isRouteVisible(page))) {
     return false;
   }
   late final DialogRoute<bool> dialog;
@@ -84,7 +92,7 @@ Future<bool> showGalleryFavorites(
   void applyConfirmed(FavoriteGalleryChange change) {
     final item = change.item;
     final address = item.gallery.url;
-    if (change.session != session || !item.isConfirmed || !addresses.contains(address) || !canStart()) {
+    if (change.session != session || change.operation <= lastOperationWhenOpened || !item.isConfirmed || !addresses.contains(address) || !canStart()) {
       return;
     }
     var changed = false;
@@ -107,6 +115,7 @@ Future<bool> showGalleryFavorites(
       service: service,
       session: session,
       selection: selection,
+      sourceFolder: sourceFolder,
       singleCard: singleCard,
       lifetime: lifetime,
       canStart: canStart,
@@ -121,7 +130,8 @@ Future<bool> showGalleryFavorites(
           }
         });
   final credentials = ever(ehRequest.favoriteSessionRevision, (_) => leave());
-  final confirmed = service.changes.listen(applyConfirmed);
+  // A favorites controller also observes confirmations from details and other result lists.
+  final confirmed = favoritePage == null ? service.changes.listen(applyConfirmed) : null;
   epoch.addListener(leave);
   tab?.addListener(onTab);
   try {
@@ -132,7 +142,7 @@ Future<bool> showGalleryFavorites(
     credentials.dispose();
     epoch.removeListener(leave);
     tab?.removeListener(onTab);
-    unawaited(confirmed.cancel());
+    unawaited(confirmed?.cancel());
   }
 }
 
@@ -151,6 +161,7 @@ class _GalleryFavoritesDialog extends StatefulWidget {
     required this.service,
     required this.session,
     required this.selection,
+    required this.sourceFolder,
     required this.singleCard,
     required this.lifetime,
     required this.canStart,
@@ -160,6 +171,7 @@ class _GalleryFavoritesDialog extends StatefulWidget {
   final FavoriteWriteService service;
   final FavoriteSession? session;
   final List<FavoriteListTarget> selection;
+  final int? sourceFolder;
   final bool singleCard;
   final CancelToken lifetime;
   final bool Function() canStart;
@@ -316,9 +328,9 @@ class _GalleryFavoritesDialogState extends State<_GalleryFavoritesDialog> {
                               selected: widget.singleCard && widget.selection.single.row.favoriteTagIndex == index,
                               trailing: favoriteSetting.favoriteCounts[index] < 0 ? null : Text('${favoriteSetting.favoriteCounts[index]}'),
                               onTap: () => _submit(switch (choice) {
-                                _FavoriteChoice.add => FavoriteWriteAction.add(index),
-                                _FavoriteChoice.move => FavoriteWriteAction.move(index),
-                                _ => FavoriteWriteAction.setCategory(index),
+                                _FavoriteChoice.add => FavoriteWriteAction.add(index, expectedCategory: widget.sourceFolder),
+                                _FavoriteChoice.move => FavoriteWriteAction.move(index, expectedCategory: widget.sourceFolder),
+                                _ => FavoriteWriteAction.setCategory(index, expectedCategory: widget.sourceFolder),
                               }),
                             ),
                         ])),
@@ -336,7 +348,7 @@ class _GalleryFavoritesDialogState extends State<_GalleryFavoritesDialog> {
               ),
               if (!busy && ready && report == null && choice == _FavoriteChoice.remove)
                 FilledButton(
-                  onPressed: () => _submit(const FavoriteWriteAction.remove(confirmed: true)),
+                  onPressed: () => _submit(FavoriteWriteAction.remove(confirmed: true, expectedCategory: widget.sourceFolder)),
                   child: Text('removeFromFavorites'.tr),
                 ),
             ],
@@ -369,7 +381,10 @@ class _GalleryFavoritesDialogState extends State<_GalleryFavoritesDialog> {
       if (_previous.containsKey(index)) 'previousFavoriteChange'.tr,
       status.tr,
       if (item.isConfirmed) item.category == null ? 'notInFavorites'.tr : item.categoryName ?? '${item.category}',
-      if (item.issue case final issue?) _issueLabel(issue),
+      if (item.status == FavoriteWriteStatus.rejected && item.issue == FavoriteWriteIssue.stateChanged && widget.sourceFolder != null)
+        'favoriteSourceFolderChanged'.tr
+      else if (item.issue case final issue?)
+        _issueLabel(issue),
       if (retry != null)
         'galleryLookupPausedUntil'.trParams({'time': '${local.formatShortDate(retry)} ${local.formatTimeOfDay(TimeOfDay.fromDateTime(retry))}'}),
     ];

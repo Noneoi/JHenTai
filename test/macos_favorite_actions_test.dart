@@ -9,14 +9,17 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluttertoast/fluttertoast.dart';
 import 'package:get/get.dart';
+import 'package:jhentai/src/database/dao/gallery_dao.dart';
 import 'package:jhentai/src/database/database.dart';
 import 'package:jhentai/src/l18n/locale_text.dart';
 import 'package:jhentai/src/model/gallery_page.dart';
 import 'package:jhentai/src/model/gallery_url.dart';
 import 'package:jhentai/src/model/jh_layout.dart';
+import 'package:jhentai/src/model/search_config.dart';
 import 'package:jhentai/src/model/tab_bar_icon.dart';
 import 'package:jhentai/src/network/eh_request.dart';
 import 'package:jhentai/src/pages/base/base_page_logic.dart';
+import 'package:jhentai/src/pages/favorite/favorite_page.dart';
 import 'package:jhentai/src/pages/favorite/favorite_page_logic.dart';
 import 'package:jhentai/src/pages/home_page.dart';
 import 'package:jhentai/src/pages/layout/desktop/desktop_layout_page_logic.dart';
@@ -25,6 +28,7 @@ import 'package:jhentai/src/pages/search/desktop/desktop_search_page_logic.dart'
 import 'package:jhentai/src/pages/search/mobile_v2/search_page_mobile_v2_logic.dart';
 import 'package:jhentai/src/routes/routes.dart';
 import 'package:jhentai/src/service/archive_download_service.dart';
+import 'package:jhentai/src/service/favorite_write_service.dart';
 import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
 import 'package:jhentai/src/service/local_block_rule_service.dart';
 import 'package:jhentai/src/service/local_tag_subscription_service.dart';
@@ -39,6 +43,8 @@ import 'package:jhentai/src/setting/preference_setting.dart';
 import 'package:jhentai/src/setting/style_setting.dart';
 import 'package:jhentai/src/setting/user_setting.dart';
 import 'package:jhentai/src/utils/route_util.dart';
+import 'package:jhentai/src/utils/search_util.dart';
+import 'package:jhentai/src/widget/eh_download_dialog.dart';
 
 import 'fixtures/favorite_form.dart';
 import 'fixtures/favorite_pages.dart';
@@ -79,7 +85,10 @@ class _Shelf {
       '905' => [(75, 'Volume 1', 'Non-H')],
       _ => [(71, 'Volume 10', 'Non-H'), (74, 'Volume 2', 'Non-H'), (73, 'Other type', 'Manga')],
     };
-    final page = favoritePageHtml(rows, prev: query['prev'] == null ? '905' : null, published: published);
+    return withCounts(favoritePageHtml(rows, prev: query['prev'] == null ? '905' : null, published: published));
+  }
+
+  String withCounts(String page) {
     final stats = counts;
     return page.replaceFirst(
         '<div class="fp">Sample folder</div>',
@@ -146,8 +155,302 @@ class _Shelf {
   }
 }
 
+Finder _key(String id) => find.byKey(ValueKey(id), skipOffstage: false);
+
+extension _FavoriteControls on WidgetTester {
+  Future<void> control(Finder target) async {
+    expect(target, findsOneWidget);
+    await ensureVisible(target);
+    await pump();
+    await tap(target.hitTestable(), kind: PointerDeviceKind.mouse);
+    await pump();
+    await pump(const Duration(milliseconds: 420));
+    await pump();
+  }
+
+  Future<void> checkFirstTwo() async {
+    await control(_key('gallery-download-select'));
+    await control(_key('gallery-download-row-0-71'));
+    await control(_key('gallery-download-row-1-74'));
+  }
+
+  Future<void> favoriteAction(String label) async {
+    await control(_key('gallery-manage-favorites'));
+    await control(find.widgetWithText(ListTile, label.tr));
+  }
+
+  Future<void> commitFavoriteAction(bool remove) => control(remove ? find.widgetWithText(FilledButton, 'removeFromFavorites'.tr) : _key('favorite-target-6'));
+
+  Future<void> favoriteReceipt(int index, int gid, String label) async {
+    final receipt = _key('favorite-result-$index-$gid');
+    await pumpUntil(this, () => receipt.evaluate().isNotEmpty && find.byType(LinearProgressIndicator).hitTestable().evaluate().isEmpty);
+    expect(find.descendant(of: receipt, matching: find.textContaining(label.tr)), findsOneWidget);
+  }
+
+  Future<void> closeFavoriteReceipt() => control(find.widgetWithText(TextButton, MaterialLocalizations.of(element(find.byType(AlertDialog))).closeButtonLabel));
+}
+
+void _membershipTest(String name, Future<void> Function(WidgetTester, FavoritePageLogic, FavoriteBrowseSite, _Shelf) check, {bool allFolders = false}) {
+  testWidgets(name, (tester) async {
+    final fixture = (await tester.runAsync(GallerySelectionFixture.create))!;
+    final site = (await tester.runAsync(FavoriteBrowseSite.start))!;
+    final shelf = _Shelf();
+    shelf.entries[(71, _other)] = (category: 2, note: 'different token');
+    shelf.entries[(81, _normal)] = (category: 2, note: 'following page');
+    final oldDownloads = galleryDownloadService;
+    final oldProgress = readProgressService;
+    final oldFavorites = favoriteSetting;
+    final oldAdvanced = advancedSetting;
+    final oldStyle = styleSetting;
+    try {
+      galleryDownloadService = Get.put<GalleryDownloadService>(fixture.service, permanent: true);
+      Get.put<ArchiveDownloadService>(archiveDownloadService, permanent: true);
+      Get.put<SuperResolutionService>(superResolutionService, permanent: true);
+      readProgressService = Get.put(ReadProgressService(), permanent: true);
+      favoriteSetting = FavoriteSetting();
+      advancedSetting = AdvancedSetting()..inNoImageMode.value = true;
+      styleSetting = StyleSetting()..listMode.value = ListMode.listWithoutTags;
+      site.popup = shelf.popup;
+      site.reply = (query) {
+        // The server cursor overlaps the first page and repeats its pre-write snapshot.
+        final next = query['next'] == '720-4';
+        return shelf.withCounts(favoritePageHtml([
+          (71, 'Coast', 'Manga'),
+          (74, 'City', 'Non-H'),
+          (71, 'Alternate edition', 'Manga'),
+          if (next) (81, 'Estuary', 'Manga'),
+        ], next: next ? null : '720-4', tokenAt: (i) => i == 2 ? _other : _normal));
+      };
+      await pumpOperation(tester, favoriteSetting.fetchDataFromEH());
+      await tester.pumpWidget(GetMaterialApp(
+        locale: const Locale('en', 'US'),
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        translations: LocaleText(),
+        navigatorObservers: [FullScreenPageObserver()],
+        home: const FavoritePage(),
+      ));
+      final logic = Get.find<FavoritePageLogic>();
+      await pumpUntil(tester, () => _key('gallery-favorite-card-0-71').hitTestable().evaluate().isNotEmpty);
+      if (!allFolders) {
+        await tester.control(find.byTooltip('filter'.tr));
+        await tester.control(find.text('Shelf 2'));
+        await tester.control(find.widgetWithIcon(IconButton, Icons.check));
+        await pumpUntil(tester, () => logic.loadedPageCount == 1 && site.queries.last['favcat'] == '2');
+        await pumpUntil(tester, () => _key('gallery-favorite-card-0-71').hitTestable().evaluate().isNotEmpty);
+      }
+      await check(tester, logic, site, shelf);
+      expect(tester.takeException(), isNull);
+    } finally {
+      if (shelf.holdPost case final pending? when !pending.isCompleted) {
+        pending.complete();
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+      await pumpOperation(tester, site.close());
+      await pumpOperation(tester, fixture.close());
+      galleryDownloadService = oldDownloads;
+      readProgressService = oldProgress;
+      favoriteSetting = oldFavorites;
+      advancedSetting = oldAdvanced;
+      styleSetting = oldStyle;
+      await tester.pump(const Duration(seconds: 6));
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  for (final remove in [false, true]) {
+    final change = remove ? 'removeFromFavorites' : 'moveToFavoriteFolder';
+    _membershipTest('Two checked folder rows complete $change and stay out of overlapping pages', (tester, logic, site, shelf) async {
+      final listReads = site.queries.length;
+      await tester.checkFirstTwo();
+      await tester.favoriteAction(change);
+      if (remove) {
+        await tester.control(find.widgetWithText(TextButton, 'cancel'.tr));
+        expect(shelf.reads, isEmpty);
+        expect(shelf.posts, isEmpty);
+        expect(logic.loadedGalleryCount, 3);
+        await tester.favoriteAction(change);
+      }
+      await tester.commitFavoriteAction(remove);
+      await tester.favoriteReceipt(0, 71, 'success');
+      await tester.favoriteReceipt(1, 74, 'success');
+      await tester.closeFavoriteReceipt();
+      final target = remove ? 'favdel' : '6';
+      expect(shelf.posts, [(71, _normal, target), (74, _normal, target)]);
+      expect(shelf.entries[(71, _normal)], remove ? isNull : (category: 6, note: _note));
+      expect(shelf.entries[(74, _normal)], remove ? isNull : (category: 6, note: 'second note'));
+      expect(logic.visibleGalleries.single.token, _other);
+      expect(logic.loadedGalleryCount, 1);
+      expect(logic.scannedGalleryCount, 3);
+      expect(logic.state.nextGid, '720-4');
+      expect(site.queries.length, listReads);
+      await tester.control(find.text('tapZoneActionNextPage'.tr));
+      await pumpUntil(tester, () => logic.loadedPageCount == 2);
+      expect(site.queries.last, {'favcat': '2', 'next': '720-4'});
+      expect(logic.scannedGalleryCount, 7);
+      expect(logic.visibleGalleries.map((row) => (row.gid, row.token)), [(71, _other), (81, _normal)]);
+      expect(logic.isLoadedRangeComplete, isTrue);
+    });
+  }
+
+  _membershipTest('All favorites keeps a moved row until its removal is verified', (tester, logic, site, shelf) async {
+    final first = logic.visibleGalleries.first;
+    await tester.control(_key('gallery-favorite-card-0-71'));
+    await tester.control(_key('favorite-target-6'));
+    await tester.favoriteReceipt(0, 71, 'success');
+    await tester.closeFavoriteReceipt();
+    expect(logic.visibleGalleries.first, same(first));
+    expect((first.favoriteTagIndex, first.favoriteTagName), (6, 'Shelf 6'));
+    expect(shelf.entries[(71, _normal)], (category: 6, note: _note));
+    await tester.control(_key('gallery-download-select'));
+    await tester.control(_key('gallery-download-row-0-71'));
+    await tester.favoriteAction('removeFromFavorites');
+    shelf.loseNextReceipt = true;
+    await tester.commitFavoriteAction(true);
+    await tester.favoriteReceipt(0, 71, 'favoriteUnverified');
+    expect(shelf.entries[(71, _normal)], isNull);
+    expect(logic.visibleGalleries.first, same(first));
+    expect(first.favoriteTagIndex, 6);
+    final posts = List.of(shelf.posts);
+    await tester.control(find.widgetWithText(TextButton, 'verifyFavoriteStatus'.tr));
+    await tester.favoriteReceipt(0, 71, 'success');
+    await tester.closeFavoriteReceipt();
+    expect(shelf.posts, posts);
+    expect(logic.visibleGalleries.map((row) => (row.gid, row.token)), [(74, _normal), (71, _other)]);
+    expect(logic.isCurrentGalleryAt(0, first), isFalse);
+  }, allFolders: true);
+
+  _membershipTest('A mixed folder batch keeps unverified and unsubmitted rows distinct', (tester, logic, site, shelf) async {
+    site.popup = (request) {
+      if (request.method == 'POST' && request.uri.queryParameters['gid'] == '74') {
+        shelf.loseNextReceipt = true;
+      }
+      return shelf.popup(request);
+    };
+    await tester.checkFirstTwo();
+    await tester.control(_key('gallery-download-row-2-71'));
+    await tester.favoriteAction('moveToFavoriteFolder');
+    await tester.commitFavoriteAction(false);
+    await tester.favoriteReceipt(0, 71, 'success');
+    await tester.favoriteReceipt(1, 74, 'favoriteUnverified');
+    await tester.favoriteReceipt(2, 71, 'galleryNotSubmitted');
+    expect(logic.visibleGalleries.map((row) => (row.gid, row.token)), [(74, _normal), (71, _other)]);
+    await tester.control(find.widgetWithText(TextButton, 'verifyFavoriteStatus'.tr));
+    await tester.favoriteReceipt(1, 74, 'success');
+    await tester.favoriteReceipt(2, 71, 'galleryNotSubmitted');
+    await tester.closeFavoriteReceipt();
+    expect(logic.visibleGalleries.single.token, _other);
+    expect(shelf.posts, [(71, _normal, '6'), (74, _normal, '6')]);
+    expect(shelf.entries[(71, _other)], (category: 2, note: 'different token'));
+  });
+
+  for (final action in ['removeFromFavorites', 'moveToFavoriteFolder', 'chooseFavoriteFolder']) {
+    _membershipTest('A stale folder cannot $action after another client moves the book', (tester, logic, site, shelf) async {
+      final first = logic.visibleGalleries.first;
+      final card = action == 'chooseFavoriteFolder';
+      if (card) {
+        await tester.control(_key('gallery-favorite-card-0-71'));
+      } else {
+        await tester.checkFirstTwo();
+        await tester.favoriteAction(action);
+      }
+      // An independent client writes to the same HTTP shelf while the confirmation is open.
+      final other = FavoriteWriteService(ehRequest);
+      final moved = await pumpOperation(tester, other.change([first.galleryUrl], session: other.currentSession, action: const FavoriteWriteAction.move(5)));
+      expect(moved.items.single.isConfirmed, isTrue);
+      final reads = shelf.reads.length;
+      await tester.commitFavoriteAction(action == 'removeFromFavorites');
+      await pumpUntil(tester, () => _key('favorite-result-0-71').evaluate().isNotEmpty);
+      expect(shelf.entries[(71, _normal)], (category: 5, note: _note));
+      await tester.favoriteReceipt(0, 71, 'favoriteSourceFolderChanged');
+      if (!card) {
+        await tester.favoriteReceipt(1, 74, 'success');
+      }
+      expect(shelf.posts, [(71, _normal, '5'), if (!card) (74, _normal, action == 'removeFromFavorites' ? 'favdel' : '6')]);
+      expect(shelf.reads.skip(reads), [
+        (71, _normal),
+        if (!card) ...[(74, _normal), (74, _normal)]
+      ]);
+      expect(logic.visibleGalleries, contains(first));
+    });
+  }
+
+  _membershipTest('A confirmed change in another view keeps the other checked download', (tester, logic, site, shelf) async {
+    await tester.checkFirstTwo();
+    await tester.control(_key('gallery-download-confirm'));
+    expect(find.byType(EHDownloadDialog), findsOneWidget);
+    final first = logic.visibleGalleries.first;
+    final service = ehRequest.favoriteWrites;
+    final moved = await pumpOperation(tester, service.change([first.galleryUrl], session: service.currentSession, action: const FavoriteWriteAction.move(6)));
+    expect(moved.items.single.isConfirmed, isTrue);
+    expect(logic.loadedGalleryCount, 2);
+    expect(logic.visibleGalleries, isNot(contains(first)));
+    await pumpUntil(tester, () => find.byType(EHDownloadDialog).evaluate().isEmpty && _key('gallery-download-row-0-71').hitTestable().evaluate().isEmpty);
+    final survivor = _key('gallery-download-row-1-74');
+    expect(find.text('downloadSelectedCount'.trParams({'count': '1'})), findsOneWidget);
+    expect(find.descendant(of: survivor, matching: find.byIcon(Icons.check_box, skipOffstage: false), skipOffstage: false), findsOneWidget);
+    await tester.control(_key('gallery-download-confirm'));
+    await tester.control(find.descendant(of: find.byType(EHDownloadDialog), matching: find.text('OK'.tr)));
+    await pumpUntil(tester, () => _key('gallery-download-result-0-74').evaluate().isNotEmpty);
+    final saved = (await pumpOperation(tester, GalleryDao.selectGalleries())).single;
+    expect((saved.gid, saved.galleryUrl), (74, 'https://e-hentai.org/g/74/fixture001/'));
+    expect(site.metadata, [
+      [74]
+    ]);
+  });
+
+  _membershipTest('A replacement query owns rows received while an older write is pending', (tester, logic, site, shelf) async {
+    final old = logic.visibleGalleries.first;
+    final service = ehRequest.favoriteWrites;
+    final hold = shelf.holdPost = Completer<void>();
+    final write = service.change([old.galleryUrl], session: service.currentSession, action: const FavoriteWriteAction.move(6));
+    await pumpUntil(tester, () => shelf.posts.isNotEmpty);
+    await pumpOperation(tester, logic.submitFavoriteKeyword('replacement'));
+    final current = logic.visibleGalleries.first;
+    expect(current, isNot(same(old)));
+    expect(current.galleryUrl.url, old.galleryUrl.url);
+    hold.complete();
+    expect((await pumpOperation(tester, write)).items.single.isConfirmed, isTrue);
+    expect(logic.visibleGalleries.first, same(current));
+    expect(current.favoriteTagIndex, isNull);
+  });
+
+  _membershipTest('A searched folder needs a fresh site listing to restore a removed address', (tester, logic, site, shelf) async {
+    await pumpOperation(tester, logic.submitFavoriteKeyword('coast'));
+    final coast = logic.visibleGalleries.first;
+    final service = ehRequest.favoriteWrites;
+    Future<void> change(GalleryUrl address, FavoriteWriteAction action) async {
+      final result = await pumpOperation(tester, service.change([address], session: service.currentSession, action: action));
+      expect(result.items.single.isConfirmed, isTrue);
+    }
+
+    await change(coast.galleryUrl, const FavoriteWriteAction.move(6));
+    final overlapping = Completer<String>();
+    site.reply = (query) {
+      if (query['next'] == '720-4') {
+        return overlapping.future;
+      }
+      return favoritePageHtml([(71, 'Coast', 'Manga')]);
+    };
+    final pending = logic.loadMore();
+    await pumpUntil(tester, () => site.queries.last['next'] == '720-4');
+    try {
+      await change(coast.galleryUrl, const FavoriteWriteAction.move(2));
+      await change(coast.galleryUrl.copyWith(gid: 88), const FavoriteWriteAction.add(2));
+      expect(logic.visibleGalleries, isNot(contains(coast)));
+    } finally {
+      overlapping.complete(favoritePageHtml([(71, 'Coast', 'Manga')], next: '810-2'));
+      await pumpOperation(tester, pending);
+    }
+    expect(logic.visibleGalleries, isNot(contains(coast)));
+    await pumpOperation(tester, logic.loadMore());
+    expect(site.queries.last, {'favcat': '2', 'f_search': 'coast', 'next': '810-2'});
+    expect(logic.visibleGalleries, contains(coast));
+    expect(coast.favoriteTagIndex, 2);
+    expect(logic.visibleGalleries.map((row) => row.gid), isNot(contains(88)));
+  });
+
   test('favorite actions and outcomes are translated in every supported locale', () {
     final strings = LocaleText().keys;
     expect(strings.length, 6);
@@ -168,6 +471,7 @@ void main() {
         'favoriteInOtherFolder',
         'notInFavorites',
         'favoriteStateChanged',
+        'favoriteSourceFolderChanged',
         'favoriteAccessDenied',
         'favoriteQuotaReached',
         'favoriteRateLimited',
@@ -625,6 +929,19 @@ void main() {
         expect(shelf.entries[(71, _normal)], (category: 6, note: _note));
         expect(favoriteSetting.favoriteCounts, shelf.counts);
         expect(site.details, isEmpty);
+        // A saved search can use the favorites endpoint from the regular search screen.
+        final folderSearch = SearchConfig(searchType: SearchType.favorite, searchFavoriteCategoryIndex: 2, keyword: 'notebook');
+        await pumpOperation(tester, newSearch(rewriteSearchConfig: folderSearch, savedSearchName: 'Shelf notebooks', forceNewRoute: true));
+        await pumpUntil(tester, () => site.queries.last['favcat'] == '2' && button(0, 71).hitTestable().evaluate().isNotEmpty);
+        final beforeStale = shelf.reads.length;
+        await click(button(0, 71).hitTestable());
+        await click(key('favorite-target-8'));
+        await results();
+        expect(shelf.posts.length, 7);
+        expect(shelf.entries[(71, _normal)], (category: 6, note: _note));
+        expect(shelf.reads.skip(beforeStale), [(71, _normal)]);
+        status(0, 71, 'favoriteSourceFolderChanged');
+        await closeResult();
         expect(tester.takeException(), isNull);
       } finally {
         shelf.holdRead?.complete();

@@ -774,6 +774,7 @@ class en_US {
       'favoriteInOtherFolder': 'Already in another folder',
       'notInFavorites': 'Not in favorites',
       'favoriteStateChanged': 'The folder or note changed.',
+      'favoriteSourceFolderChanged': 'This gallery is no longer in the selected folder. No change was submitted.',
       'favoriteAccessDenied': 'The site denied access.',
       'favoriteQuotaReached': 'Favorite quota reached',
       'favoriteRateLimited': 'The site limited requests.',

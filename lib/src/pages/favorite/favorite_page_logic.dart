@@ -17,6 +17,7 @@ import '../../enum/config_enum.dart';
 import '../../exception/eh_site_exception.dart';
 import '../../model/gallery.dart';
 import '../../model/search_config.dart';
+import '../../service/favorite_write_service.dart';
 import '../../service/local_config_service.dart';
 import '../../service/log.dart';
 import '../../setting/user_setting.dart';
@@ -45,6 +46,15 @@ class FavoritePageLogic extends BasePageLogic {
   final FavoritePageState state = FavoritePageState();
 
   Worker? _sessionWorker;
+  StreamSubscription<FavoriteGalleryChange>? _favoriteChanges;
+  int _ignoreOperationsThrough = 0;
+  final _loadedByAddress = <String, Gallery>{};
+  final _confirmed = <String, FavoriteWriteItem>{};
+  final _changedDuringPage = <String>{};
+  // Keep the original site slots for cursors, duplicate pages and checked-row snapshots.
+  final _excluded = Set<Gallery>.identity();
+  int _membershipRevision = 0;
+
   // Both home layouts edit this draft while sharing the same committed query.
   TextEditingController? _keywordInput;
   Future<void>? _settlingSiteSort;
@@ -60,9 +70,12 @@ class FavoritePageLogic extends BasePageLogic {
   ({List<Gallery> rows, Map<Gallery, int> positions})? _projection;
   List<Gallery>? _randomCandidates;
 
+  @override
+  int get galleryMembershipRevision => _membershipRevision;
+
   int get loadedPageCount => _loadedPageCount;
   int get scannedGalleryCount => _scannedGalleryCount;
-  int get loadedGalleryCount => state.galleries.length;
+  int get loadedGalleryCount => state.galleries.length - _excluded.length;
   bool get hasPreviousPage => loadedPageCount > 0 && state.prevGid != null;
   bool get hasNextPage => loadedPageCount > 0 && state.nextGid != null;
   bool get isLoadedRangeComplete => loadedPageCount > 0 && !hasPreviousPage && !hasNextPage;
@@ -71,13 +84,17 @@ class FavoritePageLogic extends BasePageLogic {
   bool get sortLoadedByTitle => _sortLoadedByTitle;
   TextEditingController get keywordInput => _keywordInput ??= TextEditingController(text: state.searchConfig.keyword);
 
-  bool get _usesProjection => localGalleryCategory != null || sortLoadedByTitle;
+  bool get _usesProjection => localGalleryCategory != null || sortLoadedByTitle || _excluded.isNotEmpty;
 
   /// A gesture can continue only the same ready, site-ordered range it started on.
-  int? get scrollPagingRevision =>
-      !_usesProjection && hasNextPage && state.galleries.isNotEmpty && state.loadingState == LoadingState.idle && state.refreshState != LoadingState.loading
-          ? _viewRevision
-          : null;
+  int? get scrollPagingRevision => localGalleryCategory == null &&
+          !sortLoadedByTitle &&
+          hasNextPage &&
+          loadedGalleryCount > 0 &&
+          state.loadingState == LoadingState.idle &&
+          state.refreshState != LoadingState.loading
+      ? _viewRevision
+      : null;
 
   @override
   List<Gallery> get visibleGalleries => _usesProjection ? _visibleProjection.rows : super.visibleGalleries;
@@ -90,7 +107,7 @@ class FavoritePageLogic extends BasePageLogic {
     final loaded = state.galleries;
     for (int index = 0; index < loaded.length; index++) {
       final row = loaded[index];
-      if (localGalleryCategory == null || row.category == localGalleryCategory) {
+      if (!_excluded.contains(row) && (localGalleryCategory == null || row.category == localGalleryCategory)) {
         positions[row] = state.firstGalleryIndex + index;
         rows.add(row);
       }
@@ -114,7 +131,7 @@ class FavoritePageLogic extends BasePageLogic {
 
   @override
   bool isCurrentGalleryAt(int position, Gallery row) =>
-      (localGalleryCategory == null || row.category == localGalleryCategory) && super.isCurrentGalleryAt(position, row);
+      !_excluded.contains(row) && (localGalleryCategory == null || row.category == localGalleryCategory) && super.isCurrentGalleryAt(position, row);
 
   List<Gallery> get _openableGalleries => _randomCandidates ??= visibleGalleries.where((row) => !row.blockedByLocalRules).toList(growable: false);
 
@@ -169,6 +186,8 @@ class FavoritePageLogic extends BasePageLogic {
   @override
   Future<void> onInit() async {
     if (UIConfig.isMacOS) {
+      _ignoreOperationsThrough = ehRequest.favoriteWrites.lastStartedOperation;
+      _favoriteChanges = ehRequest.favoriteWrites.changes.listen(_onFavoriteChange);
       _sessionWorker = ever(ehRequest.favoriteSessionRevision, (_) {
         _showKeyword(state.searchConfig.keyword);
         _settlingSiteSort = null;
@@ -195,10 +214,46 @@ class FavoritePageLogic extends BasePageLogic {
 
   @override
   void onClose() {
+    unawaited(_favoriteChanges?.cancel());
     _sessionWorker?.dispose();
     _keywordInput?.dispose();
     _keywordInput = null;
     super.onClose();
+  }
+
+  bool _belongsToFolder(FavoriteWriteItem item) => item.category != null && (listedFavoriteFolder == null || item.category == listedFavoriteFolder);
+
+  void _onFavoriteChange(FavoriteGalleryChange change) {
+    final item = change.item;
+    if (isClosed ||
+        !item.isConfirmed ||
+        change.operation <= _ignoreOperationsThrough ||
+        change.session != ehRequest.favoriteSession ||
+        change.session.isEH != item.gallery.isEH) {
+      return;
+    }
+    final address = item.gallery.url;
+    _confirmed[address] = item;
+    if (state.loadingState == LoadingState.loading || state.refreshState == LoadingState.loading) {
+      _changedDuringPage.add(address);
+    }
+    final row = _loadedByAddress[address];
+    if (row != null && row.galleryUrl.url == address && _applyFavorite(row, item)) {
+      updateSafely();
+    }
+  }
+
+  bool _applyFavorite(Gallery row, FavoriteWriteItem item, {bool listedBySite = false}) {
+    final changed = row.favoriteTagIndex != item.category || row.favoriteTagName != item.categoryName;
+    row.favoriteTagIndex = item.category;
+    row.favoriteTagName = item.categoryName;
+    // Restoring a row to a keyword/tag query requires another listing from the site.
+    final membershipChanged = _belongsToFolder(item) ? listedBySite && _excluded.remove(row) : _excluded.add(row);
+    if (membershipChanged) {
+      _membershipRevision++;
+      _invalidateLocalView();
+    }
+    return changed || membershipChanged;
   }
 
   void _showKeyword(String? keyword) {
@@ -256,8 +311,20 @@ class FavoritePageLogic extends BasePageLogic {
   }
 
   @override
+  int replaceGalleryResultSource() {
+    if (UIConfig.isMacOS) {
+      _ignoreOperationsThrough = ehRequest.favoriteWrites.lastStartedOperation;
+      _confirmed.clear();
+      _changedDuringPage.clear();
+    }
+    return super.replaceGalleryResultSource();
+  }
+
+  @override
   int clearGalleryResults() {
     final generation = super.clearGalleryResults();
+    _loadedByAddress.clear();
+    _excluded.clear();
     _loadedPageCount = 0;
     _scannedGalleryCount = 0;
     _dateJump = null;
@@ -270,15 +337,31 @@ class FavoritePageLogic extends BasePageLogic {
   }
 
   @override
-  void didLoadGalleryPage(GalleryPageInfo page, {required bool replacesResults}) {
+  void didLoadGalleryPage(GalleryPageInfo page, List<Gallery> added, {required bool replacesResults}) {
+    super.didLoadGalleryPage(page, added, replacesResults: replacesResults);
     if (!UIConfig.isMacOS) {
       return;
     }
     if (replacesResults || loadedPageCount == 0) {
+      _loadedByAddress.clear();
+      _excluded.clear();
       _loadedPageCount = 0;
       _scannedGalleryCount = 0;
       _compareTitles = null;
       state.prevGid = page.prevGid;
+    }
+    for (final row in added) {
+      _loadedByAddress[row.galleryUrl.url] = row;
+    }
+    if (_confirmed.isNotEmpty) {
+      for (final received in page.galleries) {
+        final address = received.galleryUrl.url;
+        final item = _confirmed[address];
+        final row = _loadedByAddress[address];
+        if (item != null && row != null && row.galleryUrl.url == address) {
+          _applyFavorite(row, item, listedBySite: !_changedDuringPage.contains(address));
+        }
+      }
     }
     _loadedPageCount++;
     _scannedGalleryCount += page.galleries.length;
@@ -293,14 +376,12 @@ class FavoritePageLogic extends BasePageLogic {
       return super.postHandleNewGalleries(galleries, cleanDuplicate: cleanDuplicate);
     }
     // Page counts use the received rows. The view collapses repeated addresses.
-    final seen = <String>{
-      if (cleanDuplicate)
-        for (final row in state.galleries) row.galleryUrl.url
-    };
-    return super.postHandleNewGalleries([
-      for (final row in galleries)
-        if (seen.add(row.galleryUrl.url)) row
-    ], cleanDuplicate: false);
+    final seen = <String>{};
+    final unique = galleries.where((row) {
+      final address = row.galleryUrl.url;
+      return (!cleanDuplicate || !_loadedByAddress.containsKey(address)) && seen.add(address);
+    }).toList();
+    return super.postHandleNewGalleries(unique, cleanDuplicate: false);
   }
 
   @override
@@ -317,6 +398,7 @@ class FavoritePageLogic extends BasePageLogic {
     if (!acceptsResultGeneration(generation)) {
       throw StateError('Favorites query was replaced');
     }
+    _changedDuringPage.clear();
     return getGalleryPageForConfig(state.searchConfig, prevGid: prevGid, nextGid: nextGid, seek: seek);
   }
 

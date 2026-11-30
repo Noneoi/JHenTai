@@ -774,6 +774,7 @@ class ko_KR {
       'favoriteInOtherFolder': '이미 다른 폴더에 있음',
       'notInFavorites': '즐겨찾기에 없음',
       'favoriteStateChanged': '폴더 또는 메모가 변경되었습니다.',
+      'favoriteSourceFolderChanged': '이 갤러리는 더 이상 선택한 폴더에 없습니다. 변경 사항을 전송하지 않았습니다.',
       'favoriteAccessDenied': '사이트에서 접근을 거부했습니다.',
       'favoriteQuotaReached': '즐겨찾기 한도에 도달했습니다.',
       'favoriteRateLimited': '사이트에서 요청 횟수를 제한했습니다.',

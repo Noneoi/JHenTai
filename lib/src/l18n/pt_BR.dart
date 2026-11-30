@@ -775,6 +775,7 @@ class pt_BR {
       'favoriteInOtherFolder': 'Já está em outra pasta',
       'notInFavorites': 'Fora dos favoritos',
       'favoriteStateChanged': 'A pasta ou a nota mudou.',
+      'favoriteSourceFolderChanged': 'Esta galeria não está mais na pasta selecionada. A alteração não foi enviada.',
       'favoriteAccessDenied': 'O site negou o acesso.',
       'favoriteQuotaReached': 'Limite de favoritos atingido',
       'favoriteRateLimited': 'O site limitou a frequência das solicitações.',

@@ -15,19 +15,21 @@ enum _FavoriteAction { add, move, setCategory, remove }
 typedef FavoriteNoteEdit = ({String original, String replacement});
 
 class FavoriteWriteAction {
-  const FavoriteWriteAction.add(int category) : this._(_FavoriteAction.add, category);
-  const FavoriteWriteAction.move(int category) : this._(_FavoriteAction.move, category);
-  const FavoriteWriteAction.setCategory(int category, {FavoriteNoteEdit? noteEdit})
-      : this._(_FavoriteAction.setCategory, category, noteEdit: noteEdit);
+  const FavoriteWriteAction.add(int category, {int? expectedCategory}) : this._(_FavoriteAction.add, category, expectedCategory: expectedCategory);
+  const FavoriteWriteAction.move(int category, {int? expectedCategory}) : this._(_FavoriteAction.move, category, expectedCategory: expectedCategory);
+  const FavoriteWriteAction.setCategory(int category, {int? expectedCategory, FavoriteNoteEdit? noteEdit})
+      : this._(_FavoriteAction.setCategory, category, expectedCategory: expectedCategory, noteEdit: noteEdit);
   const FavoriteWriteAction.remove({required bool confirmed, int? expectedCategory})
-      : this._(_FavoriteAction.remove, expectedCategory, confirmed: confirmed);
+      : this._(_FavoriteAction.remove, null, expectedCategory: expectedCategory, confirmed: confirmed);
 
-  const FavoriteWriteAction._(this._kind, this._category, {bool confirmed = true, FavoriteNoteEdit? noteEdit})
-      : _confirmed = confirmed,
+  const FavoriteWriteAction._(this._kind, this._category, {int? expectedCategory, bool confirmed = true, FavoriteNoteEdit? noteEdit})
+      : _expectedCategory = expectedCategory,
+        _confirmed = confirmed,
         _noteEdit = noteEdit;
 
   final _FavoriteAction _kind;
   final int? _category;
+  final int? _expectedCategory;
   final bool _confirmed;
   final FavoriteNoteEdit? _noteEdit;
 }
@@ -68,7 +70,7 @@ class FavoriteWriteResult {
   DateTime? get retryAfter => items.where((item) => item.retryAfter != null).firstOrNull?.retryAfter;
 }
 
-typedef FavoriteGalleryChange = ({FavoriteSession session, FavoriteWriteItem item});
+typedef FavoriteGalleryChange = ({FavoriteSession session, int operation, FavoriteWriteItem item});
 
 class FavoriteWriteService {
   FavoriteWriteService(this._request);
@@ -79,6 +81,7 @@ class FavoriteWriteService {
   final _changes = StreamController<FavoriteGalleryChange>.broadcast(sync: true);
   final _pending = <String, _FavoriteAttempt>{};
   Future<void> _tail = Future.value();
+  int _lastStartedOperation = 0;
   int _stopRevision = 0;
   FavoriteSession? _stoppedSession;
   ({FavoriteWriteIssue? issue, DateTime? retryAfter})? _stop;
@@ -86,6 +89,9 @@ class FavoriteWriteService {
   Future<void>? _countsRefresh;
 
   FavoriteSession? get currentSession => _request.favoriteSession;
+
+  /// A replacement view can ignore changes from operations already in flight or queued.
+  int get lastStartedOperation => _lastStartedOperation;
 
   /// Confirmed item changes and confirmations for already-current items.
   /// Consumers should match the captured session and the full gallery URL.
@@ -122,10 +128,11 @@ class FavoriteWriteService {
     if (!action._confirmed) {
       return Future.value(_skipAll(galleries, FavoriteWriteIssue.confirmationRequired));
     }
-    if (action._category case final category? when category < 0 || category > 9) {
+    if ([action._category, action._expectedCategory].any((category) => category != null && (category < 0 || category > 9))) {
       return Future.value(_skipAll(galleries, FavoriteWriteIssue.invalidCategory));
     }
     final revision = _stopRevision;
+    final operation = ++_lastStartedOperation;
     return _enqueue(() async {
       final items = <FavoriteWriteItem>[];
       final seen = <String>{};
@@ -138,7 +145,7 @@ class FavoriteWriteService {
         } else if (!seen.add(gallery.url)) {
           item = FavoriteWriteItem._(gallery, FavoriteWriteStatus.notSubmitted, issue: FavoriteWriteIssue.duplicate);
         } else {
-          item = await _changeOne(session!, gallery, action, cancelToken, canStart);
+          item = await _changeOne(session!, gallery, action, cancelToken, canStart, operation);
           if (currentSession == session && _shouldStop(item)) {
             _stoppedSession = session;
             _stop = (issue: item.issue, retryAfter: item.retryAfter);
@@ -160,20 +167,22 @@ class FavoriteWriteService {
   Future<FavoriteWriteItem> verify(
     FavoriteWriteItem item, {
     CancelToken? cancelToken,
-  }) =>
-      _enqueue(() async {
-        final attempt = item._attempt;
-        if (attempt == null) {
-          return item;
-        }
-        if (currentSession != attempt.session) {
-          return _issue(item.gallery, FavoriteWriteStatus.unknown, FavoriteWriteIssue.sessionChanged);
-        }
-        if (!identical(_pending[item.gallery.url], attempt)) {
-          return attempt.resolved ?? item;
-        }
-        return _verify(attempt, cancelToken: cancelToken, explicit: true);
-      });
+  }) {
+    final operation = ++_lastStartedOperation;
+    return _enqueue(() async {
+      final attempt = item._attempt;
+      if (attempt == null) {
+        return item;
+      }
+      if (currentSession != attempt.session) {
+        return _issue(item.gallery, FavoriteWriteStatus.unknown, FavoriteWriteIssue.sessionChanged);
+      }
+      if (!identical(_pending[item.gallery.url], attempt)) {
+        return attempt.resolved ?? item;
+      }
+      return _verify(attempt, operation, cancelToken: cancelToken, explicit: true);
+    });
+  }
 
   Future<void> refreshCounts(FavoriteSession session) {
     if (_refreshingSession == session) {
@@ -224,6 +233,7 @@ class FavoriteWriteService {
     FavoriteWriteAction action,
     CancelToken? token,
     bool Function()? canStart,
+    int operation,
   ) async {
     if (_pending[gallery.url] case final attempt?) {
       return FavoriteWriteItem._(gallery, FavoriteWriteStatus.notSubmitted, issue: FavoriteWriteIssue.needsVerification, attempt: attempt);
@@ -239,16 +249,16 @@ class FavoriteWriteService {
       return _issue(gallery, FavoriteWriteStatus.notSubmitted, issue);
     }
 
+    if (action._expectedCategory != null && previous.category != action._expectedCategory) {
+      return _issue(gallery, FavoriteWriteStatus.rejected, FavoriteWriteIssue.stateChanged);
+    }
     final removing = action._kind == _FavoriteAction.remove;
-    final targetCategory = removing ? null : action._category;
+    final targetCategory = action._category;
     final edit = action._noteEdit;
     final FavoriteWriteIssue? refusal = switch (action._kind) {
       _FavoriteAction.add when previous.category != null && previous.category != targetCategory => FavoriteWriteIssue.alreadyFavorited,
       _FavoriteAction.move when previous.category == null => FavoriteWriteIssue.notFavorited,
-      _FavoriteAction.remove when previous.category != null && action._category != null && previous.category != action._category =>
-        FavoriteWriteIssue.stateChanged,
-      _FavoriteAction.setCategory when edit != null && previous.note != edit.original && previous.note != edit.replacement =>
-        FavoriteWriteIssue.stateChanged,
+      _FavoriteAction.setCategory when edit != null && previous.note != edit.original && previous.note != edit.replacement => FavoriteWriteIssue.stateChanged,
       _ => null,
     };
     if (refusal != null) {
@@ -256,7 +266,7 @@ class FavoriteWriteService {
     }
     final target = FavoritePopupValue(targetCategory, removing ? '' : edit?.replacement ?? previous.note);
     if (target.matches(previous)) {
-      return _publish(session, gallery, FavoriteWriteStatus.unchanged, target.category);
+      return _publish(session, operation, gallery, FavoriteWriteStatus.unchanged, target.category);
     }
 
     // The popup accepts a category and note without a version precondition.
@@ -290,10 +300,10 @@ class FavoriteWriteService {
           break;
       }
     }
-    return _verify(attempt);
+    return _verify(attempt, operation);
   }
 
-  Future<FavoriteWriteItem> _verify(_FavoriteAttempt attempt, {CancelToken? cancelToken, bool explicit = false}) async {
+  Future<FavoriteWriteItem> _verify(_FavoriteAttempt attempt, int operation, {CancelToken? cancelToken, bool explicit = false}) async {
     final FavoritePopupValue current;
     try {
       current = await _request.readFavoritePopup(attempt.session, attempt.gallery, cancelToken: cancelToken);
@@ -310,13 +320,14 @@ class FavoriteWriteService {
       }
       return _unknown(attempt, const FavoriteRequestFailure(FavoriteWriteIssue.stateChanged));
     }
-    final result = await _publish(attempt.session, attempt.gallery, FavoriteWriteStatus.applied, current.category, attempt: attempt);
+    final result = await _publish(attempt.session, operation, attempt.gallery, FavoriteWriteStatus.applied, current.category, attempt: attempt);
     _pending.remove(attempt.gallery.url);
     return attempt.resolved = result;
   }
 
   Future<FavoriteWriteItem> _publish(
     FavoriteSession session,
+    int operation,
     GalleryUrl gallery,
     FavoriteWriteStatus status,
     int? category, {
@@ -352,7 +363,7 @@ class FavoriteWriteService {
       category: category,
       categoryName: category == null ? null : favoriteSetting.favoriteTagNames.elementAtOrNull(category),
     );
-    _changes.add((session: session, item: item));
+    _changes.add((session: session, operation: operation, item: item));
     return item;
   }
 
