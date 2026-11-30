@@ -52,6 +52,7 @@ class FavoritePageLogic extends BasePageLogic {
   _DateJump? _dateJump;
   int _loadedPageCount = 0;
   int _scannedGalleryCount = 0;
+  int _viewRevision = 0;
 
   String? _localGalleryCategory;
   bool _sortLoadedByTitle = false;
@@ -71,6 +72,12 @@ class FavoritePageLogic extends BasePageLogic {
   TextEditingController get keywordInput => _keywordInput ??= TextEditingController(text: state.searchConfig.keyword);
 
   bool get _usesProjection => localGalleryCategory != null || sortLoadedByTitle;
+
+  /// A gesture can continue only the same ready, site-ordered range it started on.
+  int? get scrollPagingRevision =>
+      !_usesProjection && hasNextPage && state.galleries.isNotEmpty && state.loadingState == LoadingState.idle && state.refreshState != LoadingState.loading
+          ? _viewRevision
+          : null;
 
   @override
   List<Gallery> get visibleGalleries => _usesProjection ? _visibleProjection.rows : super.visibleGalleries;
@@ -147,6 +154,7 @@ class FavoritePageLogic extends BasePageLogic {
   }
 
   void _invalidateLocalView() {
+    _viewRevision++;
     _projection = null;
     _randomCandidates = null;
   }

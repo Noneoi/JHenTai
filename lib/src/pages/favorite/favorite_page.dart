@@ -72,7 +72,7 @@ class FavoritePage extends BasePage<FavoritePageLogic, FavoritePageState> {
     if (!UIConfig.isMacOS) {
       return super.buildGalleryResults(context, decorateCard: decorateCard);
     }
-    return buildScrollView([
+    final scrollView = buildScrollView([
       buildPullDownIndicator(),
       if (userSetting.hasLoggedIn()) SliverToBoxAdapter(child: MacFavoriteLoadedTools(logic: logic)),
       if (logic.visibleGalleries.isNotEmpty) Obx(() => buildGallerySliver(context, logic.visibleGalleries, null, decorateCard: decorateCard)),
@@ -85,6 +85,7 @@ class FavoritePage extends BasePage<FavoritePageLogic, FavoritePageState> {
         ),
       ),
     ]);
+    return MacFavoriteScrollPaging(logic: logic, child: scrollView);
   }
 
   @override

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/gestures.dart';
@@ -113,8 +114,18 @@ void main() {
       addTearDown(site.close);
       var published = false;
       var rejectPage = true;
+      final nextShelfPage = Completer<String>();
       String page(List<(int, String, String)> rows, {String? prev, String? next}) => favoritePageHtml(rows, prev: prev, next: next, published: published);
       site.reply = (query) {
+        if (query.isEmpty) {
+          return page([for (int i = 0; i < 48; i++) (1000 + i, 'Shelf volume $i', 'Manga')], next: '1048-1');
+        }
+        if (query['next'] == '1048-1') {
+          return nextShelfPage.future;
+        }
+        if (query['next'] == '1124-2') {
+          return page([(1124, 'Shelf continuation', 'Non-H')]);
+        }
         if (query['inline_set'] == 'fs_p') {
           published = true;
           return page([]);
@@ -201,12 +212,36 @@ void main() {
       }
 
       final field = find.byKey(const ValueKey('favorite-query'));
+      late final titleOrder = find.widgetWithText(FilterChip, 'favoriteTitleOrder'.tr, skipOffstage: false);
       Finder randomButton() => find.widgetWithIcon(IconButton, Icons.shuffle);
       Finder card(int gid) => find.byWidgetPredicate((w) => w is EHGalleryListCard && w.gallery.gid == gid, skipOffstage: false);
       Finder selectedRow(int position, int gid) => find.byKey(ValueKey('gallery-download-row-$position-$gid'), skipOffstage: false);
       Finder checkmark(Finder row) => find.descendant(of: row, matching: find.byIcon(Icons.check_box, skipOffstage: false), skipOffstage: false);
       final expected = <Map<String, String>>[];
       late FavoritePageLogic logic;
+      final shelfList = find.descendant(of: find.byType(FavoritePage), matching: find.byType(CustomScrollView));
+      Future<void> wheel(double delta) => tester.sendEventToBinding(
+            PointerScrollEvent(kind: PointerDeviceKind.mouse, position: tester.getCenter(shelfList), scrollDelta: Offset(0, delta)),
+          );
+
+      Future<void> scrollDown() async {
+        if (wide) {
+          await wheel(640);
+        } else {
+          await tester.drag(shelfList, const Offset(0, -360));
+        }
+        await frames();
+      }
+
+      Future<void> scrollToEnd() async {
+        final position = logic.state.scrollController.position;
+        expect(position.extentAfter, greaterThan(3 * position.viewportDimension));
+        for (int i = 0; i < 64 && position.extentAfter > 1; i++) {
+          await scrollDown();
+        }
+        expect(position.extentAfter, lessThanOrEqualTo(1));
+      }
+
       Future<void> received(List<Map<String, String>> requests, int pages) async {
         expected.addAll(requests);
         await pumpUntil(
@@ -270,6 +305,60 @@ void main() {
         expect(find.byType(FavoritePage), findsOneWidget);
         logic = Get.find<FavoritePageLogic>();
         await received([{}], 1);
+
+        tester.view.physicalSize = Size(width, 7600);
+        await frames();
+        expect(logic.state.scrollController.position.maxScrollExtent, 0);
+        await received([], 1);
+        tester.view.physicalSize = Size(width, 800);
+        await frames();
+        await tap(titleOrder);
+        await scrollToEnd();
+        await received([], 1);
+        await tap(titleOrder);
+        if (wide) {
+          // Leaving the tab cancels paging even if its wheel animation finishes after returning.
+          final position = logic.state.scrollController.position;
+          for (int i = 0; i < 16 && position.extentAfter > 500; i++) {
+            await wheel(position.extentAfter / 12);
+            await frames();
+          }
+          await wheel(position.extentAfter / 3);
+          expect(position.extentAfter, greaterThan(1));
+          expect(position.isScrollingNotifier.value, isTrue);
+          await tester.tap(find.widgetWithIcon(IconButton, Icons.history_outlined), kind: PointerDeviceKind.mouse);
+          await tester.pump();
+          expect(find.byType(FavoritePage), findsNothing);
+          await tester.tap(find.widgetWithIcon(IconButton, Icons.favorite_outline), kind: PointerDeviceKind.mouse);
+          await frames();
+          expect(position.extentAfter, lessThanOrEqualTo(1));
+          await received([], 1);
+          await wheel(-position.pixels);
+          await frames();
+        } else {
+          await tap(find.byKey(const ValueKey('gallery-download-select')));
+          await tap(selectedRow(0, 1000));
+        }
+        await scrollToEnd();
+        await pumpUntil(tester, () => site.queries.length == 2);
+        expect(site.queries.last, {'next': '1048-1'});
+        await scrollDown();
+        await scrollDown();
+        expect(site.queries, [{}, {'next': '1048-1'}]);
+        nextShelfPage.complete(page([], next: '1124-2'));
+        await received([{'next': '1048-1'}], 2);
+        await tester.pump(const Duration(seconds: 5));
+        await received([], 2);
+        await tap(find.text('tapZoneActionNextPage'.tr));
+        await received([{'next': '1124-2'}], 3);
+        if (!wide) {
+          await tap(find.byKey(const ValueKey('gallery-manage-favorites')));
+          await tap(find.widgetWithText(ListTile, 'removeFromFavorites'.tr));
+          final chosen = find.widgetWithText(ListTile, 'https://e-hentai.org/g/1000/fixture001/');
+          expect(find.descendant(of: chosen, matching: find.text('Shelf volume 0')), findsOneWidget);
+          await tap(find.widgetWithText(TextButton, 'cancel'.tr));
+        }
+
         await folder(3, addTag: true);
         await received([_folder], 1);
         expect(find.text(_tag), findsOneWidget);
@@ -288,7 +377,6 @@ void main() {
         await received([_search], 1);
         expect(logic.state.favoriteSortOrder, FavoriteSortOrder.publishedTime);
         range(1, 3, 3);
-        final titleOrder = find.widgetWithText(FilterChip, 'favoriteTitleOrder'.tr);
         await tap(titleOrder);
         expect(tester.getTopLeft(card(802)).dy, lessThan(tester.getTopLeft(card(803)).dy));
         expect(tester.getTopLeft(card(803)).dy, lessThan(tester.getTopLeft(card(801)).dy));
@@ -407,6 +495,9 @@ void main() {
         expect(site.details.map((gallery) => gallery.gid), [801, 805, 906]);
         expect(tester.takeException(), isNull);
       } finally {
+        if (!nextShelfPage.isCompleted) {
+          nextShelfPage.complete(page([]));
+        }
         await tester.pumpWidget(const SizedBox.shrink());
         await pumpOperation(tester, site.close());
         await pumpOperation(tester, fixture.close());
