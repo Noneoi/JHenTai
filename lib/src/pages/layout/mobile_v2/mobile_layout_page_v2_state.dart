@@ -5,6 +5,7 @@ import 'package:jhentai/src/pages/gallery/dashboard/dashboard_page_logic.dart';
 import 'package:jhentai/src/pages/gallery/dashboard/simple/simple_dashboard_page_logic.dart';
 import 'package:jhentai/src/pages/search/mobile_v2/search_page_mobile_v2.dart';
 
+import '../../../config/ui_config.dart';
 import '../../../mixin/double_tap_to_refresh_state_mixin.dart';
 import '../../../model/tab_bar_icon.dart';
 import '../../../routes/routes.dart';
@@ -20,6 +21,7 @@ import '../../popular/popular_page.dart';
 import '../../popular/popular_page_logic.dart';
 import '../../ranklist/ranklist_page.dart';
 import '../../ranklist/ranklist_page_logic.dart';
+import '../../read_later/read_later_page.dart';
 import '../../setting/setting_page.dart';
 import '../../watched/watched_page.dart';
 import '../../watched/watched_page_logic.dart';
@@ -110,6 +112,7 @@ class MobileLayoutPageV2State with DoubleTapToRefreshStateMixin {
         scrollController: () => Get.find<FavoritePageLogic>().scroll2TopState.scrollController,
         shouldRender: false,
       ),
+      if (UIConfig.isMacOS) ReadLaterPage.shortcut,
       TabBarIcon(
         name: TabBarIconNameEnum.watched,
         routeName: Routes.watched,

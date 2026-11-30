@@ -67,6 +67,7 @@ import '../../service/gallery_download/download_path_resolver.dart';
 import '../../service/gallery_download/gallery_download_service.dart';
 import '../../service/local_block_rule_service.dart';
 import '../../service/local_config_service.dart';
+import '../../service/read_later_service.dart';
 import '../../service/storage_service.dart';
 import '../../setting/read_setting.dart';
 import '../../setting/site_setting.dart';
@@ -98,6 +99,12 @@ class DetailsPageArgument {
   String toString() {
     return 'DetailsPageArgument{galleryUrl: $galleryUrl, gallery: $gallery, detailsPageInfo: $detailsPageInfo}';
   }
+}
+
+class ReadLaterDetailsPageArgument extends DetailsPageArgument {
+  final ReadLaterEntry entry;
+
+  ReadLaterDetailsPageArgument(this.entry) : super(galleryUrl: entry.galleryUrl);
 }
 
 typedef LinkedGalleryPage = ({
@@ -148,8 +155,13 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
   DetailsPageLogic.preview();
 
   ModalRoute<dynamic>? _route;
+  ReadLaterEntry? _readLaterEntry;
+  CancelToken? _readLaterLoad;
+  Future<void>? _readLaterWrite;
   GalleryDownloadInfo? _retainedDownload;
   int _readRequest = 0;
+
+  bool get openedFromReadLater => _readLaterEntry != null;
 
   void cancelPendingRead() => _readRequest++;
 
@@ -164,6 +176,10 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
     state.gallery = argument.gallery;
     state.galleryDetails = argument.detailsPageInfo?.galleryDetails;
     state.apikey = argument.detailsPageInfo?.apikey;
+    if (argument is ReadLaterDetailsPageArgument) {
+      _readLaterEntry = argument.entry;
+      _readLaterLoad = CancelToken();
+    }
   }
 
   @override
@@ -223,21 +239,56 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
 
   @override
   void onClose() {
+    _readLaterLoad?.cancel();
     _retainedDownload?.releaseImages(owner: runtimeType.toString());
     super.onClose();
     _stack.remove(this);
   }
 
   String get mainTitleText {
-    if (state.gallery?.title != null) {
-      return state.gallery!.title;
+    final title = state.gallery?.title;
+    if (title != null) {
+      return title;
     }
 
+    final details = state.galleryDetails;
+    final metadata = state.galleryMetadata;
+    final fallback = _readLaterEntry?.title ?? '';
     if (SiteSetting.preferJapaneseTitle.isTrue) {
-      return state.galleryDetails?.japaneseTitle ?? state.galleryDetails?.rawTitle ?? state.galleryMetadata?.japaneseTitle ?? state.galleryMetadata?.title ?? '';
-    } else {
-      return state.galleryDetails?.rawTitle ?? state.galleryDetails?.japaneseTitle ?? state.galleryMetadata?.title ?? state.galleryMetadata?.japaneseTitle ?? '';
+      return details?.japaneseTitle ?? details?.rawTitle ?? metadata?.japaneseTitle ?? metadata?.title ?? fallback;
     }
+    return details?.rawTitle ?? details?.japaneseTitle ?? metadata?.title ?? metadata?.japaneseTitle ?? fallback;
+  }
+
+  Future<bool> isSavedForLater(String url) async {
+    await _readLaterWrite;
+    return readLaterService.contains(url);
+  }
+
+  void changeReadLater(String url, String title, {required bool save}) {
+    final route = _route;
+    if (_readLaterWrite != null || route == null || !isRouteVisible(route) || state.galleryUrl.url != url) {
+      return;
+    }
+
+    Future<void> write() async {
+      String feedback;
+      try {
+        if (save) {
+          await readLaterService.add(galleryUrl: url, title: title);
+        } else {
+          await readLaterService.remove(url);
+        }
+        feedback = save ? 'inReadLater' : 'notInReadLater';
+      } catch (_) {
+        feedback = 'readLaterUpdateFailed';
+      }
+      if (!isClosed && isRouteVisible(route) && state.galleryUrl.url == url) {
+        toast(feedback.tr);
+      }
+    }
+
+    _readLaterWrite = write().whenComplete(() => _readLaterWrite = null);
   }
 
   String get uploader => state.galleryDetails?.uploader ?? state.gallery?.uploader ?? state.galleryMetadata?.uploader ?? '';
@@ -258,32 +309,24 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
     try {
       detailPageInfo = await _getDetailsWithRedirectAndFallback(useCache: useCacheIfAvailable);
     } on DioException catch (e) {
-      log.error('Get Gallery Detail Failed', e.errorMsg, e.stackTrace);
-      snack('getGalleryDetailFailed'.tr, e.errorMsg ?? '', isShort: true);
-      state.loadingState = LoadingState.error;
-      if (refreshPageImmediately) {
-        updateSafely([loadingStateId]);
+      if (_readLaterLoad?.isCancelled == true) {
+        return;
       }
-      return;
+      log.error('Get Gallery Detail Failed', e.errorMsg, e.stackTrace);
+      return _detailLoadFailed(e.errorMsg ?? '', refreshPageImmediately);
     } on EHSiteException catch (e) {
-      if (e.type == EHSiteExceptionType.galleryDeleted) {
+      if (e.type == EHSiteExceptionType.galleryDeleted && _readLaterEntry == null) {
         return _handleGalleryDeleted(refreshPageImmediately, e);
       }
 
       log.error('Get Gallery Detail Failed', e.message);
-      snack('getGalleryDetailFailed'.tr, e.message, isShort: true);
-      state.loadingState = LoadingState.error;
-      if (refreshPageImmediately) {
-        updateSafely([loadingStateId]);
-      }
-      return;
+      return _detailLoadFailed(e.message, refreshPageImmediately);
     } catch (e, s) {
       log.error('Get Gallery Detail Failed', e, s);
-      snack('getGalleryDetailFailed'.tr, e.toString(), isShort: true);
-      state.loadingState = LoadingState.error;
-      if (refreshPageImmediately) {
-        updateSafely([loadingStateId]);
-      }
+      return _detailLoadFailed(e.toString(), refreshPageImmediately);
+    }
+
+    if (_readLaterEntry != null && (isClosed || _route?.isActive != true)) {
       return;
     }
 
@@ -314,6 +357,18 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
       () => ArchiveDao.updateArchiveTags(state.galleryDetails!.galleryUrl.gid, tagMap2TagString(state.galleryDetails!.tags)),
       Priority.animation,
     );
+  }
+
+  void _detailLoadFailed(String message, bool refreshPageImmediately) {
+    if (_readLaterEntry != null && state.galleryDetails == null) {
+      state.errorMessage = message.isEmpty ? 'getGalleryDetailFailed'.tr : message;
+    } else if (_readLaterEntry == null || (!isClosed && isRouteVisible(_route!))) {
+      snack('getGalleryDetailFailed'.tr, message, isShort: true);
+    }
+    state.loadingState = LoadingState.error;
+    if (refreshPageImmediately) {
+      updateSafely([loadingStateId]);
+    }
   }
 
   Future<void> _handleGalleryDeleted(bool refreshPageImmediately, EHSiteException exception) async {
@@ -1285,7 +1340,16 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
   }
 
   Future<GalleryDetailsResponse> _getDetailsWithRedirectAndFallback({bool useCache = true}) async {
-    final result = await loadGalleryDetails(state.galleryUrl, onlyOnEx: _galleryOnlyInExSite, useCache: useCache);
+    final result = await loadGalleryDetails(
+      state.galleryUrl,
+      onlyOnEx: _galleryOnlyInExSite,
+      exactSiteOnly: _readLaterEntry != null,
+      useCache: useCache,
+      cancelToken: _readLaterLoad,
+    );
+    if (_readLaterEntry != null && result.info.galleryDetails.galleryUrl.url != state.galleryUrl.url) {
+      throw EHSiteException(type: EHSiteExceptionType.ehServerError, message: 'invisibleHints'.tr);
+    }
     state.galleryUrl = result.requested;
     state.gallery?.galleryUrl = result.requested;
     state.galleryDetails?.galleryUrl = result.requested;

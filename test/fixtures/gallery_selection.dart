@@ -203,7 +203,7 @@ class GallerySelectionFixture {
 class GallerySelectionNetwork extends EHRequest {
   final lookups = StreamController<GallerySelectionLookup>.broadcast();
   final detailRequests = <String>[];
-  String Function(GalleryUrl gallery)? detailHtml;
+  FutureOr<String> Function(GalleryUrl gallery)? detailHtml;
   FutureOr<GalleryPageInfo> Function(SearchConfig query, String? next)? page;
 
   @override
@@ -239,7 +239,7 @@ class GallerySelectionNetwork extends EHRequest {
     detailRequests.add(galleryUrl);
     final html = detailHtml;
     if (html != null) {
-      return parser(Headers(), html(GalleryUrl.parse(galleryUrl)));
+      return parser(Headers(), await html(GalleryUrl.parse(galleryUrl)));
     }
     throw StateError('No synthetic detail request was configured');
   }

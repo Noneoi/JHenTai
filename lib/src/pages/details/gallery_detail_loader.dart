@@ -15,6 +15,7 @@ typedef GalleryDetailsResponse = ({GalleryDetail galleryDetails, String apikey})
 Future<({GalleryDetailsResponse info, GalleryUrl requested})> loadGalleryDetails(
   GalleryUrl gallery, {
   bool Function()? onlyOnEx,
+  bool exactSiteOnly = false,
   bool useCache = true,
   CancelToken? cancelToken,
 }) async {
@@ -29,7 +30,7 @@ Future<({GalleryDetailsResponse info, GalleryUrl requested})> loadGalleryDetails
     return (info: info, requested: url);
   }
 
-  final tryBothSites = gallery.isEH ? userSetting.hasLoggedIn() : ehSetting.redirect2Eh.value && !(onlyOnEx?.call() ?? false);
+  final tryBothSites = !exactSiteOnly && (gallery.isEH ? userSetting.hasLoggedIn() : ehSetting.redirect2Eh.value && !(onlyOnEx?.call() ?? false));
   if (!tryBothSites) {
     return load(gallery);
   }

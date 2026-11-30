@@ -47,6 +47,7 @@ import '../pages/blank_page.dart';
 import '../pages/details/comment/comment_page.dart';
 import '../pages/favorite/favorite_page.dart';
 import '../pages/layout/mobile_v2/mobile_layout_page_v2.dart';
+import '../pages/read_later/read_later_page.dart';
 import '../pages/search/desktop/desktop_search_page.dart';
 import '../pages/setting/account/setting_account_page.dart';
 import '../pages/setting/advanced/loglist/log/log_page.dart';
@@ -85,6 +86,7 @@ class Routes {
 
   /// right
   static const String details = "/details";
+  static const String readLater = "/read_later";
   static const String comment = "/comment";
   static const String thumbnails = "/thumbnails";
   static const String webview = "/webview";
@@ -189,6 +191,12 @@ class Routes {
       page: () => DetailsPage().withEscOrFifthButton2BackRightRoute(),
       transition: defaultTransition,
       extendIntoVerticalBar: true,
+    ),
+    EHPage(
+      name: readLater,
+      page: () => const ReadLaterPage().withEscOrFifthButton2BackRightRoute(),
+      transition: defaultTransition,
+      offAllBefore: false,
     ),
     EHPage(
       name: imagePage,

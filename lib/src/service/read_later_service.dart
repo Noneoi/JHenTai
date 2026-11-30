@@ -22,6 +22,16 @@ class ReadLaterService {
 
   AppDb get _db => _database ?? appDb;
 
+  Future<bool> contains(String galleryUrl) async {
+    final url = _requireAddress(galleryUrl);
+    final db = _db;
+    final table = db.localConfig;
+    final query = db.selectOnly(table)
+      ..addColumns([table.subConfigKey])
+      ..where(table.configKey.equals(_configKey) & table.subConfigKey.equals(url.url));
+    return await query.getSingleOrNull() != null;
+  }
+
   /// Reads fresh entries, newest first, with the address breaking ties. Call on
   /// opening or resuming the list and after writes to see committed changes.
   /// Read failures propagate to the caller.
