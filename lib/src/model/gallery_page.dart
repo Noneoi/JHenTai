@@ -40,10 +40,30 @@ String? validGalleryPageCursor(Object? cursor) => cursor is String && _galleryPa
 
 bool isFirstGalleryPageRequest(GalleryPageRequest request) => request.prevGid == null && request.nextGid == null && request.seek == null;
 
+/// Fetch the gallery page in the requested display order.
+Future<GalleryPageInfo> fetchGalleryPageInPublishOrder({
+  required PublishDateOrder order,
+  required Future<GalleryPageInfo> Function({String? prevGid, String? nextGid, DateTime? seek}) fetchPage,
+  String? prevGid,
+  String? nextGid,
+  String? lastGid,
+  DateTime? seek,
+}) async {
+  final result = await fetchOrderedGalleryPage(
+    order: order,
+    fetchPage: (request) => fetchPage(prevGid: request.prevGid, nextGid: request.nextGid, seek: request.seek),
+    prevGid: prevGid,
+    nextGid: nextGid,
+    lastGid: lastGid,
+    seek: seek,
+  );
+  return result.page;
+}
+
 /// Converts between list directions and the site's newest-first pages.
 /// Returns the request for the page actually selected, including the site's Last cursor when used.
 /// [lastGid] is the Last cursor from the same query's first page.
-Future<OrderedGalleryPage> fetchGalleryPageInPublishOrder({
+Future<OrderedGalleryPage> fetchOrderedGalleryPage({
   required PublishDateOrder order,
   required Future<GalleryPageInfo> Function(GalleryPageRequest request) fetchPage,
   String? prevGid,

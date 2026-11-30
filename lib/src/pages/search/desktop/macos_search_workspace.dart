@@ -10,6 +10,7 @@ import '../../../routes/routes.dart';
 import '../../../service/quick_search_service.dart';
 import '../../../utils/route_util.dart';
 import '../search_resume_controls.dart';
+import '../search_page_navigation.dart';
 import 'desktop_search_page_logic.dart';
 import 'desktop_search_page_tab_logic.dart';
 import 'macos_search_filter_label.dart';
@@ -213,13 +214,14 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
         onPressed: logic.handleTapFilterButton,
         child: Text(filterLabel),
       ),
-      PopupMenuButton<_SearchAction>(
+      PopupMenuButton<VoidCallback>(
         key: const ValueKey('macos-search-more'),
         tooltip: 'searchMoreActions'.tr,
         position: PopupMenuPosition.under,
         onOpened: _dismiss,
-        onSelected: _runAction,
+        onSelected: (run) => run(),
         itemBuilder: (_) => [
+          ...adjacentSearchPageItems(context, logic),
           _menuItem(_SearchAction.save, Icons.bookmark_add_outlined, 'saveAsQuickSearch'.tr),
           _menuItem(_SearchAction.savePosition, Icons.bookmark_add, 'saveSearchPosition'.tr),
           _menuItem(_SearchAction.positions, Icons.bookmarks, 'savedSearchPositions'.tr),
@@ -372,12 +374,12 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
     );
   }
 
-  PopupMenuItem<_SearchAction> _menuItem(_SearchAction action, IconData icon, String label) {
+  PopupMenuItem<VoidCallback> _menuItem(_SearchAction action, IconData icon, String label) {
     final imageSave = action == _SearchAction.save && logic.isImageQuery;
     return PopupMenuItem(
       key: ValueKey('macos-search-${action.name}'),
       enabled: !imageSave && (action != _SearchAction.savePosition || logic.canSaveSearchResumePosition),
-      value: action,
+      value: () => _runAction(action),
       child: Row(children: [
         Icon(icon, size: 19),
         const SizedBox(width: 12),

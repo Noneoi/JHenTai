@@ -924,6 +924,8 @@ class ko_KR {
       'newSearchTab': '새 검색 탭',
       'searchMoreActions': '더 보기',
       'searchPublishOrder': '게시 날짜순 정렬',
+      'previousSearchPage': '이전 검색 결과 페이지',
+      'nextSearchPage': '다음 검색 결과 페이지',
       'saveSearchPosition': '탐색 위치 저장',
       'savedSearchPositions': '저장한 탐색 위치',
       'noSavedSearchPositions': '저장한 탐색 위치가 없습니다.',

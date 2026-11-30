@@ -933,6 +933,8 @@ class ru_RU {
       'newSearchTab': 'Новая вкладка поиска',
       'searchMoreActions': 'Ещё',
       'searchPublishOrder': 'Сортировка по дате публикации',
+      'previousSearchPage': 'Предыдущая страница результатов',
+      'nextSearchPage': 'Следующая страница результатов',
       'saveSearchPosition': 'Сохранить позицию просмотра',
       'savedSearchPositions': 'Сохранённые позиции просмотра',
       'noSavedSearchPositions': 'Сохранённых позиций просмотра пока нет.',

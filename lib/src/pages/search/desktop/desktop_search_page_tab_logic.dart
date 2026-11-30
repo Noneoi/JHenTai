@@ -11,7 +11,6 @@ import 'package:jhentai/src/pages/search/desktop/desktop_search_page_tab_state.d
 import 'package:jhentai/src/pages/search/mixin/new_search_argument.dart';
 
 import '../../../enum/config_enum.dart';
-import '../../../model/gallery.dart';
 import '../../../model/search_config.dart';
 import '../../../model/search_resume_position.dart';
 import '../../../service/local_config_service.dart';
@@ -98,6 +97,9 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
   }
 
   bool get isImageQuery => _imageQuery;
+
+  @override
+  bool get deduplicateWithinSearchPage => true;
 
   @override
   bool get isGalleryQuery => !_imageQuery && super.isGalleryQuery;
@@ -324,17 +326,6 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
     _selectedDate = null;
     _imageQuery = false;
     return _afterCurrentRequest(() => super.restoreSearchResumePosition(position), clearResults: true);
-  }
-
-  @override
-  Future<List<Gallery>> postHandleNewGalleries(List<Gallery> galleries, {bool cleanDuplicate = true}) {
-    if (usesMacosSearchWorkspace && isGalleryQuery && cleanDuplicate) {
-      // Adjacent pages can overlap as the site's results change between requests.
-      final seen = state.galleries.map((gallery) => gallery.galleryUrl.url).toSet();
-      final unique = galleries.where((gallery) => seen.add(gallery.galleryUrl.url)).toList();
-      return super.postHandleNewGalleries(unique, cleanDuplicate: false);
-    }
-    return super.postHandleNewGalleries(galleries, cleanDuplicate: cleanDuplicate);
   }
 
   @override

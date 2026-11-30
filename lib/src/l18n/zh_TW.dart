@@ -930,6 +930,8 @@ favnote：配對收藏備註
       'newSearchTab': '新增搜尋分頁',
       'searchMoreActions': '更多',
       'searchPublishOrder': '依發布時間排序',
+      'previousSearchPage': '上一頁搜尋結果',
+      'nextSearchPage': '下一頁搜尋結果',
       'saveSearchPosition': '儲存瀏覽位置',
       'savedSearchPositions': '已儲存的瀏覽位置',
       'noSavedSearchPositions': '尚無已儲存的瀏覽位置。',

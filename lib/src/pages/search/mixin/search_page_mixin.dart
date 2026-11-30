@@ -25,6 +25,7 @@ import '../../../widget/eh_wheel_speed_controller.dart';
 import '../../../widget/gallery_viewport.dart';
 import '../macos_search_card_download.dart';
 import '../search_resume_controls.dart';
+import '../search_page_navigation.dart';
 
 mixin SearchPageMixin<L extends SearchPageLogicMixin, S extends SearchPageStateMixin> on BasePage<L, S> {
   @override
@@ -64,7 +65,12 @@ mixin SearchPageMixin<L extends SearchPageLogicMixin, S extends SearchPageStateM
   GalleryViewportController? get galleryViewport => _macGallerySearch ? state.galleryViewport : null;
 
   @override
-  VoidCallback? get autoLoadMore => logic.waitingForResumeScroll ? null : super.autoLoadMore;
+  VoidCallback? get autoLoadMore {
+    if (!_macGallerySearch) {
+      return super.autoLoadMore;
+    }
+    return logic.autoLoadSearchPage;
+  }
 
   @override
   Widget buildListBody(BuildContext context) {
@@ -110,15 +116,16 @@ mixin SearchPageMixin<L extends SearchPageLogicMixin, S extends SearchPageStateM
         padding: buttonPadding,
       ),
       if (UIConfig.isMacOS)
-        PopupMenuButton<bool>(
+        PopupMenuButton<VoidCallback>(
           key: const ValueKey('search-position-menu'),
-          tooltip: 'savedSearchPositions'.tr,
-          icon: const Icon(Icons.bookmark_border),
+          tooltip: 'searchMoreActions'.tr,
+          icon: const Icon(Icons.manage_search),
           style: IconButton.styleFrom(visualDensity: visualDensity),
-          onSelected: (save) => save ? chooseSearchPosition(context, logic) : showSearchPositions(context),
+          onSelected: (run) => run(),
           itemBuilder: (_) => [
-            PopupMenuItem(value: true, enabled: logic.canSaveSearchResumePosition, child: Text('saveSearchPosition'.tr)),
-            PopupMenuItem(value: false, child: Text('savedSearchPositions'.tr)),
+            ...adjacentSearchPageItems(context, logic),
+            PopupMenuItem(value: () => chooseSearchPosition(context, logic), enabled: logic.canSaveSearchResumePosition, child: Text('saveSearchPosition'.tr)),
+            PopupMenuItem(value: () => showSearchPositions(context), child: Text('savedSearchPositions'.tr)),
           ],
         ),
       IconButton(

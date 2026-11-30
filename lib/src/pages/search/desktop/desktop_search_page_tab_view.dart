@@ -5,6 +5,7 @@ import 'package:jhentai/src/pages/search/desktop/desktop_search_page_tab_state.d
 
 import '../../../config/ui_config.dart';
 import '../../base/base_page.dart';
+import '../../layout/macos_page_scroll.dart';
 import '../mixin/search_page_mixin.dart';
 import '../mixin/search_page_state_mixin.dart';
 import 'macos_search_workspace.dart';
@@ -25,16 +26,23 @@ class DesktopSearchPageTabView extends BasePage<DesktopSearchPageTabLogic, Deskt
   @override
   Widget buildBody(BuildContext context) {
     if (usesMacosSearchWorkspace) {
-      return MacosSearchWorkspace(
-        logic: logic,
-        results: state.hasSearched
-            ? GetBuilder<DesktopSearchPageTabLogic>(
-                global: false,
-                init: logic,
-                id: logic.galleryBodyId,
-                builder: (_) => super.buildBody(context),
-              )
-            : const SizedBox.shrink(),
+      return MacosPageScroll(
+        controller: state.scrollController,
+        route: state.route,
+        onPageScroll: logic.userScrolledResults,
+        enabled: () =>
+            state.hasSearched && logic.isGalleryQuery && !logic.suggestionsOpen.value && !state.searchFieldFocusNode.hasFocus && !logic.hasComposingDraft,
+        child: MacosSearchWorkspace(
+          logic: logic,
+          results: state.hasSearched
+              ? GetBuilder<DesktopSearchPageTabLogic>(
+                  global: false,
+                  init: logic,
+                  id: logic.galleryBodyId,
+                  builder: (_) => super.buildBody(context),
+                )
+              : const SizedBox.shrink(),
+        ),
       );
     }
     return Column(

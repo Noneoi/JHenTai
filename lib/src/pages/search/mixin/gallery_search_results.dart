@@ -9,6 +9,7 @@ import '../../../model/search_config.dart';
 import '../../../model/search_resume_position.dart';
 
 typedef _FetchPage = Future<GalleryPageInfo> Function(GalleryPageRequest request);
+typedef LoadedGalleryPage = ({int start, int end, int firstVisible, GalleryPageRequest request});
 
 /// One committed ordinary gallery search. Logical row ranges survive page prepends.
 class GallerySearchResults {
@@ -22,41 +23,62 @@ class GallerySearchResults {
   String? get lastGid => _lastGid;
 
   final _pageRequests = Expando<GalleryPageRequest>();
-  final _loadedPages = <({int start, int end, GalleryPageRequest request})>[];
+  final _loadedPages = <LoadedGalleryPage>[];
   int _firstIndex = 0;
 
   bool get hasLoadedPages => _loadedPages.isNotEmpty;
+  LoadedGalleryPage? get firstLoadedPage => _loadedPages.firstOrNull;
 
   void clearLoadedPages() {
     _loadedPages.clear();
     _firstIndex = 0;
   }
 
-  void pageLoaded(GalleryPageInfo page, {required int count, required int firstIndex, required int total, required bool replacesResults}) {
+  void pageLoaded(GalleryPageInfo page, {required List<Gallery> added, required int firstIndex, required int total, required bool replacesResults}) {
     if (replacesResults) {
       clearLoadedPages();
     }
     final request = _pageRequests[page];
-    if (request == null || count == 0) {
+    final prepended = firstIndex < _firstIndex;
+    _firstIndex = firstIndex;
+    final firstVisible = added.indexWhere((row) => !row.blockedByLocalRules);
+    if (request == null || firstVisible < 0) {
       return;
     }
-    final prepended = firstIndex < _firstIndex;
+    final count = added.length;
     final start = prepended ? firstIndex : firstIndex + total - count;
-    _loadedPages.add((start: start, end: start + count, request: request));
-    _firstIndex = firstIndex;
+    final range = (start: start, end: start + count, firstVisible: start + firstVisible, request: request);
+    if (prepended) {
+      _loadedPages.insert(0, range);
+    } else {
+      _loadedPages.add(range);
+    }
   }
 
-  GalleryPageRequest? requestAt(int index) {
-    for (final page in _loadedPages.reversed) {
-      if (index >= page.start && index < page.end) {
-        return page.request;
+  GalleryPageRequest? requestAt(int index) => pageAt(index)?.request;
+
+  /// The displayed, deduplicated range for both resume and adjacent-page navigation.
+  /// [offset] moves relative to the containing page in the displayed order.
+  LoadedGalleryPage? pageAt(int index, {int offset = 0}) {
+    var low = 0;
+    var high = _loadedPages.length;
+    while (low < high) {
+      final mid = (low + high) ~/ 2;
+      final page = _loadedPages[mid];
+      if (index < page.start) {
+        high = mid;
+      } else if (index >= page.end) {
+        low = mid + 1;
+      } else {
+        final neighbor = mid + offset;
+        return neighbor >= 0 && neighbor < _loadedPages.length ? _loadedPages[neighbor] : null;
       }
     }
     return null;
   }
 
   Future<GalleryPageInfo> fetchPage(_FetchPage fetch, {String? prevGid, String? nextGid, DateTime? seek}) async {
-    final result = await fetchGalleryPageInPublishOrder(
+    final result = await fetchOrderedGalleryPage(
       order: config.publishDateOrder,
       fetchPage: (request) => _fetchFromSite(fetch, request),
       prevGid: prevGid,

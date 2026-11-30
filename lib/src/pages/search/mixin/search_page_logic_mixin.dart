@@ -38,6 +38,8 @@ import '../../../widget/eh_alert_dialog.dart';
 import '../../../widget/loading_state_indicator.dart';
 import 'gallery_search_results.dart';
 
+typedef SearchPageAnchor = ({int generation, int position, Gallery? gallery});
+
 mixin SearchPageLogicMixin on BasePageLogic {
   @override
   SearchPageStateMixin get state;
@@ -65,17 +67,178 @@ mixin SearchPageLogicMixin on BasePageLogic {
   SearchResumePosition? _resumeTarget;
   final _searchResumeResult = ValueNotifier<SearchResumeResult?>(null);
   bool _resumeScrollStarted = false;
+  Object? _pageMove;
+  bool _waitingForPageScroll = false;
+  ({SearchPageAnchor anchor, double offset})? _pageLanding;
 
   ValueListenable<SearchResumeResult?> get searchResumeResult => _searchResumeResult;
 
   bool get waitingForResumeScroll => _resumeTarget != null && !_resumeScrollStarted;
 
-  void startResumeScroll() {
-    if (waitingForResumeScroll && _searchResumeResult.value != null) {
-      _resumeScrollStarted = true;
-      // A short restored page may already have its last card in the cache.
-      updateSafely([bodyId]);
+  bool get waitingForSearchScroll => waitingForResumeScroll || _waitingForPageScroll;
+
+  void userScrolledResults(bool forward) {
+    if (_pageMove == null && !waitingForSearchScroll) {
+      return;
     }
+    // A late cursor reply may extend the list, but the reader now owns its position.
+    _pageMove = null;
+    if (forward) {
+      startResultScroll();
+    }
+  }
+
+  void startResultScroll() {
+    if (_pageMove == null && (_waitingForPageScroll || (waitingForResumeScroll && _searchResumeResult.value != null))) {
+      _waitingForPageScroll = false;
+      _resumeScrollStarted = true;
+      // A short page may already have its last card in the cache.
+      updateSafely([bodyId]);
+      final scroll = state.scrollController;
+      if (scroll.positions.length == 1 && scroll.position.extentAfter <= 1) {
+        final load = autoLoadSearchPage;
+        if (load != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) => load());
+        }
+      }
+    }
+  }
+
+  VoidCallback? get autoLoadSearchPage {
+    final cursor = state.nextGid;
+    if (waitingForSearchScroll || cursor == null || state.loadingState != LoadingState.idle) {
+      return null;
+    }
+    final generation = resultGeneration;
+    return () {
+      // A callback scheduled by the old last card can run after a menu selection.
+      if (acceptsResultGeneration(generation) && !waitingForSearchScroll && state.nextGid == cursor && state.loadingState == LoadingState.idle) {
+        loadMore();
+      }
+    };
+  }
+
+  /// Capture the row when the menu opens. Its logical position survives prepends.
+  /// An empty site page can still advertise a cursor. It has no gallery anchor.
+  SearchPageAnchor? get visiblePageAnchor {
+    if (!_canNavigateSearch) {
+      return null;
+    }
+    if (!_gallerySearch!.hasLoadedPages) {
+      if ((state.nextGid == null && state.prevGid == null) || (state.loadingState == LoadingState.error && !_waitingForPageScroll)) {
+        return null;
+      }
+      return (generation: resultGeneration, position: state.firstGalleryIndex, gallery: null);
+    }
+    if (state.scrollController.positions.length != 1) {
+      return null;
+    }
+    final viewport = state.galleryViewport;
+    final landing = _pageLanding;
+    final position = state.scrollController.position;
+    if (!position.hasPixels || !position.hasContentDimensions) {
+      return null;
+    }
+    // At the end of a short page (or in a masonry row), a preceding card
+    // can still peek into view even after aligning the requested page.
+    if (landing != null &&
+        (landing.offset.clamp(position.minScrollExtent, position.maxScrollExtent) - position.pixels).abs() < .01 &&
+        _validPageAnchor(landing.anchor) &&
+        viewport.visibleGalleries.contains(landing.anchor.gallery)) {
+      return landing.anchor;
+    }
+    final row = viewport.firstVisibleRow;
+    return row == null ? null : (generation: resultGeneration, position: state.firstGalleryIndex + row.index, gallery: row.gallery);
+  }
+
+  bool _validPageAnchor(SearchPageAnchor anchor) {
+    if (!acceptsResultGeneration(anchor.generation)) {
+      return false;
+    }
+    final gallery = anchor.gallery;
+    return gallery == null ? _gallerySearch?.hasLoadedPages == false : isLoadedGalleryAt(anchor.position, gallery);
+  }
+
+  bool canMoveSearchPage(SearchPageAnchor? anchor, {required bool forward}) {
+    if (anchor == null || _pageMove != null || state.loadingState == LoadingState.loading || !_canNavigateSearch || !_validPageAnchor(anchor)) {
+      return false;
+    }
+    return _gallerySearch!.pageAt(anchor.position, offset: forward ? 1 : -1) != null || (forward ? state.nextGid : state.prevGid) != null;
+  }
+
+  /// Reveal the first displayed row of the neighboring batch. An unloaded
+  /// neighbor costs exactly one site cursor request, even if it adds no rows.
+  Future<void> moveSearchPage(SearchPageAnchor anchor, {required bool forward, required bool Function() isActive}) async {
+    if (!isActive() || !canMoveSearchPage(anchor, forward: forward)) {
+      return;
+    }
+    final search = _gallerySearch!;
+    LoadedGalleryPage? neighbor() => anchor.gallery == null ? search.firstLoadedPage : search.pageAt(anchor.position, offset: forward ? 1 : -1);
+    final operation = _pageMove = Object();
+    _waitingForPageScroll = true;
+    _resumeScrollStarted = true;
+    bool current() => _pageMove == operation &&
+        identical(search, _gallerySearch) &&
+        acceptsResultGeneration(anchor.generation) &&
+        (anchor.gallery == null || isLoadedGalleryAt(anchor.position, anchor.gallery!)) &&
+        isActive();
+    try {
+      var adjacent = neighbor();
+      if (adjacent == null) {
+        if (forward) {
+          await loadMore();
+        } else {
+          await loadBefore();
+        }
+        adjacent = neighbor();
+      }
+      if (adjacent == null || !current()) {
+        return;
+      }
+      final position = adjacent.firstVisible;
+      final gallery = state.galleries[position - state.firstGalleryIndex];
+      bool targetIsCurrent() => current() && isLoadedGalleryAt(position, gallery);
+      // The new sliver delegate and its childCount must be mounted before seeking.
+      await WidgetsBinding.instance.endOfFrame;
+      if (!targetIsCurrent()) {
+        return;
+      }
+      final landed = await state.galleryViewport.reveal(gallery, index: position - state.firstGalleryIndex, isCurrent: targetIsCurrent);
+      if (landed && targetIsCurrent() && state.scrollController.hasClients) {
+        _pageLanding = (anchor: (generation: anchor.generation, position: position, gallery: gallery), offset: state.scrollController.offset);
+      }
+    } finally {
+      if (_pageMove == operation) {
+        _pageMove = null;
+      }
+    }
+  }
+
+  @override
+  int replaceGalleryResultSource() {
+    _pageMove = null;
+    _pageLanding = null;
+    _waitingForPageScroll = false;
+    return super.replaceGalleryResultSource();
+  }
+
+  /// The desktop workspace also coalesces duplicate addresses inside one response.
+  @protected
+  bool get deduplicateWithinSearchPage => false;
+
+  @override
+  Future<List<Gallery>> postHandleNewGalleries(List<Gallery> galleries, {bool cleanDuplicate = true}) {
+    if (UIConfig.isMacOS && isGalleryQuery && cleanDuplicate) {
+      if (state.galleries.isEmpty && !deduplicateWithinSearchPage) {
+        return super.postHandleNewGalleries(galleries, cleanDuplicate: false);
+      }
+      final seen = {for (final gallery in state.galleries) gallery.galleryUrl.url};
+      final unique = deduplicateWithinSearchPage
+          ? galleries.where((gallery) => seen.add(gallery.galleryUrl.url)).toList()
+          : galleries.where((gallery) => !seen.contains(gallery.galleryUrl.url)).toList();
+      return super.postHandleNewGalleries(unique, cleanDuplicate: false);
+    }
+    return super.postHandleNewGalleries(galleries, cleanDuplicate: cleanDuplicate);
   }
 
   Future<void> returnToResumeQuery() async {
@@ -93,14 +256,15 @@ mixin SearchPageLogicMixin on BasePageLogic {
   @protected
   bool get gallerySearchUsesCurrentSite => _gallerySearch == null || _gallerySearch!.site == SearchResumeSite.current;
 
-  bool get canSaveSearchResumePosition =>
+  bool get _canNavigateSearch =>
       UIConfig.isMacOS &&
       acceptsGalleryPage &&
       isGalleryQuery &&
       state.bodyType == SearchPageBodyType.galleries &&
       state.refreshState != LoadingState.loading &&
-      state.galleries.isNotEmpty &&
-      _gallerySearch?.hasLoadedPages == true;
+      _gallerySearch != null;
+
+  bool get canSaveSearchResumePosition => _canNavigateSearch && state.galleries.isNotEmpty && _gallerySearch!.hasLoadedPages;
 
   /// The caller supplies the currently visible row selected by an explicit action.
   Future<SearchResumePosition?> saveSearchResumePosition(Gallery gallery) async {
@@ -199,7 +363,7 @@ mixin SearchPageLogicMixin on BasePageLogic {
     super.didLoadGalleryPage(page, added, replacesResults: replacesResults);
     _gallerySearch?.pageLoaded(
       page,
-      count: added.length,
+      added: added,
       firstIndex: state.firstGalleryIndex,
       total: state.galleries.length,
       replacesResults: replacesResults,
@@ -460,7 +624,10 @@ mixin SearchPageLogicMixin on BasePageLogic {
       throw StateError('Search is no longer active');
     }
     final search = _gallerySearch ??= GallerySearchResults(state.searchConfig, SearchResumeSite.current);
-    return search.fetchPage(_sitePageFetcher(search, generation), prevGid: prevGid, nextGid: nextGid, seek: seek);
+    // A signed-out redirect is retryable. It must not clear the user's cursor
+    // as if a requested neighboring page had returned an empty final result.
+    final parser = _pageMove == null ? null : EHSpiderParser.resumeSearchPage2GalleryPageInfo;
+    return search.fetchPage(_sitePageFetcher(search, generation, parser: parser), prevGid: prevGid, nextGid: nextGid, seek: seek);
   }
 
   Future<GalleryPageInfo> Function(GalleryPageRequest) _sitePageFetcher(

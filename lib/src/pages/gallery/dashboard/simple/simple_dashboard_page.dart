@@ -6,6 +6,7 @@ import 'package:jhentai/src/pages/gallery/dashboard/simple/simple_dashboard_page
 import '../../../../routes/routes.dart';
 import '../../../../utils/route_util.dart';
 import '../../../base/base_page.dart';
+import '../../../layout/macos_page_scroll.dart';
 import '../../../layout/mobile_v2/mobile_layout_page_v2_state.dart';
 
 /// For mobile v2 layout
@@ -26,6 +27,9 @@ class SimpleDashboardPage extends BasePage {
 
   @override
   SimpleDashboardPageState get state => Get.find<SimpleDashboardPageLogic>().state;
+
+  @override
+  Widget buildBody(BuildContext context) => MacosPageScroll(controller: state.scrollController, route: state.route, child: super.buildBody(context));
 
   @override
   List<Widget> buildAppBarActions() {

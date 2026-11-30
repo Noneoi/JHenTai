@@ -10,6 +10,7 @@ import 'package:jhentai/src/utils/uuid_util.dart';
 
 import '../../../service/quick_search_service.dart';
 import '../../base/base_page.dart';
+import '../../layout/macos_page_scroll.dart';
 import '../mixin/search_page_mixin.dart';
 import '../mixin/new_search_argument.dart';
 import '../mixin/search_page_state_mixin.dart';
@@ -87,7 +88,18 @@ class SearchPageMobileV2 extends BasePage<SearchPageMobileV2Logic, SearchPageMob
               id: logic.galleryBodyId,
               global: false,
               init: logic,
-              builder: (_) => super.buildBody(context),
+              builder: (_) {
+                final results = super.buildBody(context);
+                return UIConfig.isMacOS && logic.isGalleryQuery
+                    ? MacosPageScroll(
+                        controller: state.scrollController,
+                        route: state.route,
+                        enabled: () => !state.searchFieldFocusNode.hasFocus,
+                        onPageScroll: logic.userScrolledResults,
+                        child: results,
+                      )
+                    : results;
+              },
             ),
           ),
       ],

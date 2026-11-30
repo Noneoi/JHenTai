@@ -10,10 +10,12 @@ import '../model/gallery.dart';
 class GalleryViewportController {
   _GalleryViewportState? _view;
 
-  List<Gallery> get visibleGalleries => _view?.visibleGalleries ?? const [];
+  List<Gallery> get visibleGalleries => _view?.visibleRows.map((row) => row.gallery).toList() ?? const [];
 
-  Future<bool> reveal(Gallery gallery, {required bool Function() isCurrent}) async {
-    return await _view?.reveal(gallery, isCurrent) ?? false;
+  ({int index, Gallery gallery})? get firstVisibleRow => _view?.visibleRows.firstOrNull;
+
+  Future<bool> reveal(Gallery gallery, {int? index, required bool Function() isCurrent}) async {
+    return await _view?.reveal(gallery, index, isCurrent) ?? false;
   }
 }
 
@@ -23,7 +25,7 @@ class GalleryViewport extends StatefulWidget {
   final GalleryViewportController controller;
   final List<Gallery> galleries;
   final bool isList;
-  final Widget Function(FlutterSliverListController listController, Key gridKey) builder;
+  final Widget Function(FlutterSliverListController listController, Key sliverKey) builder;
 
   @override
   State<GalleryViewport> createState() => _GalleryViewportState();
@@ -31,7 +33,7 @@ class GalleryViewport extends StatefulWidget {
 
 class _GalleryViewportState extends State<GalleryViewport> {
   final _list = FlutterSliverListController();
-  final _gridKey = GlobalKey();
+  final _sliverKey = GlobalKey();
   List<FlutterListViewItemPosition> _painted = const [];
   Gallery? _firstLayoutRow;
 
@@ -65,61 +67,93 @@ class _GalleryViewportState extends State<GalleryViewport> {
     super.dispose();
   }
 
-  RenderSliverMultiBoxAdaptor? get _grid => _gridKey.currentContext?.findRenderObject() as RenderSliverMultiBoxAdaptor?;
+  RenderSliverMultiBoxAdaptor? get _grid {
+    final sliver = _sliverKey.currentContext?.findRenderObject();
+    return sliver is RenderSliverMultiBoxAdaptor ? sliver : null;
+  }
 
-  List<Gallery> get visibleGalleries {
+  Iterable<({int index, Gallery gallery})> get visibleRows sync* {
     final source = widget.galleries;
     final first = _firstLayoutRow;
     if (source.isEmpty || first == null) {
-      return [];
+      return;
     }
     final shift = identical(source.first, first) ? 0 : source.indexOf(first);
     if (shift < 0) {
-      return [];
+      return;
     }
-    final rows = <Gallery>[];
-    void include(int layoutIndex) {
+    ({int index, Gallery gallery})? rowAt(int layoutIndex) {
       final index = shift + layoutIndex;
-      if (index >= 0 && index < source.length && !source[index].blockedByLocalRules) {
-        rows.add(source[index]);
-      }
+      return index >= 0 && index < source.length && !source[index].blockedByLocalRules ? (index: index, gallery: source[index]) : null;
     }
 
     if (widget.isList) {
       for (final item in _painted) {
-        include(item.index);
+        final row = rowAt(item.index);
+        if (row != null) {
+          yield row;
+        }
       }
-      return rows;
+      return;
     }
     final grid = _grid;
     if (grid == null || grid.geometry == null) {
-      return [];
+      return;
     }
     final top = grid.constraints.scrollOffset;
     final bottom = top + grid.geometry!.paintExtent;
     for (var box = grid.firstChild; box != null; box = grid.childAfter(box)) {
       final offset = grid.childScrollOffset(box);
       if (offset != null && offset < bottom && offset + box.size.height > top) {
-        include(grid.indexOf(box));
+        final row = rowAt(grid.indexOf(box));
+        if (row != null) {
+          yield row;
+        }
       }
     }
-    return rows;
   }
 
-  Future<bool> reveal(Gallery target, bool Function() isCurrent) async {
-    final index = widget.galleries.indexOf(target);
-    if (index < 0 || !isCurrent()) {
+  Future<bool> reveal(Gallery target, int? knownIndex, bool Function() isCurrent) async {
+    final index = knownIndex ?? widget.galleries.indexOf(target);
+    if (index < 0 || index >= widget.galleries.length || !identical(widget.galleries[index], target) || !isCurrent()) {
       return false;
     }
+    final position = Scrollable.of(context).position;
     if (widget.isList) {
-      _list.jumpToIndex(index);
+      // A short tail cannot fill the viewport beneath its first card. Lay it
+      // out at the legal end, then use its actual box to align as far as possible.
+      if (widget.galleries.length - index <= _painted.length && !_painted.any((item) => item.index == index)) {
+        position.jumpTo(position.maxScrollExtent);
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted || !widget.isList || !isCurrent()) {
+          return false;
+        }
+      }
+      RenderObject? painted;
+      if (_painted.any((item) => item.index == index)) {
+        _sliverKey.currentContext?.visitChildElements((child) {
+          if (child.slot == index) {
+            painted = child.renderObject;
+          }
+        });
+      }
+      if (painted != null) {
+        await position.ensureVisible(painted!, alignment: 0);
+      } else {
+        _list.jumpToIndex(index);
+      }
       await WidgetsBinding.instance.endOfFrame;
-      return mounted && isCurrent() && visibleGalleries.contains(target);
+      if (mounted && widget.isList && isCurrent() && position.outOfRange) {
+        // A short last batch cannot fill a screen below its first row. The
+        // sliver's index correction may initially place it past the scroll end.
+        position.jumpTo(position.pixels.clamp(position.minScrollExtent, position.maxScrollExtent));
+        await WidgetsBinding.instance.endOfFrame;
+      }
+      return mounted && isCurrent() && visibleRows.any((row) => identical(row.gallery, target));
     }
 
     // Masonry rows have variable heights. Seek once by the estimated extent, then
     // advance in overlapping viewports until the actual target box is laid out.
-    final position = Scrollable.of(context).position;
     for (var step = 0; step <= widget.galleries.length; step++) {
       final grid = _grid;
       if (!isCurrent() || grid?.firstChild == null || index >= widget.galleries.length || !identical(widget.galleries[index], target)) {
@@ -129,7 +163,7 @@ class _GalleryViewportState extends State<GalleryViewport> {
         if (grid.indexOf(box) == index) {
           await position.ensureVisible(box, alignment: 0);
           await WidgetsBinding.instance.endOfFrame;
-          return mounted && isCurrent() && visibleGalleries.contains(target);
+          return mounted && isCurrent() && visibleRows.any((row) => identical(row.gallery, target));
         }
       }
       final forward = index > grid.indexOf(grid.lastChild!);
@@ -152,6 +186,6 @@ class _GalleryViewportState extends State<GalleryViewport> {
   @override
   Widget build(BuildContext context) {
     _firstLayoutRow = widget.galleries.firstOrNull;
-    return widget.builder(_list, _gridKey);
+    return widget.builder(_list, _sliverKey);
   }
 }

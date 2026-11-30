@@ -49,10 +49,10 @@ Widget EHGalleryCollection({
     );
   }
 
-  Widget _buildGalleryList(FlutterSliverListController? controller) {
+  Widget _buildGalleryList(FlutterSliverListController? controller, {Key? sliverKey}) {
     /// use FlutterSliverList to [keepPosition] when insert items at top
     return FlutterSliverList(
-      key: key,
+      key: sliverKey ?? key,
       controller: controller,
       delegate: FlutterListViewDelegate(
         (_, int index) {
@@ -139,7 +139,7 @@ Widget EHGalleryCollection({
       controller: viewport,
       galleries: galleries,
       isList: list,
-      builder: (controller, gridKey) => list ? _buildGalleryList(controller) : _buildGalleryWaterfallFlow(gridKey),
+      builder: (controller, sliverKey) => list ? _buildGalleryList(controller, sliverKey: sliverKey) : _buildGalleryWaterfallFlow(sliverKey),
     );
   }
   return list ? _buildGalleryList(null) : _buildGalleryWaterfallFlow(null);

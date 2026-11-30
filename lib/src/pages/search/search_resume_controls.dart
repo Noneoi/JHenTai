@@ -15,6 +15,7 @@ import '../layout/home_tab_scope.dart';
 import 'desktop/macos_search_filter_label.dart';
 import 'mixin/search_page_logic_mixin.dart';
 import 'mixin/search_page_state_mixin.dart';
+import 'search_page_navigation.dart';
 
 Future<void> chooseSearchPosition(BuildContext context, SearchPageLogicMixin logic) async {
   if (!logic.canSaveSearchResumePosition) {
@@ -41,7 +42,7 @@ Future<void> chooseSearchPosition(BuildContext context, SearchPageLogicMixin log
       ],
     ),
   );
-  if (row == null || !context.mounted || !_onSearchPage(context, logic)) {
+  if (row == null || !context.mounted || !isSearchPageVisible(context, logic)) {
     return;
   }
   String message;
@@ -51,17 +52,11 @@ Future<void> chooseSearchPosition(BuildContext context, SearchPageLogicMixin log
   } catch (_) {
     message = 'operationFailed'.tr;
   }
-  if (context.mounted && _onSearchPage(context, logic)) {
+  if (context.mounted && isSearchPageVisible(context, logic)) {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(content: Text(message)));
   }
-}
-
-bool _onSearchPage(BuildContext context, SearchPageLogicMixin logic) {
-  final tab = HomeTabScope.of(context);
-  final route = ModalRoute.of(context);
-  return !logic.isClosed && (tab == null || tab.value == logic.state.route) && (route == null || isRouteVisible(route));
 }
 
 Future<void> showSearchPositions(BuildContext context) async {
@@ -241,7 +236,7 @@ class _SearchResumeResultsState extends State<SearchResumeResults> {
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       bool active() {
         return mounted &&
-            _onSearchPage(context, logic) &&
+            isSearchPageVisible(context, logic) &&
             logic.searchResumeResult.value == result &&
             logic.waitingForResumeScroll &&
             logic.state.bodyType == SearchPageBodyType.galleries &&
@@ -270,7 +265,27 @@ class _SearchResumeResultsState extends State<SearchResumeResults> {
   Widget build(BuildContext context) {
     return ValueListenableBuilder<SearchResumeResult?>(
       valueListenable: logic.searchResumeResult,
-      child: widget.child,
+      child: Listener(
+        onPointerSignal: (event) {
+          if (event is PointerScrollEvent && event.scrollDelta.dy != 0) {
+            logic.userScrolledResults(event.scrollDelta.dy > 0);
+          }
+        },
+        child: NotificationListener<ScrollNotification>(
+          onNotification: (event) {
+            if (event.depth == 0 && event is ScrollUpdateNotification && event.dragDetails != null && event.scrollDelta != null) {
+              logic.userScrolledResults(event.scrollDelta! > 0);
+            } else if (logic.waitingForSearchScroll &&
+                event.depth == 0 &&
+                ((event is UserScrollNotification && event.direction == ScrollDirection.reverse) ||
+                    (event is ScrollUpdateNotification && _revealing == null && (event.scrollDelta ?? 0) > 0))) {
+              logic.startResultScroll();
+            }
+            return false;
+          },
+          child: widget.child,
+        ),
+      ),
       builder: (_, result, child) {
         if (result == null) {
           return child!;
@@ -295,25 +310,7 @@ class _SearchResumeResultsState extends State<SearchResumeResults> {
                     TextButton(onPressed: logic.returnToResumeQuery, child: Text('openSearchFromStart'.tr)),
                 ])),
           ),
-          Expanded(
-              child: Listener(
-            onPointerSignal: (event) {
-              if (event is PointerScrollEvent && event.scrollDelta.dy > 0) {
-                logic.startResumeScroll();
-              }
-            },
-            child: NotificationListener<ScrollNotification>(
-              onNotification: (event) {
-                if (event.depth == 0 &&
-                    ((event is UserScrollNotification && event.direction == ScrollDirection.reverse) ||
-                        (event is ScrollUpdateNotification && _revealing == null && (event.scrollDelta ?? 0) > 0))) {
-                  logic.startResumeScroll();
-                }
-                return false;
-              },
-              child: child!,
-            ),
-          )),
+          Expanded(child: child!),
         ]);
       },
     );

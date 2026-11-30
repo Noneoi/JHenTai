@@ -13,6 +13,7 @@ import 'package:jhentai/src/widget/loading_state_indicator.dart';
 
 import '../../../config/ui_config.dart';
 import '../../layout/mobile_v2/mobile_layout_page_v2_state.dart';
+import '../../layout/macos_page_scroll.dart';
 import '../../layout/mobile_v2/notification/tap_tab_bat_button_notification.dart';
 import 'dashboard_page_logic.dart';
 
@@ -52,6 +53,10 @@ class DashboardPage extends BasePage {
 
   @override
   Widget buildBody(BuildContext context) {
+    return MacosPageScroll(controller: state.scrollController, route: state.route, child: _dashboard(context));
+  }
+
+  Widget _dashboard(BuildContext context) {
     return GetBuilder<DashboardPageLogic>(
       id: logic.bodyId,
       builder: (_) => NotificationListener<UserScrollNotification>(

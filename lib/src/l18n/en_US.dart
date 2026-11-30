@@ -924,6 +924,8 @@ class en_US {
       'newSearchTab': 'New search tab',
       'searchMoreActions': 'More',
       'searchPublishOrder': 'Sort by publication date',
+      'previousSearchPage': 'Previous results page',
+      'nextSearchPage': 'Next results page',
       'saveSearchPosition': 'Save browsing position',
       'savedSearchPositions': 'Saved browsing positions',
       'noSavedSearchPositions': 'No saved browsing positions.',

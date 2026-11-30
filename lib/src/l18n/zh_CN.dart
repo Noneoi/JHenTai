@@ -930,6 +930,8 @@ favnote：匹配收藏备注
       'newSearchTab': '新建搜索页签',
       'searchMoreActions': '更多',
       'searchPublishOrder': '按发布时间排序',
+      'previousSearchPage': '上一页搜索结果',
+      'nextSearchPage': '下一页搜索结果',
       'saveSearchPosition': '保存浏览位置',
       'savedSearchPositions': '已保存的浏览位置',
       'noSavedSearchPositions': '还没有保存浏览位置。',

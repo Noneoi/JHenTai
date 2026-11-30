@@ -925,6 +925,8 @@ class pt_BR {
       'newSearchTab': 'Nova aba de pesquisa',
       'searchMoreActions': 'Mais',
       'searchPublishOrder': 'Ordenar por data de publicação',
+      'previousSearchPage': 'Página anterior de resultados',
+      'nextSearchPage': 'Próxima página de resultados',
       'saveSearchPosition': 'Salvar posição de navegação',
       'savedSearchPositions': 'Posições de navegação salvas',
       'noSavedSearchPositions': 'Nenhuma posição de navegação salva.',
