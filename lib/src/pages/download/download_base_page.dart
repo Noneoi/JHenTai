@@ -78,7 +78,9 @@ class DownloadPageState extends State<DownloadPage> {
 
   /// Acknowledge from the actual list/grid build, including the list's asynchronous group settings.
   Future<bool> showOrdinaryDownloads() {
-    final request = _waitingForOrdinaryBody ??= Completer<bool>();
+    // A new click can reach this same tab before the previous group read finishes.
+    _finishOrdinaryBodyWait();
+    final request = _waitingForOrdinaryBody = Completer<bool>();
     if (galleryType == DownloadPageGalleryType.download) {
       setState(() {}); // Ask the already selected body to confirm it is ready.
     } else {

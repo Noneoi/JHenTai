@@ -63,6 +63,7 @@ class MacDownloadNotificationService with JHLifeCircleBeanErrorCatch implements 
   final _openRequests = ValueNotifier<int>(0);
   Listenable get openRequests => _openRequests;
   bool _pendingOpen = false;
+  bool _receivedOpenSignal = false;
   Future<bool>? _takingOpenRequest;
   int _openRequestRevision = 0;
   int get openRequestRevision => _openRequestRevision;
@@ -83,6 +84,7 @@ class MacDownloadNotificationService with JHLifeCircleBeanErrorCatch implements 
     }
     channel.setMethodCallHandler((call) async {
       if (call.method == 'openDownloads') {
+        _receivedOpenSignal = true;
         _openRequests.value++;
       }
     });
@@ -166,17 +168,23 @@ class MacDownloadNotificationService with JHLifeCircleBeanErrorCatch implements 
   /// The Runner retains the click until Flutter has mounted its navigation.
   /// Keep a pulled request if the lock screen appears during the channel call.
   Future<bool> hasPendingOpenRequest() {
-    if (!isSupported || _pendingOpen) {
+    // A replacement home must share an in-flight take even when it follows an older buffered click.
+    final taking = _takingOpenRequest;
+    if (taking != null) {
+      return taking;
+    }
+    if (!isSupported || (_pendingOpen && !_receivedOpenSignal)) {
       return Future.value(_pendingOpen);
     }
-    // A replacement home can start listening while the departing home's native take is in flight.
-    return _takingOpenRequest ??= _takeOpenRequest().whenComplete(() => _takingOpenRequest = null);
+    return _takingOpenRequest = _takeOpenRequest().whenComplete(() => _takingOpenRequest = null);
   }
 
   Future<bool> _takeOpenRequest() async {
+    _receivedOpenSignal = false;
     try {
-      _pendingOpen = await channel.invokeMethod<bool>('takeOpenRequest') == true;
-      if (_pendingOpen) {
+      // An empty wake leaves the current click intact. A newly claimed click supersedes it.
+      if (await channel.invokeMethod<bool>('takeOpenRequest') == true) {
+        _pendingOpen = true;
         _openRequestRevision++;
       }
     } on Exception {

@@ -28,6 +28,7 @@ import 'package:jhentai/src/pages/details/comment/comment_page.dart';
 import 'package:jhentai/src/pages/details/details_page.dart';
 import 'package:jhentai/src/pages/details/details_page_logic.dart';
 import 'package:jhentai/src/pages/download/download_base_page.dart';
+import 'package:jhentai/src/pages/download_search/download_search_page.dart';
 import 'package:jhentai/src/pages/gallery_image/gallery_image_page.dart';
 import 'package:jhentai/src/pages/gallery_image/gallery_image_page_logic.dart';
 import 'package:jhentai/src/pages/history/history_page.dart';
@@ -449,6 +450,113 @@ void main() {
         }
         if (!releaseGroups.isCompleted) {
           releaseGroups.complete();
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+        await pumpOperation(tester, closeFixture());
+      }
+    }, variant: mac, skip: !Platform.isMacOS);
+  }
+
+  for (final width in [470.0, 1160.0]) {
+    testWidgets('a notification preserves a later download menu search at ${width}px', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(width, 658);
+      addTearDown(tester.view.reset);
+      preferenceSetting.defaultTab.value = TabBarIconNameEnum.history;
+      preferenceSetting.defaultDownloadTab.value = DownloadPageGalleryType.archive;
+      final config = localConfigService as _MemoryConfig;
+      await config.write(configKey: ConfigEnum.downloadPageBodyType, value: DownloadPageBodyType.list.index.toString());
+      final groups = config.holdRead(ConfigEnum.displayGalleryGroups);
+      final previous = macDownloadNotificationService;
+      final oldToast = FToast().context;
+      final notifications = macDownloadNotificationService = MacDownloadNotificationService();
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const channel = MacDownloadNotificationService.channel;
+      final ids = <String>{};
+      var pending = false;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method != 'takeOpenRequest') {
+          return null;
+        }
+        final take = pending;
+        pending = false;
+        return take;
+      });
+      Future<void> click(String id) async {
+        if (ids.add(id)) {
+          pending = true;
+        }
+        await messenger.handlePlatformMessage(channel.name, const StandardMethodCodec().encodeMethodCall(const MethodCall('openDownloads')), (_) {});
+        await _frames(tester);
+      }
+
+      addTearDown(() async {
+        await notifications.dispose();
+        macDownloadNotificationService = previous;
+        FToast().context = oldToast;
+        messenger.setMockMethodCallHandler(channel, null);
+      });
+      try {
+        await notifications.doInitBean();
+        await tester.pumpWidget(GetMaterialApp(
+          locale: const Locale('en', 'US'),
+          translations: LocaleText(),
+          navigatorObservers: [GetXRouterObserver(), FullScreenPageObserver()],
+          initialRoute: Routes.home,
+          getPages: Routes.pages,
+        ));
+        await _frames(tester);
+        final search = find.byType(DownloadSearchPage).hitTestable();
+        if (width < 600) {
+          toRoute(Routes.downloadSearch);
+        } else {
+          const gallery = GalleryUrl(isEH: true, gid: 42, token: galleryToken);
+          final details = EHSpiderParser.detailPage2GalleryAndDetailAndApikey(Headers(), detailPageHtml(gallery));
+          toRoute(Routes.details, arguments: DetailsPageArgument(galleryUrl: gallery, detailsPageInfo: details), offAllBefore: false);
+        }
+        await _frames(tester);
+        expect(width < 600 ? search : find.byType(DetailsPage).hitTestable(), findsOneWidget);
+        unawaited(Get.dialog<void>(const AlertDialog()));
+        await _frames(tester);
+        expect(find.byType(AlertDialog), findsOneWidget);
+
+        final list = find.byKey(const PageStorageKey('GalleryListDownloadBody'));
+        await click('first');
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(list.hitTestable(), findsOneWidget);
+        await click('second');
+        expect(notifications.openRequestRevision, 2);
+
+        await tester.tap(find.descendant(of: list, matching: find.byWidgetPredicate((w) => w is PopupMenuButton)).hitTestable());
+        await _frames(tester);
+        await tester.tap(find.text('search'.tr).hitTestable());
+        await _frames(tester);
+        final chosenSearch = tester.element(search);
+        if (width < 600) {
+          groups.complete();
+          await _frames(tester);
+          expect(tester.element(search), same(chosenSearch));
+        }
+        await click('second');
+        expect(tester.element(search), same(chosenSearch));
+        expect(notifications.openRequestRevision, 2);
+
+        // On the wide window this fresh click must return from the nested search with the database still held.
+        await click('third');
+        expect(notifications.openRequestRevision, 3);
+        expect(search, findsNothing);
+        expect(list.hitTestable(), findsOneWidget);
+        await tester.tap(find.descendant(of: find.byType(DownloadPageSegmentControl), matching: find.text('archive'.tr)).hitTestable());
+        await _frames(tester);
+        if (!groups.isCompleted) {
+          groups.complete();
+        }
+        await click('third');
+        expect(find.byKey(const PageStorageKey('ArchiveListDownloadBody')).hitTestable(), findsOneWidget);
+        expect(notifications.hasBufferedOpenRequest, isFalse);
+      } finally {
+        if (!groups.isCompleted) {
+          groups.complete();
         }
         await tester.pumpWidget(const SizedBox.shrink());
         await pumpOperation(tester, closeFixture());
