@@ -21,6 +21,7 @@ import '../../popular/popular_page.dart';
 import '../../popular/popular_page_logic.dart';
 import '../../ranklist/ranklist_page.dart';
 import '../../ranklist/ranklist_page_logic.dart';
+import '../../local_tag_subscriptions/local_tag_subscriptions_page.dart';
 import '../../read_later/read_later_page.dart';
 import '../../setting/setting_page.dart';
 import '../../watched/watched_page.dart';
@@ -113,6 +114,7 @@ class MobileLayoutPageV2State with DoubleTapToRefreshStateMixin {
         shouldRender: false,
       ),
       if (UIConfig.isMacOS) ReadLaterPage.shortcut,
+      if (UIConfig.isMacOS) LocalTagSubscriptionsPage.shortcut,
       TabBarIcon(
         name: TabBarIconNameEnum.watched,
         routeName: Routes.watched,

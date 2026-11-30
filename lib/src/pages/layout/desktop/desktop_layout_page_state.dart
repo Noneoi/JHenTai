@@ -20,6 +20,7 @@ import '../../history/history_page_logic.dart';
 import '../../popular/popular_page_logic.dart';
 import '../../ranklist/ranklist_page.dart';
 import '../../ranklist/ranklist_page_logic.dart';
+import '../../local_tag_subscriptions/local_tag_subscriptions_page.dart';
 import '../../read_later/read_later_page.dart';
 import '../../search/desktop/desktop_search_page.dart';
 import '../../search/desktop/desktop_search_page_logic.dart';
@@ -94,6 +95,7 @@ class DesktopLayoutPageState with DoubleTapToRefreshStateMixin {
         shouldRender: false,
       ),
       if (UIConfig.isMacOS) ReadLaterPage.shortcut,
+      if (UIConfig.isMacOS) LocalTagSubscriptionsPage.shortcut,
       TabBarIcon(
         name: TabBarIconNameEnum.watched,
         routeName: Routes.watched,

@@ -1,5 +1,6 @@
 import 'package:dotted_border/dotted_border.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:jhentai/src/config/ui_config.dart';
 import 'package:simple_animations/animation_controller_extension/animation_controller_extension.dart';
 import 'package:simple_animations/animation_mixin/animation_mixin.dart';
@@ -32,6 +33,7 @@ class EHTag extends StatefulWidget {
 
 class _EHTagState extends State<EHTag> with AnimationMixin {
   bool inDeleteMode = false;
+  bool _showKeyboardFocus = false;
 
   late Animation<double> animation = Tween<double>(begin: 0, end: 1).animate(CurvedAnimation(parent: controller, curve: Curves.easeIn));
 
@@ -123,10 +125,15 @@ class _EHTagState extends State<EHTag> with AnimationMixin {
       decoration: BoxDecoration(
         color: widget.tag.backgroundColor ??
             (widget.addNameSpaceColor
-                ? UIConfig.zhTagNameSpaceColor[widget.tag.tagData.key] ?? UIConfig.tagNameSpaceColor[widget.tag.tagData.key] ?? UIConfig.tagNameSpaceColor['default']
+                ? UIConfig.zhTagNameSpaceColor[widget.tag.tagData.key] ??
+                    UIConfig.tagNameSpaceColor[widget.tag.tagData.key] ??
+                    UIConfig.tagNameSpaceColor['default']
                 : UIConfig.ehTagBackGroundColor(context)),
         borderRadius: BorderRadius.circular(8),
       ),
+      foregroundDecoration: _showKeyboardFocus
+          ? BoxDecoration(border: Border.all(color: Theme.of(context).colorScheme.primary, width: 2), borderRadius: BorderRadius.circular(8))
+          : null,
       child: child,
     );
 
@@ -147,6 +154,18 @@ class _EHTagState extends State<EHTag> with AnimationMixin {
       );
     }
 
+    if (UIConfig.isMacOS && widget.onSecondaryTap != null) {
+      void showActions() => widget.onSecondaryTap!(widget.tag);
+      child = CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.f10, shift: true): showActions,
+          const SingleActivator(LogicalKeyboardKey.contextMenu): showActions,
+          if (widget.onTap != null) const SingleActivator(LogicalKeyboardKey.enter): () => widget.onTap!(widget.tag),
+          if (widget.onTap != null) const SingleActivator(LogicalKeyboardKey.space): () => widget.onTap!(widget.tag),
+        },
+        child: FocusableActionDetector(onShowFocusHighlight: (value) => setState(() => _showKeyboardFocus = value), child: child),
+      );
+    }
     return child;
   }
 }

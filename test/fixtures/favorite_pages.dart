@@ -50,7 +50,12 @@ class FavoriteBrowseSite {
   late FutureOr<String> Function(Map<String, String>) reply;
   FutureOr<String> Function(Map<String, String>)? search;
   String? popular;
+  String Function(GalleryUrl)? detail;
+  FutureOr<String> Function(HttpRequest)? myTags;
   FutureOr<bool> Function(HttpRequest)? popup;
+  bool offline = false;
+  bool expectSignedIn = true;
+  final requests = <(String, String)>[];
   final queries = <Map<String, String>>[];
   final details = <GalleryUrl>[];
   final metadata = <List<int>>[];
@@ -83,6 +88,11 @@ class FavoriteBrowseSite {
   Future<void> _serve(HttpRequest request) async {
     var detached = false;
     try {
+      requests.add((request.method, request.uri.path));
+      if (offline) {
+        request.response.statusCode = HttpStatus.serviceUnavailable;
+        return;
+      }
       if (request.uri.path == '/api.php') {
         expectSync(request.method, 'POST');
         final body = jsonDecode(await utf8.decoder.bind(request).join());
@@ -103,10 +113,19 @@ class FavoriteBrowseSite {
         }));
         return;
       }
-      expectSync(request.headers.value(HttpHeaders.cookieHeader), contains('ipb_member_id=991'));
+      if (expectSignedIn) {
+        expectSync(request.headers.value(HttpHeaders.cookieHeader), contains('ipb_member_id=991'));
+      } else {
+        expectSync(request.cookies.map((cookie) => cookie.name), isNot(contains('ipb_member_id')));
+        expectSync(request.cookies.map((cookie) => cookie.name), isNot(contains('ipb_pass_hash')));
+      }
       request.response.headers.contentType = ContentType.html;
       if (request.uri.path == '/gallerypopups.php') {
         detached = await popup!(request);
+        return;
+      }
+      if (request.uri.path == '/mytags' && myTags != null) {
+        request.response.write(await myTags!(request));
         return;
       }
       expectSync(request.method, 'GET');
@@ -122,7 +141,7 @@ class FavoriteBrowseSite {
         expectSync(request.uri.queryParameters, {'p': '0', 'hc': '0'});
         final gallery = GalleryUrl.parse('https://e-hentai.org${request.uri.path}');
         details.add(gallery);
-        request.response.write(detailPageHtml(gallery, pages: 2));
+        request.response.write(detail?.call(gallery) ?? detailPageHtml(gallery, pages: 2));
       }
     } finally {
       if (!detached) {

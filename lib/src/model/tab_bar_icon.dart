@@ -11,6 +11,7 @@ enum TabBarIconNameEnum {
   download,
   setting,
   readLater,
+  localTagSubscriptions,
 }
 
 class TabBarIcon {

@@ -4,6 +4,7 @@ import 'package:jhentai/src/service/quick_search_service.dart';
 import 'package:jhentai/src/utils/route_util.dart';
 import 'package:jhentai/src/widget/loading_state_indicator.dart';
 
+import '../config/ui_config.dart';
 import '../model/jh_layout.dart';
 import '../model/search_config.dart';
 import '../pages/search/desktop/desktop_search_page_logic.dart';
@@ -61,7 +62,8 @@ Future<void> newSearch({String? keyword, SearchConfig? rewriteSearchConfig, bool
         return;
       }
 
-      if (SearchPageMobileV2Logic.current!.state.loadingState == LoadingState.loading) {
+      // A new Mac search owns its controller, even while the previous page is waiting.
+      if (SearchPageMobileV2Logic.current!.state.loadingState == LoadingState.loading && !(UIConfig.isMacOS && forceNewRoute)) {
         return;
       }
 

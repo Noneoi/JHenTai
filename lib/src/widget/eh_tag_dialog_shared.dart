@@ -491,7 +491,10 @@ class EHTagDialogInfo extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    String content = tagData.fullTagName! + tagData.intro! + tagData.links!;
+    final content = '${tagData.fullTagName ?? ''}${tagData.intro ?? ''}${tagData.links ?? ''}';
+    if (content.isEmpty) {
+      return const SizedBox.shrink();
+    }
 
     // ListViewMode.padding keeps the scrollbar flush with the viewport's right edge
     // (the scrollbar is drawn outside the viewport padding) while the text keeps

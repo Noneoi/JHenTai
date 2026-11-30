@@ -9,6 +9,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluttertoast/fluttertoast.dart';
 import 'package:get/get.dart';
+import 'package:jhentai/src/database/database.dart';
 import 'package:jhentai/src/l18n/locale_text.dart';
 import 'package:jhentai/src/model/gallery_page.dart';
 import 'package:jhentai/src/model/gallery_url.dart';
@@ -26,6 +27,7 @@ import 'package:jhentai/src/routes/routes.dart';
 import 'package:jhentai/src/service/archive_download_service.dart';
 import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
 import 'package:jhentai/src/service/local_block_rule_service.dart';
+import 'package:jhentai/src/service/local_tag_subscription_service.dart';
 import 'package:jhentai/src/service/quick_search_service.dart';
 import 'package:jhentai/src/service/read_progress_service.dart';
 import 'package:jhentai/src/service/search_history_service.dart';
@@ -307,6 +309,8 @@ void main() {
       }
 
       try {
+        const localTag = TagData(namespace: 'artist', key: 'field notes');
+        await pumpOperation(tester, localTagSubscriptionService.add(localTag));
         await localBlockRuleService.doInitBean();
         final rule = await pumpOperation(
             tester,
@@ -607,6 +611,7 @@ void main() {
         await pumpOperation(tester, confirmed);
         await frames();
         expect(shelf.posts.length, 7);
+        expect(await pumpOperation(tester, localTagSubscriptionService.listTags()), [localTag]);
         expect(shelf.posts.last, (74, _normal, '4'));
         expect(
             shelf.reads,
