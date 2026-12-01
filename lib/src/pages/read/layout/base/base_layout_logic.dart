@@ -38,6 +38,7 @@ import '../../../../exception/eh_image_exception.dart';
 import '../../../../model/gallery_image.dart';
 import '../../../../model/read_page_info.dart';
 import '../../../../service/log.dart';
+import '../../../../service/macos_reader_language.dart';
 import '../../../../setting/read_setting.dart';
 import '../../../../utils/route_util.dart';
 import '../../../../utils/screen_size_util.dart';
@@ -96,11 +97,17 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
 
   @mustCallSuper
   void scroll2ImageIndex(int imageIndex, [Duration? duration]) {
+    if (imageIndex != readPageState.readPageInfo.currentImageIndex) {
+      readPageLogic.closePageText();
+    }
     readPageLogic.update([readPageLogic.sliderId]);
   }
 
   @mustCallSuper
   void jump2ImageIndex(int imageIndex) {
+    if (imageIndex != readPageState.readPageInfo.currentImageIndex) {
+      readPageLogic.closePageText();
+    }
     readPageLogic.syncThumbnails(imageIndex);
     readPageLogic.update([readPageLogic.sliderId]);
   }
@@ -162,6 +169,7 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
           PopupMenuItem(value: 'save_original', child: Text('${'save'.tr}(${'originalImage'.tr})')),
           if (Platform.isMacOS) PopupMenuItem(value: 'saveOriginalImageAs', child: Text('saveOriginalImageAs'.tr)),
         ],
+        if (MacosReaderLanguage.isSupported) _pageTextMenuItem(),
         PopupMenuItem(value: 'open_read_setting', child: Text('setting'.tr)),
       ],
     );
@@ -187,6 +195,9 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
         break;
       case 'saveOriginalImageAs':
         await saveImageAs(index, original: true);
+        break;
+      case 'pageText':
+        readPageLogic.openPageText(index);
         break;
       case 'open_read_setting':
         readPageLogic.openReadSetting(context);
@@ -236,6 +247,7 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
             },
           ),
           if (Platform.isMacOS) _saveImageAsSheetAction(index),
+          if (MacosReaderLanguage.isSupported) _pageTextSheetAction(index),
           if (readPageState.images[index]!.originalImageUrl != null && userSetting.hasLoggedIn()) ...[
             CupertinoActionSheetAction(
               child: ehActionSheetText('${'save'.tr}(${'originalImage'.tr})'),
@@ -268,6 +280,10 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
   /// [ReadMode.online] images use [showOnlineImageContextMenu] instead.
   void showLocalImageContextMenu(int index, BuildContext context, {Offset? position}) {
     final mode = readPageState.readPageInfo.mode;
+    if (mode == ReadMode.local && MacosReaderLanguage.isSupported && position != null) {
+      _showLocalPageTextMenu(index, context, position);
+      return;
+    }
     if (mode == ReadMode.online || mode == ReadMode.local) {
       return;
     }
@@ -328,6 +344,7 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
             },
           ),
           if (Platform.isMacOS) _saveImageAsSheetAction(index),
+          if (MacosReaderLanguage.isSupported) _pageTextSheetAction(index),
           CupertinoActionSheetAction(
             child: ehActionSheetText('reDownload'.tr),
             onPressed: () {
@@ -373,6 +390,7 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
             },
           ),
           if (Platform.isMacOS) _saveImageAsSheetAction(index),
+          if (MacosReaderLanguage.isSupported) _pageTextSheetAction(index),
         ],
         cancelButton: CupertinoActionSheetAction(child: ehActionSheetText('cancel'.tr), onPressed: backRoute),
       ),
@@ -399,6 +417,7 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
         PopupMenuItem(value: 'save', child: Text('save'.tr)),
         if (Platform.isMacOS) PopupMenuItem(value: 'saveImageAs', child: Text('saveImageAs'.tr)),
         PopupMenuItem(value: 'redownload', child: Text('reDownload'.tr)),
+        if (MacosReaderLanguage.isSupported) _pageTextMenuItem(),
         PopupMenuItem(value: 'open_read_setting', child: Text('setting'.tr)),
       ],
     );
@@ -418,6 +437,9 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
         break;
       case 'redownload':
         _reDownloadCompletedPage(index);
+        break;
+      case 'pageText':
+        readPageLogic.openPageText(index);
         break;
       case 'open_read_setting':
         readPageLogic.openReadSetting(context);
@@ -450,6 +472,7 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
         PopupMenuItem(value: 'copyImage', child: Text('copyImage'.tr)),
         PopupMenuItem(value: 'save', child: Text('save'.tr)),
         if (Platform.isMacOS) PopupMenuItem(value: 'saveImageAs', child: Text('saveImageAs'.tr)),
+        if (MacosReaderLanguage.isSupported) _pageTextMenuItem(),
         PopupMenuItem(value: 'open_read_setting', child: Text('setting'.tr)),
       ],
     );
@@ -464,9 +487,34 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
       case 'saveImageAs':
         await saveImageAs(index);
         break;
+      case 'pageText':
+        readPageLogic.openPageText(index);
+        break;
       case 'open_read_setting':
         readPageLogic.openReadSetting(context);
         break;
+    }
+  }
+
+  PopupMenuItem<String> _pageTextMenuItem() => PopupMenuItem(value: 'pageText', child: Text('readerTextTools'.tr));
+
+  CupertinoActionSheetAction _pageTextSheetAction(int index) => CupertinoActionSheetAction(
+        child: ehActionSheetText('readerTextTools'.tr),
+        onPressed: () {
+          backRoute();
+          readPageLogic.openPageText(index);
+        },
+      );
+
+  Future<void> _showLocalPageTextMenu(int index, BuildContext context, Offset position) async {
+    final action = await showMenu<String>(
+      context: context,
+      popUpAnimationStyle: AnimationStyle.noAnimation,
+      position: RelativeRect.fromLTRB(position.dx, position.dy, position.dx, position.dy),
+      items: [_pageTextMenuItem()],
+    );
+    if (action == 'pageText') {
+      readPageLogic.openPageText(index);
     }
   }
 

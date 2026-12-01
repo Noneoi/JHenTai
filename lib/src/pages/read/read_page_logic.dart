@@ -40,6 +40,7 @@ import '../../network/eh_request.dart';
 import '../../network/online_reader_image.dart';
 import '../../routes/routes.dart';
 import '../../service/local_config_service.dart';
+import '../../service/macos_reader_language.dart';
 import '../../service/log.dart';
 import '../../service/read_progress_service.dart';
 import '../../setting/preference_setting.dart';
@@ -51,6 +52,7 @@ import '../../widget/auto_mode_interval_dialog.dart';
 import '../../widget/eh_image.dart';
 import '../../widget/loading_state_indicator.dart';
 import '../home_page.dart';
+import 'reader_text_session.dart';
 import '../setting/read/setting_read_page.dart';
 import '../setting/read/tap_zone/setting_tap_zone_page.dart';
 import '../setting/keyboard_shortcuts/setting_keyboard_shortcuts_page.dart';
@@ -72,6 +74,7 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   final String sliderId = 'sliderId';
   final String tapZoneId = 'tapZoneId';
   final String guideOverlayId = 'guideOverlayId';
+  final String pageTextId = 'pageTextId';
   final String switchGalleryHintId = 'switchGalleryHintId';
 
   ReadPageState state;
@@ -153,6 +156,35 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   final keepPageMargins = <int>{}.obs;
   late final marginQueue = ReaderMarginQueue();
   ReaderOriginalPages? _originalPages;
+  ReaderTextSession? pageText;
+
+  void openPageText(int index) {
+    if (!MacosReaderLanguage.isSupported || _onlineReaderClosed || !_appShowsReader || index < 0 || index >= state.readPageInfo.pageCount) {
+      return;
+    }
+    final visible = state.visibleImageIndices.value;
+    if (visible.isNotEmpty && !visible.contains(index)) {
+      return;
+    }
+    if (state.isMenuOpen) {
+      toggleMenu();
+    }
+    pageText?.dispose();
+    pageText = ReaderTextSession(originalPages, index);
+    updateSafely([pageTextId]);
+  }
+
+  void closePageText() {
+    final session = pageText;
+    if (session == null) {
+      return;
+    }
+    pageText = null;
+    session.dispose();
+    if (!_onlineReaderClosed) {
+      updateSafely([pageTextId]);
+    }
+  }
 
   ReaderOriginalPages get originalPages {
     final reader = state;
@@ -405,6 +437,9 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
       return;
     }
     _appShowsReader = visible;
+    if (!visible) {
+      closePageText();
+    }
     _readerUpscale?.showing = _appShowsReader && _onlineRouteCurrent;
     if (this.state.readPageInfo.mode == ReadMode.online) {
       _syncOnlineViewport();
@@ -416,6 +451,9 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
       return;
     }
     _onlineRouteCurrent = current;
+    if (!current) {
+      closePageText();
+    }
     _readerUpscale?.showing = _appShowsReader && _onlineRouteCurrent;
     if (state.readPageInfo.mode == ReadMode.online) {
       _syncOnlineViewport();
@@ -517,6 +555,7 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
       return;
     }
     _onlineReaderClosed = true;
+    closePageText();
     _originalPages?.dispose();
     _readerUpscale?.dispose();
     _readerUpscale = null;
@@ -738,6 +777,9 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
     }
     _reloadKeys.putIfAbsent(index, () => state.images[index]?.reloadKey);
     _bodyRefreshes[index] = OnlineReaderImageRefresh();
+    if (pageText?.index == index) {
+      closePageText();
+    }
     _originalPages?.forgetOnline(index);
     _urlParses.remove(index)?.cancel();
     _onlineBodies[index]?.forEach((load) => load.cancel());
@@ -942,6 +984,7 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   bool get isInRight2LeftDirection => ReadSetting.isRight2LeftDirection(effectiveReadDirection);
 
   void toggleMenu() {
+    closePageText();
     state.isMenuOpen = !state.isMenuOpen;
     update([topMenuId, bottomMenuId, rightBottomInfoId]);
   }
@@ -1025,6 +1068,9 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   }
 
   void handleSlide(double pageNo) {
+    if ((pageNo - 1).toInt() != state.readPageInfo.currentImageIndex) {
+      closePageText();
+    }
     state.readPageInfo.currentImageIndex = (pageNo - 1).toInt();
     update([sliderId, pageNoId]);
   }
@@ -1217,6 +1263,9 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
     }
     final previousAnchor = state.visibleImageIndices.value.firstOrNull;
     state.updateVisibleImageIndices(visible);
+    if (pageText != null && !visible.contains(pageText!.index)) {
+      closePageText();
+    }
     if (visible.isEmpty) {
       return;
     }
@@ -1240,6 +1289,7 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
     }
 
     state.readPageInfo.currentImageIndex = index;
+    closePageText();
     update([sliderId, pageNoId, thumbnailNoId]);
   }
 

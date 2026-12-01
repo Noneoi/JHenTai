@@ -31,6 +31,7 @@ import '../../widget/eh_image.dart';
 import 'reader_canvas.dart';
 import 'reader_copy_pages_dialog.dart';
 import 'reader_shortcuts.dart';
+import 'reader_text_panel.dart';
 import '../../widget/eh_read_page_stack.dart';
 import '../../widget/eh_thumbnail.dart';
 import '../../widget/loading_state_indicator.dart';
@@ -148,7 +149,13 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
           ReadAction.toPrev: logic.toPrev,
           ReadAction.toLeft: logic.toLeft,
           ReadAction.toRight: logic.toRight,
-          ReadAction.back: backRoute,
+          ReadAction.back: () {
+            if (logic.pageText != null) {
+              logic.closePageText();
+            } else {
+              backRoute();
+            }
+          },
           ReadAction.toggleMenu: logic.toggleMenu,
           ReadAction.toggleFirstPageAlone: logic.handleM,
           ReadAction.toggleFullScreen: toggleFullScreen,
@@ -180,6 +187,18 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
                 buildSwitchGalleryHint(context),
                 buildTopMenu(context),
                 buildBottomMenu(context),
+                if (ReaderOriginalPages.isSupported)
+                  Positioned.fill(
+                    child: GetBuilder<ReadPageLogic>(
+                      id: logic.pageTextId,
+                      builder: (_) {
+                        final session = logic.pageText;
+                        return session == null
+                            ? const SizedBox.shrink()
+                            : ReaderTextPanel(key: ObjectKey(session), session: session, onClose: logic.closePageText);
+                      },
+                    ),
+                  ),
               ],
             ),
           ),
@@ -187,7 +206,7 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
       ),
     );
 
-    if (state.readPageInfo.mode == ReadMode.online) {
+    if (state.readPageInfo.mode == ReadMode.online || ReaderOriginalPages.isSupported) {
       child = PopScope(onPopInvokedWithResult: (didPop, _) {
         if (didPop) {
           logic.closeOnlineReader();
@@ -688,11 +707,18 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
                   },
                   child: Material(
                     type: MaterialType.transparency,
-                    child: IconButton(
-                      tooltip: 'readerCopyPages'.tr,
-                      icon: const Icon(Icons.copy_all_outlined, color: UIConfig.readPageButtonColor),
-                      onPressed: _copyPages,
-                    ),
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      IconButton(
+                        tooltip: 'readerTextTools'.tr,
+                        icon: const Icon(Icons.text_fields, color: UIConfig.readPageButtonColor),
+                        onPressed: () => logic.openPageText(state.readPageInfo.currentImageIndex),
+                      ),
+                      IconButton(
+                        tooltip: 'readerCopyPages'.tr,
+                        icon: const Icon(Icons.copy_all_outlined, color: UIConfig.readPageButtonColor),
+                        onPressed: _copyPages,
+                      ),
+                    ]),
                   ),
                 ),
               ),
