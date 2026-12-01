@@ -255,8 +255,12 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
       builder: (_) {
         return LayoutBuilder(
           builder: (context, constraints) {
-            logic.clearImageContainerSized();
-            state.displayRegionSize = Size(constraints.maxWidth, constraints.maxHeight);
+            // A covering route also rebuilds the reader. Dropping fitted sizes
+            // for the same viewport would collapse a long page to its placeholder.
+            if (state.displayRegionSize != constraints.biggest) {
+              state.displayRegionSize = constraints.biggest;
+              logic.clearImageContainerSized();
+            }
 
             if (logic.effectiveReadDirection == ReadDirection.top2bottomList) {
               return VerticalListLayout();

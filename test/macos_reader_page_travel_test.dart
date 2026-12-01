@@ -221,6 +221,25 @@ void main() {
       await shown(tester, 1);
       expect(rect(1).bottomRight, const Offset(640, 520));
       await pumpUntil(tester, () => cropRequests == 1);
+      ({Rect image, double scale, Offset pan, double scroll, double extent}) viewport() {
+        final view = photo(tester, 1);
+        final scroll = Scrollable.of(tester.element(frame(1).first)).position;
+        return (image: rect(1), scale: view.scale, pan: view.position, scroll: scroll.pixels, extent: scroll.maxScrollExtent);
+      }
+
+      final beforeMenu = viewport();
+      expect(beforeMenu.scroll, 1400);
+      await tester.tapAt(const Offset(320, 260), kind: PointerDeviceKind.mouse, buttons: kSecondaryMouseButton);
+      await tester.pump();
+      expect(viewport(), beforeMenu);
+      await tester.pumpAndSettle();
+      expect(find.byType(PopupMenuItem<String>), findsOneWidget);
+      expect(viewport(), beforeMenu);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byType(PopupMenuItem<String>), findsNothing);
+      expect(viewport(), beforeMenu);
+
       crop.complete({
         'status': 'cropped',
         'bounds': [0.25, 0.125, 0.75, 0.875],
@@ -247,6 +266,17 @@ void main() {
       await tester.pumpAndSettle();
       final afterPan = rect(1);
       expect(afterPan.top, lessThan(-700));
+      final middle = viewport();
+      expect(middle.scroll, inExclusiveRange(0, middle.extent));
+      final drawer = reader.openReadSetting(tester.element(find.byType(ReadPage)));
+      await tester.pumpAndSettle();
+      expect(find.byType(SettingReadPage), findsOneWidget);
+      expect(viewport(), middle);
+      await tester.tapAt(const Offset(12, 250));
+      await tester.pumpAndSettle();
+      await drawer;
+      expect(viewport(), middle);
+      expect(cropRequests, 1);
       final requests = cropRequests;
       readSetting.readerImageBrightness.value = 80;
       await tester.pumpAndSettle();

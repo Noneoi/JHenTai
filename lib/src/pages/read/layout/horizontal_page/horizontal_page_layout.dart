@@ -34,7 +34,7 @@ class HorizontalPageLayout extends BaseLayout {
           focus: readPageState.focusNode,
           child: frame,
         ));
-    return ReaderSinglePage.decoded(source, original?.fit ?? BoxFit.contain, gestures);
+    return ReaderSinglePage.decoded(source, original?.fit ?? BoxFit.contain, frame, interactiveFrame: gestures);
   }
 
   @override

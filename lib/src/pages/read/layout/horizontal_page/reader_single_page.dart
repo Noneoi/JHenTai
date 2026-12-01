@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' show precisionErrorTolerance;
-import 'package:flutter/rendering.dart' show ScrollDirection;
+import 'package:flutter/gestures.dart' show PointerMoveEvent, kPrimaryButton;
 import 'package:flutter/widgets.dart';
 import 'package:get/get.dart';
 import 'package:photo_view/photo_view.dart';
@@ -112,14 +112,17 @@ class ReaderSinglePage extends StatefulWidget {
 
   // At this point EHImage has fitted the actual decoded (possibly cropped)
   // pixels. A placeholder or an uncropped container cannot supply this size.
-  static Widget decoded(Size? source, BoxFit fit, Widget child) => Builder(builder: (context) {
-        final page = context.findAncestorStateOfType<_ReaderSinglePageState>()!;
+  static Widget decoded(Size? source, BoxFit fit, Widget frame, {Widget? interactiveFrame}) => Builder(builder: (context) {
+        final page = context.findAncestorStateOfType<_ReaderSinglePageState>();
+        if (page == null) {
+          return frame;
+        }
         final decoded = (context: context, source: source, fit: fit);
         if (page._decoded != decoded) {
           page._decoded = decoded;
           page._schedule();
         }
-        return SizeChangedLayoutNotifier(child: child);
+        return SizeChangedLayoutNotifier(child: interactiveFrame ?? frame);
       });
 
   @override
@@ -292,13 +295,20 @@ class _ReaderSinglePageState extends State<ReaderSinglePage> {
   }
 
   void _interact() {
-    if (photo.isMagnified) {
+    if (_followCorner && photo.temporaryZoom == null && photo.isMagnified) {
       _followCorner = false;
+    }
+  }
+
+  void _pointerMoved(PointerMoveEvent event) {
+    if ((event.buttons & kPrimaryButton) != 0) {
+      _interact();
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final corner = widget.corner.alignment;
     Widget child = widget.child;
     if (widget.fitWidth) {
       child = Center(child: SingleChildScrollView(controller: _scroll ??= ScrollController(), child: child));
@@ -307,13 +317,21 @@ class _ReaderSinglePageState extends State<ReaderSinglePage> {
       onNotification: (notification) {
         if (notification is SizeChangedLayoutNotification) {
           _schedule();
-        } else if (notification is UserScrollNotification && notification.direction != ScrollDirection.idle) {
-          _interact();
+        } else if (corner != null && notification is ScrollUpdateNotification && notification.metrics.axis == Axis.vertical) {
+          final scroll = notification.metrics;
+          if (scroll.pixels != (corner.y > 0 ? scroll.maxScrollExtent : scroll.minScrollExtent)) {
+            _interact();
+          }
         }
         return false;
       },
       child: SizeChangedLayoutNotifier(
-        child: Listener(onPointerDown: (_) => _interact(), onPointerPanZoomStart: (_) => _interact(), child: child),
+        child: Listener(
+          // A stationary press can open a menu while the page is awaiting a crop.
+          onPointerMove: corner == null ? null : _pointerMoved,
+          onPointerPanZoomUpdate: corner == null ? null : (_) => _interact(),
+          child: child,
+        ),
       ),
     );
   }

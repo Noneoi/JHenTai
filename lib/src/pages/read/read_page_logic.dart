@@ -257,6 +257,9 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
     readDirectionLister = ever(readSetting.readDirection, (_) => onEffectiveSettingChanged());
 
     imageSpaceLister = ever(readSetting.imageSpace, (_) {
+      if (isInDoubleColumnReadDirection) {
+        clearImageContainerSized();
+      }
       updateSafely([layoutId]);
     });
 
