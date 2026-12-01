@@ -1,4 +1,5 @@
 import AppKit
+import CoreServices
 import Darwin
 import Foundation
 import ImageIO
@@ -77,6 +78,7 @@ final class ReaderPageClipboard {
   private static let retainedBudget = 256 * 1_024 * 1_024
   private static let retainedCount = 4
   private static let lifetime: TimeInterval = 24 * 3_600
+  private static let pngIdentifier = "public.png"
 
   private let directory: URL
   private let files = FileManager.default
@@ -180,13 +182,15 @@ final class ReaderPageClipboard {
   }
 
   private func imageItem(for input: ReaderClipboardSource, staged: URL, pngLimit: Int) throws -> ReaderClipboardBatch.Item {
-    guard let raster = ReaderPageRaster(at: staged), let format = UTType(raster.type),
-          let fileExtension = format.preferredFilenameExtension else { throw ReaderPageFileError.unsupported }
+    guard let raster = ReaderPageRaster(at: staged),
+          let fileExtension = Self.filenameExtension(for: raster.type, keeping: staged.pathExtension) else {
+      throw ReaderPageFileError.unsupported
+    }
     guard raster.fits(maxSide: 16_384, maxPixels: 20_000_000), pngLimit > 0 else {
       throw ReaderPageFileError.tooLarge
     }
     let png: Data
-    if format == .png, raster.orientation == 1, raster.frameCount == 1 {
+    if raster.type == Self.pngIdentifier, raster.orientation == 1, raster.frameCount == 1 {
       // PNG sources already have a pasteable image representation.
       let size = try staged.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
       guard size <= pngLimit else { throw ReaderPageFileError.tooLarge }
@@ -196,7 +200,7 @@ final class ReaderPageClipboard {
         throw ReaderPageFileError.unsupported
       }
       let output = NSMutableData()
-      guard let writer = CGImageDestinationCreateWithData(output, UTType.png.identifier as CFString, 1, nil) else {
+      guard let writer = CGImageDestinationCreateWithData(output, Self.pngIdentifier as CFString, 1, nil) else {
         throw ReaderPageFileError.failed
       }
       CGImageDestinationAddImage(writer, image, nil)
@@ -206,12 +210,30 @@ final class ReaderPageClipboard {
     }
 
     var url = staged
-    if UTType(filenameExtension: staged.pathExtension) != format {
+    if staged.pathExtension != fileExtension {
       url = staged.deletingPathExtension().appendingPathExtension(fileExtension)
       try files.moveItem(at: staged, to: url)
     }
     guard let stamp = ReaderPageFileStamp.read(at: url.path) else { throw ReaderPageFileError.failed }
     let snapshot = ReaderPageFile(path: url.path, revision: stamp.revision)
     return ReaderClipboardBatch.Item(source: input, staged: snapshot, png: png)
+  }
+
+  private static func filenameExtension(for identifier: String, keeping current: String) -> String? {
+    if #available(macOS 11.0, *) {
+      guard let type = UTType(identifier), let preferred = type.preferredFilenameExtension else { return nil }
+      return UTType(filenameExtension: current) == type ? current : preferred
+    }
+
+    let type = identifier as CFString
+    guard let preferred = UTTypeCopyPreferredTagWithClass(type, kUTTagClassFilenameExtension)?.takeRetainedValue() else {
+      return nil
+    }
+    if let currentType = UTTypeCreatePreferredIdentifierForTag(
+      kUTTagClassFilenameExtension, current as CFString, nil
+    )?.takeRetainedValue(), UTTypeEqual(currentType, type) {
+      return current
+    }
+    return preferred as String
   }
 }

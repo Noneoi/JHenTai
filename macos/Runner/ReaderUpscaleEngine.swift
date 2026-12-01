@@ -191,8 +191,7 @@ private struct UpscaleSource {
   init(url: URL, widthLimit: Int) throws {
     let descriptor = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
     guard descriptor >= 0 else { throw ReaderUpscaleFailure.missingSource }
-    let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-    defer { try? handle.close() }
+    defer { close(descriptor) }
     var info = stat()
     guard fstat(descriptor, &info) == 0, (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG) else {
       throw ReaderUpscaleFailure.missingSource
@@ -200,8 +199,8 @@ private struct UpscaleSource {
     guard info.st_size > 0 else { throw ReaderUpscaleFailure.unsupportedImage }
     guard info.st_size <= Self.byteLimit else { throw ReaderUpscaleFailure.resourceLimit }
     let stamp = FileStamp(info)
-    let bytes = try handle.read(upToCount: Int(info.st_size) + 1) ?? Data()
-    guard fstat(descriptor, &info) == 0, stamp == FileStamp(info), bytes.count == Int(info.st_size) else {
+    let bytes = try Self.readBytes(from: descriptor, size: Int(info.st_size))
+    guard fstat(descriptor, &info) == 0, stamp == FileStamp(info) else {
       throw ReaderUpscaleFailure.sourceChanged
     }
 
@@ -229,6 +228,29 @@ private struct UpscaleSource {
     self.width = orientation >= 5 ? rawHeight : rawWidth
     self.height = orientation >= 5 ? rawWidth : rawHeight
     try checkUnchanged()
+  }
+
+  private static func readBytes(from descriptor: Int32, size: Int) throws -> Data {
+    // Read one byte past the checked size to detect growth without an unbounded read.
+    var bytes = Data(count: size + 1)
+    let count = try bytes.withUnsafeMutableBytes { buffer in
+      var offset = 0
+      while offset < buffer.count {
+        let length = min(buffer.count - offset, 256 * 1_024)
+        let read = Darwin.read(descriptor, buffer.baseAddress!.advanced(by: offset), length)
+        if read > 0 {
+          offset += read
+        } else if read == 0 {
+          break
+        } else if errno != EINTR {
+          throw ReaderUpscaleFailure.failed
+        }
+      }
+      return offset
+    }
+    guard count == size else { throw ReaderUpscaleFailure.sourceChanged }
+    bytes.count = size
+    return bytes
   }
 
   func checkUnchanged() throws {
