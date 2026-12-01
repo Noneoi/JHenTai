@@ -1045,7 +1045,7 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
     layoutLogic.closeAutoMode();
   }
 
-  void handleTapZone(int index) {
+  void handleTapZone(int index, BuildContext context) {
     if (!inited) {
       return;
     }
@@ -1067,6 +1067,10 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
         toLeft();
       case TapZoneAction.flipRight:
         toRight();
+      case TapZoneAction.back:
+        if (!state.showTapZoneGuide && pageText == null && ModalRoute.isCurrentOf(context) == true) {
+          Navigator.of(context).maybePop();
+        }
     }
   }
 

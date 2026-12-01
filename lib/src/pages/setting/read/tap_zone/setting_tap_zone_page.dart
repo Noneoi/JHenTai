@@ -42,14 +42,14 @@ class _SettingTapZonePageState extends State<SettingTapZonePage> {
                     color: TapZoneGuideOverlay.actionColor(action),
                   ),
                   const SizedBox(width: 12),
-                  Text(action.i18nKey.tr),
+                  Flexible(child: Text(action.i18nKey.tr)),
                 ],
               ),
             ),
         ],
       ),
     );
-    if (action == null || action == _config.actions[index]) {
+    if (!mounted || action == null || action == _config.actions[index]) {
       return;
     }
     List<TapZoneAction> actions = List.of(_config.actions);
@@ -120,11 +120,12 @@ class _SettingTapZonePageState extends State<SettingTapZonePage> {
   }
 
   Widget _buildPresetSelector(BuildContext context) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
+    return Wrap(
+      alignment: WrapAlignment.center,
+      spacing: 24,
+      runSpacing: 8,
       children: [
         _buildPresetCard(context, preset: TapZoneConfig.classic(), label: 'tapZonePresetClassic'.tr),
-        const SizedBox(width: 24),
         _buildPresetCard(context, preset: TapZoneConfig.vertical(), label: 'tapZonePresetVertical'.tr),
       ],
     );
@@ -159,7 +160,7 @@ class _SettingTapZonePageState extends State<SettingTapZonePage> {
                   Icon(Icons.check_circle, size: 16, color: accent),
                   const SizedBox(width: 4),
                 ],
-                Text(label, style: TextStyle(fontWeight: selected ? FontWeight.bold : FontWeight.normal)),
+                Flexible(child: Text(label, style: TextStyle(fontWeight: selected ? FontWeight.bold : FontWeight.normal))),
               ],
             ),
           ],
@@ -264,16 +265,16 @@ class _SettingTapZonePageState extends State<SettingTapZonePage> {
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(title),
+              Expanded(child: Text(title)),
+              const SizedBox(width: 8),
               Text('$value%'),
             ],
           ),
         ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Text(subtitle, style: const TextStyle(fontSize: 12, color: Colors.grey)),
+          child: Text(subtitle, style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant)),
         ),
         Slider(
           value: value.toDouble(),

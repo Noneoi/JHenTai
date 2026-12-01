@@ -452,13 +452,21 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
           config.middleRowHeightRatio,
           config.bottomRowHeightRatio,
         ];
-        Widget buildCell(int index) => Expanded(
-              flex: columnFlex[index % 3],
-              child: GestureDetector(
-                onTap: () => logic.handleTapZone(index),
-                behavior: HitTestBehavior.opaque,
-              ),
-            );
+        Widget buildCell(int index) {
+          final back = config.actions[index] == TapZoneAction.back;
+          void tap() => logic.handleTapZone(index, context);
+          final gesture = GestureDetector(
+            onTap: tap,
+            // In the margins there may be no image gesture to win a hold.
+            onLongPress: back ? () {} : null,
+            excludeFromSemantics: back,
+            behavior: HitTestBehavior.opaque,
+          );
+          return Expanded(
+            flex: columnFlex[index % 3],
+            child: back ? Semantics(label: TapZoneAction.back.i18nKey.tr, button: true, onTap: tap, child: gesture) : gesture,
+          );
+        }
 
         return Column(
           children: [

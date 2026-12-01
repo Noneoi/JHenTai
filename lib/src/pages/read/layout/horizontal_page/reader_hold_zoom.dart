@@ -30,18 +30,23 @@ class ReaderHoldZoom extends StatefulWidget {
 class _ReaderHoldZoomState extends State<ReaderHoldZoom> with WidgetsBindingObserver {
   ReaderHoldZoom? _pressedPage;
   ReaderPhotoSnapshot? _before;
+  int? _pointer;
   late int _viewId;
 
   bool get _onPage => widget.pages.hasClients && (widget.pages.page! - widget.page).abs() < precisionErrorTolerance;
 
-  void _press(LongPressDownDetails details) {
+  void _press(PointerDownEvent event) {
     final lifecycle = WidgetsBinding.instance.lifecycleState;
-    if (!widget.focus.hasPrimaryFocus ||
+    if (_pointer != null ||
+        event.kind != PointerDeviceKind.mouse ||
+        event.buttons != kPrimaryButton ||
+        !widget.focus.hasPrimaryFocus ||
         !_onPage ||
         ModalRoute.isCurrentOf(context) == false ||
         (lifecycle != null && lifecycle != AppLifecycleState.resumed)) {
       return;
     }
+    _pointer = event.pointer;
     _pressedPage = widget;
     _viewId = View.of(context).viewId;
     widget.focus.addListener(_checkFocusAndPage);
@@ -66,6 +71,16 @@ class _ReaderHoldZoomState extends State<ReaderHoldZoom> with WidgetsBindingObse
 
   void _checkFocusAndPage() {
     if (!widget.focus.hasPrimaryFocus || !_onPage) {
+      _cancelPress();
+    }
+  }
+
+  void _cancelPress() {
+    final pointer = _pointer;
+    if (pointer != null) {
+      // Reject the underlying tap zone too, even if the button comes up
+      // before the long-press deadline after focus or the page has changed.
+      GestureBinding.instance.cancelPointer(pointer);
       _restore();
     }
   }
@@ -76,6 +91,7 @@ class _ReaderHoldZoomState extends State<ReaderHoldZoom> with WidgetsBindingObse
       return;
     }
     _pressedPage = null;
+    _pointer = null;
     page.focus.removeListener(_checkFocusAndPage);
     page.pages.removeListener(_checkFocusAndPage);
     WidgetsBinding.instance.removeObserver(this);
@@ -86,14 +102,14 @@ class _ReaderHoldZoomState extends State<ReaderHoldZoom> with WidgetsBindingObse
   @override
   void didChangeViewFocus(ViewFocusEvent event) {
     if (event.viewId == _viewId && event.state == ViewFocusState.unfocused) {
-      _restore();
+      _cancelPress();
     }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) {
-      _restore();
+      _cancelPress();
     }
   }
 
@@ -101,7 +117,7 @@ class _ReaderHoldZoomState extends State<ReaderHoldZoom> with WidgetsBindingObse
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (ModalRoute.isCurrentOf(context) == false) {
-      _restore();
+      _cancelPress();
     }
   }
 
@@ -109,38 +125,38 @@ class _ReaderHoldZoomState extends State<ReaderHoldZoom> with WidgetsBindingObse
   void didUpdateWidget(ReaderHoldZoom oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!widget.enabled || widget.pages != oldWidget.pages || widget.page != oldWidget.page || widget.focus != oldWidget.focus) {
-      _restore();
+      _cancelPress();
     }
   }
 
   @override
   void dispose() {
-    _restore();
+    _cancelPress();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     return Listener(
+      onPointerDown: widget.enabled ? _press : null,
       // Flutter's long-press cancel callback only covers *unaccepted* presses.
       onPointerCancel: widget.enabled
           ? (event) {
-              if (event.kind == PointerDeviceKind.mouse) {
+              if (event.pointer == _pointer) {
                 _restore();
               }
             }
           : null,
       onPointerMove: widget.enabled
           ? (event) {
-              if (event.kind == PointerDeviceKind.mouse && (event.buttons & kPrimaryButton) == 0) {
-                _restore();
+              if (event.pointer == _pointer && (event.buttons & kPrimaryButton) == 0) {
+                _cancelPress();
               }
             }
           : null,
       child: GestureDetector(
         supportedDevices: const {PointerDeviceKind.mouse},
         excludeFromSemantics: true,
-        onLongPressDown: widget.enabled ? _press : null,
         onLongPressCancel: widget.enabled ? _restore : null,
         onLongPressStart: widget.enabled ? _start : null,
         onLongPressMoveUpdate: widget.enabled ? (details) => _follow(details.globalPosition) : null,

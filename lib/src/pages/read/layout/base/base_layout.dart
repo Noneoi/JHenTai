@@ -126,6 +126,28 @@ abstract class BaseLayout extends StatelessWidget {
 
   Widget wrapDecodedPage(int index, Widget frame, {ExtendedRawImage? original}) => frame;
 
+  Widget _imageMenu(BuildContext context, int index, Widget child) {
+    final mode = readPageState.readPageInfo.mode;
+    void open(Offset? point) {
+      if (mode == ReadMode.online) {
+        logic.showOnlineImageContextMenu(index, context, position: point);
+      } else {
+        logic.showLocalImageContextMenu(index, context, position: point);
+      }
+    }
+
+    // A semantics long press has no user-supplied pointer position. Keep the
+    // tablet action sheet for sources that offer it.
+    final sheetForSemantics = logic.usesMacTabletMenu && mode != ReadMode.local;
+    final image = GestureDetector(
+      excludeFromSemantics: sheetForSemantics,
+      onLongPressStart: (details) => open(details.globalPosition),
+      onSecondaryTapDown: (details) => open(details.globalPosition),
+      child: child,
+    );
+    return sheetForSemantics ? Semantics(onLongPress: () => open(null), child: image) : image;
+  }
+
   /// online mode: parsing and loading automatically while scrolling
   Widget buildItemInOnlineMode(BuildContext context, int index) {
     return GetBuilder<ReadPageLogic>(
@@ -219,10 +241,10 @@ abstract class BaseLayout extends StatelessWidget {
 
   Widget _buildOnlineImage(BuildContext context, int index) {
     final image = readPageState.images[index]!;
-    return GestureDetector(
-      onLongPressStart: (details) => logic.showOnlineImageContextMenu(index, context, position: details.globalPosition),
-      onSecondaryTapDown: (details) => logic.showOnlineImageContextMenu(index, context, position: details.globalPosition),
-      child: OnlineReaderBody(
+    return _imageMenu(
+      context,
+      index,
+      OnlineReaderBody(
         key: ValueKey((index, image)),
         image: image,
         reader: readPageLogic,
@@ -331,23 +353,16 @@ abstract class BaseLayout extends StatelessWidget {
           return _buildLocalImage(context, index);
         }
 
-        return GestureDetector(
-          onLongPressStart: (details) => logic.showLocalImageContextMenu(index, context, position: details.globalPosition),
-          onSecondaryTapDown: (details) => logic.showLocalImageContextMenu(index, context, position: details.globalPosition),
-          child: _buildPageImage(context, index, readPageState.images[index]!.copyWith(
-            path: superResolutionService.computeImageOutputRelativePath(readPageState.images[index]!.path!),
-          )),
+        final enhanced = readPageState.images[index]!.copyWith(
+          path: superResolutionService.computeImageOutputRelativePath(readPageState.images[index]!.path!),
         );
+        return _imageMenu(context, index, _buildPageImage(context, index, enhanced));
       },
     );
   }
 
   Widget _buildLocalImage(BuildContext context, int index) {
-    return GestureDetector(
-      onLongPressStart: (details) => logic.showLocalImageContextMenu(index, context, position: details.globalPosition),
-      onSecondaryTapDown: (details) => logic.showLocalImageContextMenu(index, context, position: details.globalPosition),
-      child: _buildPageImage(context, index, readPageState.images[index]!),
-    );
+    return _imageMenu(context, index, _buildPageImage(context, index, readPageState.images[index]!));
   }
 
   Widget _buildPageImage(BuildContext context, int index, GalleryImage image, {OnlineReaderImageLoad? load}) {

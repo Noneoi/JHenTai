@@ -9,11 +9,10 @@ enum TapZoneAction {
   nextPage,
   toggleMenu,
   flipLeft,
-  flipRight;
+  flipRight,
+  back;
 
-  /// Display order in the picker dialog: none, left/right flip, prev/next,
-  /// then menu. Kept separate from [values] so presentation can differ from
-  /// the storage layout.
+  /// Display order in the picker, independent of the persisted indices.
   static const List<TapZoneAction> pickerOrder = [
     TapZoneAction.none,
     TapZoneAction.flipLeft,
@@ -21,6 +20,7 @@ enum TapZoneAction {
     TapZoneAction.prevPage,
     TapZoneAction.nextPage,
     TapZoneAction.toggleMenu,
+    TapZoneAction.back,
   ];
 
   String get i18nKey => switch (this) {
@@ -30,6 +30,7 @@ enum TapZoneAction {
         TapZoneAction.toggleMenu => 'tapZoneActionToggleMenu',
         TapZoneAction.flipLeft => 'tapZoneActionFlipLeft',
         TapZoneAction.flipRight => 'tapZoneActionFlipRight',
+        TapZoneAction.back => 'back',
       };
 }
 
