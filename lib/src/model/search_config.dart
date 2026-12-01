@@ -136,6 +136,40 @@ class SearchConfig {
     includeMisc = false;
   }
 
+  /// Starts an ordinary search with just the chosen gallery category.
+  SearchConfig? forGalleryCategory(String category) {
+    final result = searchType == SearchType.gallery || searchType == SearchType.watched
+        ? copyWith(searchType: SearchType.gallery)
+        : SearchConfig(keyword: keyword, tags: tags?.toList(), language: language);
+    result.searchFavoriteCategoryIndex = null;
+    result.disableAllCategories();
+    switch (category) {
+      case 'Doujinshi':
+        result.includeDoujinshi = true;
+      case 'Manga':
+        result.includeManga = true;
+      case 'Artist CG':
+        result.includeArtistCG = true;
+      case 'Game CG':
+        result.includeGameCg = true;
+      case 'Western':
+        result.includeWestern = true;
+      case 'Non-H':
+        result.includeNonH = true;
+      case 'Image Set':
+        result.includeImageSet = true;
+      case 'Cosplay':
+        result.includeCosplay = true;
+      case 'Asian Porn':
+        result.includeAsianPorn = true;
+      case 'Misc':
+        result.includeMisc = true;
+      default:
+        return null;
+    }
+    return result;
+  }
+
   /// search path
   String toPath() {
     switch (searchType) {

@@ -60,6 +60,7 @@ import '../../model/gallery_read_progress.dart';
 import '../../model/gallery_metadata.dart';
 import '../../model/gallery_note.dart';
 import '../../model/search_config.dart';
+import '../../model/search_resume_position.dart';
 import '../../model/tag_set.dart';
 import '../../model/thumbnail_group.dart';
 import '../../service/favorite_write_service.dart';
@@ -87,6 +88,8 @@ import '../../widget/re_unlock_dialog.dart';
 import 'details_page_state.dart';
 import 'gallery_detail_loader.dart';
 
+typedef DetailsSearchSource = ({SearchConfig config, SearchResumeSite site});
+
 class DetailsPageArgument {
   final GalleryUrl galleryUrl;
 
@@ -94,7 +97,9 @@ class DetailsPageArgument {
 
   final GalleryDetailsResponse? detailsPageInfo;
 
-  const DetailsPageArgument({required this.galleryUrl, this.gallery, this.detailsPageInfo});
+  final DetailsSearchSource? searchSource;
+
+  const DetailsPageArgument({required this.galleryUrl, this.gallery, this.detailsPageInfo, this.searchSource});
 
   @override
   String toString() {
@@ -163,6 +168,24 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
   ({FavoriteWriteItem item, FavoriteSession session})? _confirmedFavorite;
   GalleryDownloadInfo? _retainedDownload;
   int _readRequest = 0;
+
+  VoidCallback? searchCategoryAction(String category) {
+    final route = _route;
+    if (route == null) {
+      return null;
+    }
+    final source = (route.settings.arguments as DetailsPageArgument).searchSource;
+    final config = (source?.config ?? SearchConfig()).forGalleryCategory(category);
+    if (config == null) {
+      return null;
+    }
+    return () {
+      if (!isClosed && isRouteVisible(route)) {
+        final site = source?.site ?? (state.galleryUrl.isEH ? SearchResumeSite.eh : SearchResumeSite.ex);
+        newSearch(rewriteSearchConfig: config, forceNewRoute: true, searchSite: site);
+      }
+    };
+  }
 
   bool get openedFromReadLater => _readLaterEntry != null;
 

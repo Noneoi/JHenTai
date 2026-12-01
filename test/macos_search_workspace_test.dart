@@ -998,7 +998,7 @@ void main() {
       await tester.enterText(field, keyword);
       await _renderFrames(tester);
       expect(requests.requestedTags, isNot(contains(keyword)));
-      final lookup = find.widgetWithIcon(IconButton, Icons.travel_explore);
+      final lookup = find.byKey(const ValueKey('macos-lookup-site-tags'));
       await tester.ensureVisible(lookup);
       await tester.pumpAndSettle();
       await tester.tap(lookup);
@@ -1012,7 +1012,7 @@ void main() {
       await _renderFrames(tester);
       response.complete([EHRawTag(namespace: 'artist', key: keyword)]);
       await _renderFrames(tester);
-      expect(find.byType(SearchSuggestionList), findsNothing);
+      expect(find.byKey(ValueKey('macos-search-tag-artist:$keyword')), findsNothing);
       expect(tester.takeException(), isNull);
     }
     expect(find.byType(EHSearchConfigDialog), findsNothing);

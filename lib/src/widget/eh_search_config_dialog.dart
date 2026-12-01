@@ -8,7 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/extension/widget_extension.dart';
 import 'package:jhentai/src/model/search_config.dart';
-import 'package:jhentai/src/pages/search/mixin/search_page_mixin.dart';
+import 'package:jhentai/src/widget/search_tag_highlight.dart';
 import 'package:jhentai/src/service/tag_translation_service.dart';
 import 'package:jhentai/src/setting/favorite_setting.dart';
 import 'package:jhentai/src/utils/route_util.dart';
@@ -21,7 +21,8 @@ import '../consts/locale_consts.dart';
 import '../database/database.dart';
 import '../model/search_tag.dart';
 import '../pages/search/desktop/macos_search_filter_label.dart';
-import '../pages/search/mixin/search_page_logic_mixin.dart' show fetchOfficialSearchTagSuggestions, fetchSearchTagSuggestions;
+import '../pages/search/macos_tag_suggestion_list.dart';
+import '../pages/search/search_tag_suggestions.dart';
 import '../service/log.dart';
 import 'eh_gallery_category_tag.dart';
 import 'search_tag_library_dialog.dart';
@@ -50,8 +51,8 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
   Timer? _suggestionTimer;
   int _suggestionRevision = 0;
   late TextEditingValue _previousInput;
-  List<TagAutoCompletionMatch>? _inlineSuggestions;
-  final _suggestionFocus = FocusNode(skipTraversal: true);
+  MacosTagSuggestionsController? _macosSuggestions;
+  final _firstMatchFocus = FocusNode();
   SearchTagOperator _newOperator = SearchTagOperator.include;
 
   final LayerLink layerLink = LayerLink();
@@ -72,6 +73,12 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
     quickSearchName = widget.quickSearchName;
     final keyword = searchConfig.keyword ?? '';
     _keywordController = TextEditingController.fromValue(TextEditingValue(text: keyword, selection: TextSelection.collapsed(offset: keyword.length)));
+    if (UIConfig.isMacOS) {
+      _macosSuggestions = MacosTagSuggestionsController(
+        automaticSiteFallback: false,
+        canPublish: () => mounted && ModalRoute.of(context)?.isCurrent == true,
+      );
+    }
     _previousInput = _keywordController.value;
     _keywordController.addListener(_inputChanged);
   }
@@ -79,7 +86,8 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
   @override
   void dispose() {
     _cancelSuggestionLookup();
-    _suggestionFocus.dispose();
+    _macosSuggestions?.dispose();
+    _firstMatchFocus.dispose();
     _keywordController.dispose();
     _bodyScrollController.dispose();
     _suggestionScrollController.dispose();
@@ -246,12 +254,12 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
         canRequestFocus: false,
         onKeyEvent: _handleFieldKey,
         child: TextField(
+          groupId: UIConfig.isMacOS ? _keywordController : EditableText,
           focusNode: focusNode,
           decoration: InputDecoration(
             isDense: true,
             alignLabelWithHint: true,
             labelText: 'keyword'.tr,
-            suffixIcon: UIConfig.isMacOS && !tagTranslationService.isReady ? _siteSuggestionButton() : null,
             labelStyle: const TextStyle(fontSize: 12),
             helperText: UIConfig.isMacOS ? null : searchConfig.computeTagKeywords(withTranslation: true, separator: '  /  '),
             helperMaxLines: 99,
@@ -259,7 +267,7 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
             hintStyle: TextStyle(fontSize: 12, color: UIConfig.searchConfigDialogFieldHintTextColor(context)),
           ),
           controller: _keywordController,
-          onTap: hideSuggestions,
+          onTap: UIConfig.isMacOS ? () => _macosSuggestions!.setInput(_keywordController.value) : hideSuggestions,
           onEditingComplete: UIConfig.isMacOS ? () {} : null,
           onSubmitted: (keyword) {
             if (_composing) {
@@ -282,39 +290,46 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
       return field;
     }
     final tags = searchConfig.tags ?? const <TagData>[];
-    final matches = _inlineSuggestions;
+    final suggestions = _macosSuggestions!;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Actions(
-          actions: {
-            DismissIntent: CallbackAction<DismissIntent>(onInvoke: (intent) {
-              if (_composing) {
-                return null;
-              }
-              if (_inlineSuggestions != null) {
-                hideSuggestions();
-                return null;
-              }
-              return Actions.maybeInvoke(context, intent);
-            }),
-          },
-          child: field,
-        ),
-        if (matches != null)
-          matches.isEmpty
-              ? Text('noData'.tr, style: Theme.of(context).textTheme.bodySmall)
-              : Focus(
-                  focusNode: _suggestionFocus,
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxHeight: 144),
-                    child: SearchSuggestionList(
-                      suggestions: matches,
-                      scrollController: _suggestionScrollController,
-                      onTapSuggestion: _useSuggestion,
+        TextFieldTapRegion(
+          groupId: _keywordController,
+          onTapOutside: (_) => hideSuggestions(),
+          child: Actions(
+            actions: {
+              DismissIntent: CallbackAction<DismissIntent>(onInvoke: (intent) {
+                if (_composing) {
+                  return null;
+                }
+                if (suggestions.hasSuggestionsPanel) {
+                  hideSuggestions();
+                  focusNode.requestFocus();
+                  return null;
+                }
+                return Actions.maybeInvoke(context, intent);
+              }),
+            },
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                field,
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 176),
+                  child: EHWheelSpeedController(
+                    controller: _suggestionScrollController,
+                    child: CustomScrollView(
+                      shrinkWrap: true,
+                      controller: _suggestionScrollController,
+                      slivers: [MacosTagSuggestionList(controller: suggestions, firstMatchFocus: _firstMatchFocus, onSelect: _useSuggestion)],
                     ),
                   ),
                 ),
+              ],
+            ),
+          ),
+        ),
         Wrap(
           spacing: 8,
           crossAxisAlignment: WrapCrossAlignment.center,
@@ -413,22 +428,6 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
         }
       }
     });
-  }
-
-  Widget _siteSuggestionButton() {
-    return ValueListenableBuilder<TextEditingValue>(
-      valueListenable: _keywordController,
-      builder: (_, value, __) => IconButton(
-        tooltip: 'lookupSiteTagSuggestions'.tr,
-        icon: const Icon(Icons.travel_explore, size: 19),
-        onPressed: value.text.trim().isEmpty || _composing
-            ? null
-            : () {
-                hideSuggestions();
-                _loadSuggestions(value.text, _suggestionRevision, fromSite: true);
-              },
-      ),
-    );
   }
 
   Widget _buildFavoriteHint() {
@@ -916,47 +915,43 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
 
   bool get _composing => _keywordController.value.isComposingRangeValid && !_keywordController.value.composing.isCollapsed;
 
-  void _replaceInput(String text) {
+  void _replaceInput(String text, {int? caret}) {
     searchConfig.keyword = text;
-    _previousInput = TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length));
+    _previousInput = TextEditingValue(text: text, selection: TextSelection.collapsed(offset: caret ?? text.length));
     _keywordController.value = _previousInput;
   }
 
   void _inputChanged() {
     final previous = _previousInput;
     final value = _previousInput = _keywordController.value;
-    if (previous.text == value.text && previous.composing == value.composing) {
+    if (previous == value) {
       return;
     }
     searchConfig.keyword = value.text;
     isDoubleBackspace = false;
+    final suggestions = _macosSuggestions;
+    if (suggestions != null) {
+      suggestions.setInput(value);
+      return;
+    }
+    if (previous.text == value.text && previous.composing == value.composing) {
+      return;
+    }
     hideSuggestions();
-    // Editing a Mac filter or saved search is local. The site lookup requires an explicit click.
-    if (_composing || value.text.trim().isEmpty || (UIConfig.isMacOS && !tagTranslationService.isReady)) {
+    if (_composing || value.text.trim().isEmpty) {
       return;
     }
     final revision = _suggestionRevision;
     _suggestionTimer = Timer(const Duration(milliseconds: 300), () => _loadSuggestions(value.text, revision));
   }
 
-  Future<void> _loadSuggestions(String keyword, int revision, {bool fromSite = false}) async {
+  Future<void> _loadSuggestions(String keyword, int revision) async {
     try {
-      final List<TagAutoCompletionMatch> matches;
-      if (fromSite) {
-        matches = await fetchOfficialSearchTagSuggestions(keyword);
-      } else if (UIConfig.isMacOS) {
-        matches = await tagTranslationService.searchTags(keyword, limit: 100);
-      } else {
-        matches = await fetchSearchTagSuggestions(keyword);
-      }
+      final matches = await fetchSearchTagSuggestions(keyword);
       if (!mounted || revision != _suggestionRevision || ModalRoute.of(context)?.isCurrent != true) {
         return;
       }
-      if (UIConfig.isMacOS) {
-        if (matches.isNotEmpty || fromSite) {
-          setState(() => _inlineSuggestions = matches);
-        }
-      } else if (matches.isNotEmpty) {
+      if (matches.isNotEmpty) {
         overlayEntry = _buildSuggestions(matches);
         Overlay.of(context).insert(overlayEntry!);
       }
@@ -966,23 +961,29 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
   }
 
   void _useSuggestion(TagAutoCompletionMatch match) {
-    if (_composing) {
+    if (_composing || _macosSuggestions?.isCurrentMatch(match) == false) {
       return;
     }
     searchConfig.keyword = _keywordController.text;
     if (!searchConfig.applySearchTagSuggestion(
       searchText: match.searchText,
       matchStart: match.matchStart,
+      matchEnd: match.matchEnd,
       tag: match.tagData,
       operatorPrefix: match.operator,
       defaultOperator: _newOperator,
     )) {
       return;
     }
+    final remaining = searchConfig.keyword!;
+    if (UIConfig.isMacOS) {
+      focusSearchSuggestionField(focusNode);
+    } else {
+      focusNode.requestFocus();
+    }
     hideSuggestions();
-    _replaceInput(searchConfig.keyword!);
+    _replaceInput(remaining, caret: UIConfig.isMacOS ? match.matchStart : null);
     setState(() {});
-    focusNode.requestFocus();
   }
 
   KeyEventResult _handleFieldKey(FocusNode node, KeyEvent event) {
@@ -992,12 +993,12 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
     if (_composing) {
       return KeyEventResult.skipRemainingHandlers;
     }
-    if (_inlineSuggestions != null && event.logicalKey == LogicalKeyboardKey.escape) {
+    if (_macosSuggestions?.hasSuggestionsPanel == true && event.logicalKey == LogicalKeyboardKey.escape) {
       hideSuggestions();
       return KeyEventResult.handled;
     }
-    if (_inlineSuggestions?.isNotEmpty == true && event.logicalKey == LogicalKeyboardKey.arrowDown) {
-      _suggestionFocus.traversalDescendants.firstOrNull?.requestFocus();
+    if (_firstMatchFocus.context != null && event.logicalKey == LogicalKeyboardKey.arrowDown) {
+      _firstMatchFocus.requestFocus();
       return KeyEventResult.handled;
     }
     _handleDeleteTag(event);
@@ -1014,9 +1015,7 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
 
   void hideSuggestions() {
     _cancelSuggestionLookup();
-    if (_inlineSuggestions != null) {
-      setState(() => _inlineSuggestions = null);
-    }
+    _macosSuggestions?.clear();
   }
 
   void addSearchTag(TagData tag) {

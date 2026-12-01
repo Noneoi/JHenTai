@@ -108,6 +108,8 @@ class MacosTagSuggestionsController extends ChangeNotifier {
   TagSuggestionSiteStatus get siteStatus => _siteStatus;
   DateTime? get retryAfter => _retryAfter;
 
+  bool get hasSuggestionsPanel => matches.isNotEmpty || canLookupSite || siteStatus != TagSuggestionSiteStatus.idle;
+
   bool get canLookupSite {
     final term = _input?.term;
     return _isActive &&

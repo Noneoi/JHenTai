@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/config/ui_config.dart';
 import 'package:jhentai/src/pages/search/mobile_v2/search_page_mobile_v2_logic.dart';
@@ -48,7 +49,36 @@ class SearchPageMobileV2 extends BasePage<SearchPageMobileV2Logic, SearchPageMob
           floatingActionButton: buildFloatingActionButton(),
           resizeToAvoidBottomInset: false,
         );
-        return UIConfig.isMacOS ? SearchResumePane(logic: logic, child: page) : page;
+        if (!UIConfig.isMacOS) {
+          return page;
+        }
+        return SearchResumePane(
+          logic: logic,
+          child: Focus(
+            canRequestFocus: false,
+            onKeyEvent: (_, event) {
+              if (event is! KeyDownEvent || event.logicalKey != LogicalKeyboardKey.escape || state.bodyType != SearchPageBodyType.suggestionAndHistory) {
+                return KeyEventResult.ignored;
+              }
+              final value = state.searchInputController?.value;
+              if (value != null && value.isComposingRangeValid && !value.composing.isCollapsed) {
+                return KeyEventResult.skipRemainingHandlers;
+              }
+              final tags = logic.macosTagSuggestions;
+              if (!tags.hasSuggestionsPanel) {
+                return KeyEventResult.ignored;
+              }
+              if (state.hasSearched) {
+                state.searchFieldFocusNode.unfocus();
+                logic.toggleBodyType();
+              } else {
+                logic.clearMacosTagSuggestions();
+              }
+              return KeyEventResult.handled;
+            },
+            child: page,
+          ),
+        );
       }),
     );
   }

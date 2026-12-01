@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/gestures.dart';
@@ -10,6 +11,7 @@ import 'package:fluttertoast/fluttertoast.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/database/database.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
+import 'package:jhentai/src/enum/eh_namespace.dart';
 import 'package:jhentai/src/l18n/locale_text.dart';
 import 'package:jhentai/src/model/gallery.dart';
 import 'package:jhentai/src/model/jh_layout.dart';
@@ -33,9 +35,11 @@ import 'package:jhentai/src/service/read_progress_service.dart';
 import 'package:jhentai/src/service/search_history_service.dart';
 import 'package:jhentai/src/service/super_resolution_service.dart';
 import 'package:jhentai/src/setting/advanced_setting.dart';
+import 'package:jhentai/src/setting/eh_setting.dart';
 import 'package:jhentai/src/setting/preference_setting.dart';
 import 'package:jhentai/src/setting/style_setting.dart';
 import 'package:jhentai/src/utils/route_util.dart';
+import 'package:jhentai/src/widget/eh_gallery_category_tag.dart';
 import 'package:jhentai/src/widget/eh_gallery_list_card_.dart';
 import 'package:jhentai/src/widget/eh_gallery_waterflow_card.dart';
 import 'package:jhentai/src/widget/loading_state_indicator.dart';
@@ -56,6 +60,29 @@ void main() {
     }
   });
   for (final wide in [true, false]) {
+    testWidgets('Home opens a category search from a result and an independent detail, wide=$wide', (t) async {
+      final window = _Window(t, wide: wide, oldest: false);
+      await window.mount(allowEx: true);
+      try {
+        await _searchCategoryFromDetails(window);
+      } finally {
+        await window.close();
+      }
+    }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
+
+    testWidgets('Home merges and expands tag suggestions while editing the active term, wide=$wide', (t) async {
+      final window = _Window(t, wide: wide, oldest: false);
+      final previousLibrary = tagTranslationService;
+      tagTranslationService = TagTranslationService();
+      await window.mount();
+      try {
+        await _searchWithSuggestions(window);
+      } finally {
+        tagTranslationService = previousLibrary;
+        await window.close();
+      }
+    }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
+
     testWidgets('Home selects local tags, edits a saved search and restores its results, wide=$wide', (t) async {
       final window = _Window(t, wide: wide, oldest: false);
       final previousLibrary = tagTranslationService;
@@ -84,6 +111,227 @@ void main() {
       }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
     }
   }
+}
+
+Future<void> _searchCategoryFromDetails(_Window w) async {
+  final t = w.t;
+  final queries = <Map<String, String>>[];
+  final hosts = <String>[];
+  await pumpUntil(t, () => (w.wide ? Get.find<GalleryPageLogic>().state.galleries : Get.find<DashboardPageLogic>().state.galleries).isNotEmpty);
+  w.site.searchPage = (request) {
+    final params = request.uri.queryParameters;
+    if (params['f_search'] != null || params['f_cats'] != '0') {
+      queries.add(params);
+      hosts.add(request.headers.value(HttpHeaders.hostHeader)!);
+    }
+    return w.page(w.range(240, 12));
+  };
+  final preset = SearchConfig(
+    keyword: 'Field notes',
+    tags: const [TagData(namespace: 'artist', key: 'paper')],
+    language: 'english',
+    pageAtLeast: 8,
+    minimumRating: 3,
+    includeNonH: false,
+    includeMisc: false,
+    publishDateOrder: PublishDateOrder.oldestFirst,
+  );
+  await pumpOperation(t, quickSearchService.addQuickSearch('Atlas', preset));
+  await w.click(w.wide ? w.key('home-quick-search') : find.byTooltip('quickSearch'.tr).hitTestable().first);
+  await w.click(find.widgetWithText(ListTile, 'Atlas').hitTestable());
+  await pumpUntil(t, () => queries.isNotEmpty && w.logic.state.galleries.isNotEmpty);
+  await w.frames();
+  final source = w.logic;
+  final original = {
+    'f_search': r'Field notes artist:"paper$" language:"english"',
+    'f_cats': '257',
+    'f_spf': '8',
+    'f_srdd': '3',
+  };
+  expect(queries, [original]);
+  if (w.wide) {
+    await t.enterText(w.input, 'Another draft');
+    await t.pump();
+    await w.press(LogicalKeyboardKey.escape);
+  }
+  final visible = source.state.galleryViewport.visibleGalleries.firstWhere((g) => w.cards(g).hitTestable().evaluate().isNotEmpty);
+  // The badge on an ordinary card uses the card's usual detail action.
+  final cardBadge = find.descendant(of: w.cards(visible), matching: find.byType(EHGalleryCategoryTag, skipOffstage: false), skipOffstage: false);
+  await t.ensureVisible(cardBadge);
+  await w.click(cardBadge);
+  await pumpUntil(t, () => DetailsPageLogic.current?.state.loadingState == LoadingState.success);
+  await w.frames();
+  final detail = DetailsPageLogic.current!;
+  final badge = w.key('details-search-category');
+  final oldTabCount = w.wide ? Get.find<DesktopSearchPageLogic>().state.tabs.length : null;
+  if (w.wide) {
+    Focus.of(t.element(find.descendant(of: badge, matching: find.text('Non-H')))).requestFocus();
+    await w.frames();
+    await w.press(LogicalKeyboardKey.enter);
+  } else {
+    final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer();
+    final center = t.getCenter(badge);
+    await mouse.down(center);
+    await mouse.up();
+    await mouse.removePointer();
+    await w.frames();
+  }
+  await pumpUntil(t, () => queries.length >= 2 && w.logic != source && w.logic.state.galleries.isNotEmpty);
+  await w.frames();
+  expect(queries, [original, {...original, 'f_cats': '767'}]);
+  expect(hosts, ['e-hentai.org', 'e-hentai.org']);
+  expect(w.logic.state.searchConfig.publishDateOrder, PublishDateOrder.oldestFirst);
+  expect(w.logic.state.galleries.first.gid, source.state.galleries.first.gid);
+  expect(w.site.details, hasLength(1));
+  if (w.wide) {
+    final workspace = Get.find<DesktopSearchPageLogic>();
+    expect(workspace.state.tabs.length, oldTabCount! + 1);
+    expect(badge, findsOneWidget);
+    await w.click(w.key('macos-search-close-tab-${workspace.state.currentTabIndex}'));
+  } else {
+    await w.click(find.widgetWithIcon(IconButton, Icons.arrow_back).hitTestable());
+    expect(badge, findsOneWidget);
+  }
+  expect(DetailsPageLogic.current, same(detail));
+  backRoute(currentRoute: Routes.details);
+  await w.frames();
+  expect(w.logic, same(source));
+  expect(source.state.searchConfig.isSameQueryAs(preset), isTrue);
+  if (w.wide) {
+    expect(t.widget<EditableText>(w.input).controller.text, 'Another draft');
+  }
+  expect(queries, hasLength(2));
+
+  // A pasted detail has its own site and no query, despite the open filter and opposite site setting.
+  final detailHost = w.wide ? 'exhentai.org' : 'e-hentai.org';
+  ehSetting.site.value = w.wide ? 'EH' : 'EX';
+  await w.click(w.input);
+  await t.enterText(w.input, 'https://$detailHost/g/650/fixture001/');
+  await pumpUntil(t, () => find.text('openGallery'.tr).hitTestable().evaluate().isNotEmpty);
+  await w.click(find.text('openGallery'.tr).hitTestable());
+  await pumpUntil(t, () => DetailsPageLogic.current?.state.galleryDetails?.galleryUrl.gid == 650);
+  await w.frames();
+  expect(DetailsPageLogic.current!.state.galleryUrl.isEH, !w.wide);
+  await w.click(badge);
+  await pumpUntil(t, () => hosts.length >= 3 && w.logic != source && w.logic.state.galleries.isNotEmpty);
+  await w.frames();
+  expect(hosts, ['e-hentai.org', 'e-hentai.org', detailHost]);
+  expect(queries.last, {'f_cats': '767'});
+  expect(w.logic.state.searchConfig.publishDateOrder, PublishDateOrder.newestFirst);
+  // In the wide window the normal detail redirect fetched EH for the EX address.
+  expect(w.site.details.map((detail) => detail.isEH), [true, true]);
+}
+
+Future<void> _searchWithSuggestions(_Window w) async {
+  final t = w.t;
+  await pumpOperation(t, appDb.batch((batch) => batch.insertAll(appDb.tag, [
+        const TagData(namespace: 'artist', key: 'slate'),
+        const TagData(namespace: 'artist', key: 'river map', tagName: '河图'),
+        const TagData(namespace: 'group', key: 'river map', tagName: '河图社'),
+        for (var i = 0; i < 104; i++) TagData(namespace: 'artist', key: 'plate ${i.toString().padLeft(3, '0')}'),
+        const TagData(namespace: 'group', key: 'plate studio'),
+      ])));
+  preferenceSetting.enableTagZHTranslation.value = true;
+  tagTranslationService.timeStamp.value = 'fixture';
+  final posts = <String>[];
+  final oldReply = Completer<void>();
+  final oldReplySent = Completer<void>();
+  addTearDown(() {
+    if (!oldReply.isCompleted) {
+      oldReply.complete();
+    }
+  });
+  w.site.tagSuggestions = (request, text) async {
+    posts.add(text);
+    if (text == 'sl') {
+      await oldReply.future;
+      request.response.write('{"tags":{"1":{"ns":"group","tn":"old result"}}}');
+      await request.response.close();
+      oldReplySent.complete();
+      return true;
+    } else if (text == 'rive') {
+      request.response.write('{"tags":{"1":{"ns":"a","tn":"River Map"},"2":{"ns":"group","tn":"river folio"}}}');
+    } else if (text == 'plate') {
+      request.response.statusCode = HttpStatus.serviceUnavailable;
+    }
+    return false;
+  };
+  await w.click(find.byIcon(Icons.search).hitTestable().first);
+  await t.enterText(w.input, 'sl');
+  final tags = w.logic.macosTagSuggestions;
+  final lookup = find.byKey(const ValueKey('macos-lookup-site-tags'));
+  Finder row(String namespace, String key) => find.byKey(ValueKey('macos-search-tag-$namespace:$key'));
+  await pumpUntil(t, () => row('artist', 'slate').evaluate().isNotEmpty);
+  expect(posts, isEmpty);
+  Focus.of(t.element(find.descendant(of: lookup, matching: find.text('lookupSiteTagSuggestions'.tr)))).requestFocus();
+  await w.frames();
+  await w.press(LogicalKeyboardKey.enter);
+  await pumpUntil(t, () => posts.isNotEmpty);
+  expect(find.text('lookingUpSiteTags'.tr), findsOneWidget);
+  expect(row('artist', 'slate'), findsOneWidget);
+
+  await t.tap(w.input);
+  const draft = 'title:"Field notes" ~riveX language:english';
+  final caret = draft.indexOf('X');
+  t.testTextInput.updateEditingValue(TextEditingValue(text: draft, selection: TextSelection.collapsed(offset: caret)));
+  await pumpUntil(t, () => row('artist', 'river map').evaluate().isNotEmpty);
+  oldReply.complete();
+  await pumpOperation(t, oldReplySent.future);
+  await w.frames();
+  await w.click(lookup);
+  await pumpUntil(t, () => find.text('siteTagsChecked'.tr).evaluate().isNotEmpty);
+  expect(posts, ['sl', 'rive']);
+  expect(row('group', 'old result'), findsNothing);
+  expect(row('artist', 'river map'), findsOneWidget);
+  expect(find.descendant(of: row('artist', 'river map'), matching: find.text('~河图', findRichText: true)), findsOneWidget);
+  expect(row('group', 'river map'), findsOneWidget);
+  await t.ensureVisible(row('group', 'river folio'));
+  await w.click(row('group', 'river folio'));
+  final editor = t.widget<EditableText>(w.input).controller;
+  expect(editor.text, r'title:"Field notes" ~group:"river folio$" language:english');
+  expect(editor.selection.extentOffset, editor.text.indexOf('language:english'));
+
+  await t.enterText(w.input, 'plate');
+  await pumpUntil(t, () => tags.hasMoreLocal);
+  expect(tags.matches.length, w.wide ? 3 : 100);
+  await w.click(lookup);
+  await pumpUntil(t, () => find.text('siteTagLookupFailed'.tr).evaluate().isNotEmpty);
+  await w.click(find.byKey(const ValueKey('macos-tag-namespace-priority')));
+  final group = find.widgetWithText(ChoiceChip, 'group'.tr);
+  await t.ensureVisible(group);
+  Focus.of(t.element(find.descendant(of: group, matching: find.text('group'.tr)))).requestFocus();
+  await w.frames();
+  await w.press(LogicalKeyboardKey.space);
+  expect(tags.matches.first.match.tagData.namespace, 'group');
+  expect(row('group', 'plate studio'), findsOneWidget);
+  final saved = await pumpOperation(t, localConfigService.read(configKey: ConfigEnum.preferenceSetting));
+  expect(jsonDecode(saved!)['tagSuggestionNamespacePriorities'], ['group']);
+  final reopened = PreferenceSetting()..applyBeanConfig(saved);
+  expect(reopened.tagSuggestionNamespacePriorities.value, [EHNamespace.group]);
+
+  final before = tags.matches.map((row) => row.match.tagData).toSet();
+  final more = find.text('moreSuggestedLocalTags'.tr);
+  final scrollable = Scrollable.of(t.element(lookup)).position;
+  scrollable.jumpTo(scrollable.maxScrollExtent);
+  await w.frames();
+  await t.ensureVisible(more);
+  await w.click(more);
+  final added = tags.matches.firstWhere((row) => !before.contains(row.match.tagData)).match.tagData;
+  final addedRow = row(added.namespace, added.key);
+  await t.ensureVisible(addedRow);
+  await w.click(addedRow);
+  final selected = '${added.namespace}:"${added.key}\$"';
+  expect(editor.text.trim(), selected);
+  await t.testTextInput.receiveAction(TextInputAction.search);
+  await pumpUntil(t, () => w.requests.isNotEmpty && w.logic.state.galleries.isNotEmpty);
+  await w.frames();
+  expect(w.requests, [{'f_search': selected, 'f_cats': '0'}]);
+  await w.click(w.input);
+  await t.enterText(w.input, 'plate');
+  await pumpUntil(t, () => row('group', 'plate studio').evaluate().isNotEmpty);
+  expect(tags.matches.first.match.tagData.namespace, 'group');
+  expect(posts, ['sl', 'rive', 'plate']);
 }
 
 const _manual = r'title:"Field Notes" -group:"hand drawn$"';
@@ -192,7 +440,7 @@ Future<void> _searchWithTags(_Window w) async {
   await _selectLibraryTerms(w);
   await _changeCondition(w, 0, "${'excludeSearchTag'.tr} (-)");
 
-  // Local suggestions consume just the last term. Enter while composing cannot commit it as a raw tag.
+  // Keyboard selection replaces the active term. Enter during composition leaves the editor alone.
   preferenceSetting.enableTagZHTranslation.value = true;
   tagTranslationService.timeStamp.value = 'fixture';
   final keyword = _field('keyword');
@@ -200,24 +448,27 @@ Future<void> _searchWithTags(_Window w) async {
   await w.frames();
   await t.tap(keyword);
   final typedOperator = w.wide ? '~' : '-';
-  final draft = '$_manual ${typedOperator}riv';
-  final composition =
-      TextEditingValue(text: draft, selection: TextSelection.collapsed(offset: draft.length), composing: TextRange(start: draft.length - 3, end: draft.length));
+  final tail = w.wide ? '' : ' atlas';
+  final draft = '$_manual ${typedOperator}riv${w.wide ? '' : 'X'}$tail';
+  final caret = draft.indexOf('riv') + 3;
+  final selection = TextSelection.collapsed(offset: caret);
+  final composition = TextEditingValue(text: draft, selection: selection, composing: TextRange(start: caret - 3, end: caret));
   t.testTextInput.updateEditingValue(composition);
   await t.testTextInput.receiveAction(TextInputAction.done);
   await w.frames();
   expect(t.widget<TextField>(keyword).controller!.value, composition);
-  t.testTextInput.updateEditingValue(TextEditingValue(text: draft, selection: TextSelection.collapsed(offset: draft.length)));
-  await pumpUntil(t, () => find.byType(SearchSuggestionList).evaluate().isNotEmpty);
+  t.testTextInput.updateEditingValue(TextEditingValue(text: draft, selection: selection));
+  await pumpUntil(t, () => find.byKey(const ValueKey('macos-search-tag-artist:river view')).evaluate().isNotEmpty);
   await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
   await w.press(LogicalKeyboardKey.enter);
-  expect(t.widget<TextField>(keyword).controller!.text, '$_manual ');
+  final remaining = '$_manual $tail';
+  expect(t.widget<TextField>(keyword).controller!.value, TextEditingValue(text: remaining, selection: const TextSelection.collapsed(offset: _manual.length + 1)));
   expect(w.site.requests, hasLength(firstRequestCount));
   await w.click(confirm);
   await results(2);
   final suggested = typedOperator + r'artist:"river view$"';
-  final original = '$_manual  $_selectedTerms $suggested';
-  final edited = '$_manual  $_editedTerms $suggested';
+  final original = '$remaining $_selectedTerms $suggested';
+  final edited = '$remaining $_editedTerms $suggested';
   expect(w.requests.last['f_search'], original);
   expect(w.wide ? find.text('-${'artist'.tr}:paper 52') : find.textContaining(r'-artist:"paper 52$"'), findsWidgets);
 
@@ -254,7 +505,7 @@ Future<void> _searchWithTags(_Window w) async {
   final expunged = find.byKey(const ValueKey('search-expunged-only'));
   await action(pause);
   await results(5);
-  expect(w.requests.last, {'f_cats': '0', 'f_search': _manual});
+  expect(w.requests.last, {'f_cats': '0', 'f_search': remaining.trim()});
   final beforeCancel = w.site.requests.length;
   Future<LocalConfigSnapshot?> defaults() => pumpOperation(
       t,
@@ -273,7 +524,7 @@ Future<void> _searchWithTags(_Window w) async {
 
   await action(expunged);
   await results(6);
-  expect(w.requests.last, {'f_cats': '0', 'f_search': _manual, 'f_sh': 'on'});
+  expect(w.requests.last, {'f_cats': '0', 'f_search': remaining.trim(), 'f_sh': 'on'});
   await action(expunged);
   await results(7);
   await action(pause);
@@ -341,10 +592,10 @@ class _Window {
 
   Iterable<int> range(int start, int count) => Iterable.generate(count, (i) => start + i);
 
-  Future<void> mount() async {
+  Future<void> mount({bool allowEx = false}) async {
     fixture = (await t.runAsync(GallerySelectionFixture.create))!;
     addTearDown(fixture.close);
-    site = (await t.runAsync(FavoriteBrowseSite.start))!;
+    site = (await t.runAsync(() => FavoriteBrowseSite.start(allowEx: allowEx)))!;
     addTearDown(site.close);
     final oldDownloads = galleryDownloadService, oldProgress = readProgressService, oldQuick = quickSearchService, oldHistory = searchHistoryService;
     final oldStyle = styleSetting, oldPrefs = preferenceSetting, oldAdvanced = advancedSetting, oldToast = FToast().context;

@@ -17,7 +17,14 @@ import '../setting/preference_setting.dart';
 import '../setting/style_setting.dart';
 import '../widget/eh_search_config_dialog.dart';
 
-Future<void> newSearch({String? keyword, SearchConfig? rewriteSearchConfig, bool forceNewRoute = false, String? savedSearchName}) async {
+Future<void> newSearch({
+  String? keyword,
+  SearchConfig? rewriteSearchConfig,
+  bool forceNewRoute = false,
+  String? savedSearchName,
+  SearchResumeSite? searchSite,
+}) async {
+  assert(searchSite == null || forceNewRoute);
   assert(keyword != null || rewriteSearchConfig != null);
 
   switch (styleSetting.actualLayout) {
@@ -30,7 +37,7 @@ Future<void> newSearch({String? keyword, SearchConfig? rewriteSearchConfig, bool
       if (usesMacosSearchWorkspace && savedSearchName != null && rewriteSearchConfig != null) {
         await desktopSearchPageLogic.openSavedSearch(savedSearchName, rewriteSearchConfig);
       } else if (forceNewRoute) {
-        desktopSearchPageLogic.addNewTab(keyword: keyword, rewriteSearchConfig: rewriteSearchConfig);
+        desktopSearchPageLogic.addNewTab(keyword: keyword, rewriteSearchConfig: rewriteSearchConfig, searchSite: searchSite);
       } else if (usesMacosSearchWorkspace) {
         await desktopSearchPageLogic.currentTabLogic.searchFromLink(keyword: keyword, config: rewriteSearchConfig);
       } else {
@@ -59,6 +66,7 @@ Future<void> newSearch({String? keyword, SearchConfig? rewriteSearchConfig, bool
             keyword: keyword,
             keywordSearchBehaviour: preferenceSetting.searchBehaviour.value,
             rewriteSearchConfig: rewriteSearchConfig,
+            searchSite: searchSite,
           ),
         );
         return;
@@ -98,6 +106,7 @@ Future<void> newSearch({String? keyword, SearchConfig? rewriteSearchConfig, bool
           keyword: keyword,
           keywordSearchBehaviour: preferenceSetting.searchBehaviour.value,
           rewriteSearchConfig: rewriteSearchConfig,
+          searchSite: searchSite,
         ),
         preventDuplicates: false,
       );

@@ -31,6 +31,7 @@ enum _SearchAction { save, savePosition, positions, image, date, manage }
 
 class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
   final _panelFocus = FocusNode(skipTraversal: true);
+  final _firstMatchFocus = FocusNode();
 
   bool _historyDialogOpen = false;
 
@@ -48,6 +49,7 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
   void dispose() {
     _inputFocus.removeListener(_focusChanged);
     _panelFocus.dispose();
+    _firstMatchFocus.dispose();
     super.dispose();
   }
 
@@ -109,7 +111,7 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
       return KeyEventResult.handled;
     }
     if (event.logicalKey == LogicalKeyboardKey.arrowDown && _inputFocus.hasFocus) {
-      final first = _panelFocus.traversalDescendants.firstOrNull;
+      final first = _firstMatchFocus.context != null ? _firstMatchFocus : _panelFocus.traversalDescendants.firstOrNull;
       if (first != null) {
         first.requestFocus();
         return KeyEventResult.handled;
@@ -347,6 +349,7 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
                     builder: (_, value, __) => MacosSearchSuggestions(
                       logic: logic,
                       draft: value.text,
+                      firstMatchFocus: _firstMatchFocus,
                       onSetDraft: _fillDraft,
                       presentHistoryDialog: _presentHistoryDialog,
                       onOpenSaved: (name, config) => Get.find<DesktopSearchPageLogic>().openSavedSearch(name, config),

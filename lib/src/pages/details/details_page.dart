@@ -893,28 +893,37 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
 
   Widget _buildCategory() {
     return GetBuilder<DetailsPageLogic>(
-      id: DetailsPageLogic.galleryId,
+      id: UIConfig.isMacOS && !_isPreview ? DetailsPageLogic.detailsId : DetailsPageLogic.galleryId,
       global: false,
       init: logic,
       builder: (_) {
         String? category = state.galleryDetails?.category ?? state.gallery?.category ?? state.galleryMetadata?.category;
 
+        final onSearch = UIConfig.isMacOS && !_isPreview && category != null ? logic.searchCategoryAction(category) : null;
+        final badge = EHGalleryCategoryTag(
+          enabled: category != null,
+          width: category == null ? 56 : null,
+          category: category ?? '',
+          padding: const EdgeInsets.only(top: 2, bottom: 4, left: 4, right: 4),
+          textStyle: const TextStyle(fontSize: UIConfig.detailsPageRatingTextSize, color: UIConfig.galleryCategoryTagTextColor, height: 1),
+          borderRadius: 3,
+        );
         return AnimatedSwitcher(
           duration: const Duration(milliseconds: UIConfig.detailsPageAnimationDuration),
-          child: category == null
-              ? const EHGalleryCategoryTag(
-                  enabled: false,
-                  width: 56,
-                  category: '',
-                  padding: EdgeInsets.only(top: 2, bottom: 4, left: 4, right: 4),
-                  textStyle: TextStyle(fontSize: UIConfig.detailsPageRatingTextSize, color: UIConfig.galleryCategoryTagTextColor, height: 1),
-                  borderRadius: 3,
-                )
-              : EHGalleryCategoryTag(
-                  category: category,
-                  padding: const EdgeInsets.only(top: 2, bottom: 4, left: 4, right: 4),
-                  textStyle: const TextStyle(fontSize: UIConfig.detailsPageRatingTextSize, color: UIConfig.galleryCategoryTagTextColor, height: 1),
-                  borderRadius: 3,
+          child: onSearch == null
+              ? badge
+              : Tooltip(
+                  message: 'searchGalleryCategory'.trParams({'category': category!.tr}),
+                  child: TextButton(
+                    key: const ValueKey('details-search-category'),
+                    style: TextButton.styleFrom(
+                      minimumSize: Size.zero,
+                      padding: const EdgeInsets.all(2),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: onSearch,
+                    child: badge,
+                  ),
                 ),
         );
       },

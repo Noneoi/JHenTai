@@ -52,8 +52,17 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
   DesktopSearchPageTabLogic(this.newSearchArgument, this.loadImmediately, {this.savedSearchName}) {
     if (usesMacosSearchWorkspace) {
       state.bodyType = SearchPageBodyType.galleries;
+      void suggestDraft() {
+        if (suggestionsOpen.value) {
+          macosTagSuggestions.setInput(draftController.value);
+        }
+      }
+
+      draftController.addListener(suggestDraft);
       suggestionsOpen.addListener(() {
-        if (!suggestionsOpen.value) {
+        if (suggestionsOpen.value) {
+          suggestDraft();
+        } else {
           clearMacosTagSuggestions();
         }
       });
@@ -96,7 +105,9 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
     if (loadImmediately) {
       final position = newSearchArgument.resumePosition;
       if (usesMacosSearchWorkspace) {
-        unawaited(position == null ? _refreshCommittedSearch() : openInitialSearchResume(position, newSearchArgument.resumeSiteRevision));
+        unawaited(position == null
+            ? _refreshCommittedSearch(searchSite: newSearchArgument.searchSite)
+            : openInitialSearchResume(position, newSearchArgument.resumeSiteRevision));
       } else {
         unawaited(handleClearAndRefresh());
       }
@@ -343,13 +354,14 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
     return _refreshCommittedSearch(temporaryFiltersChanged: true, recordHistory: recordHistory);
   }
 
-  Future<void> _refreshCommittedSearch({bool orderOnly = false, bool temporaryFiltersChanged = false, bool? recordHistory}) {
+  Future<void> _refreshCommittedSearch({bool orderOnly = false, bool temporaryFiltersChanged = false, bool? recordHistory, SearchResumeSite? searchSite}) {
     _selectedDate = null;
     _imageQuery = false;
     state.redirectUrl = null;
     return _afterCurrentRequest(
       () => refreshSearchResults(
         recordHistory: recordHistory ?? !orderOnly,
+        searchSite: searchSite,
         keepSearchSite: orderOnly || temporaryFiltersChanged || hasTemporarySearchFilters,
         reuseLastGid: orderOnly,
         replaceSearch: temporaryFiltersChanged,

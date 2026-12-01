@@ -20,6 +20,7 @@ import '../../exception/eh_site_exception.dart';
 import '../../mixin/scroll_to_top_logic_mixin.dart';
 import '../../mixin/scroll_to_top_state_mixin.dart';
 import '../../model/gallery.dart';
+import '../../model/search_resume_position.dart';
 import '../../network/eh_request.dart';
 import '../../routes/routes.dart';
 import '../../service/local_block_rule_service.dart';
@@ -548,10 +549,19 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
     handleClearAndRefresh();
   }
 
+  @protected
+  DetailsSearchSource? detailsSearchSource(Gallery gallery) => useSearchConfig
+      ? (config: state.searchConfig.copyWith(), site: gallery.galleryUrl.isEH ? SearchResumeSite.eh : SearchResumeSite.ex)
+      : null;
+
   void handleTapGalleryCard(Gallery gallery) async {
     toRoute(
       Routes.details,
-      arguments: DetailsPageArgument(galleryUrl: gallery.galleryUrl, gallery: gallery),
+      arguments: DetailsPageArgument(
+        galleryUrl: gallery.galleryUrl,
+        gallery: gallery,
+        searchSource: UIConfig.isMacOS ? detailsSearchSource(gallery) : null,
+      ),
     );
   }
 

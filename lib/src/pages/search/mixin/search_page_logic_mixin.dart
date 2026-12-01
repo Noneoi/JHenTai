@@ -37,6 +37,7 @@ import '../../../setting/eh_setting.dart';
 import '../../../utils/eh_spider_parser.dart';
 import '../../../utils/snack_util.dart';
 import '../../../widget/loading_state_indicator.dart';
+import '../../details/details_page_logic.dart' show DetailsSearchSource;
 import '../search_tag_suggestions.dart';
 import 'gallery_search_results.dart';
 
@@ -80,6 +81,39 @@ mixin SearchPageLogicMixin on BasePageLogic {
   int? get initialMacosTagSuggestionLimit => null;
 
   void clearMacosTagSuggestions() => _macosTagSuggestions?.clear();
+
+  TextEditingController createMacosSearchInput(String text) {
+    final input = TextEditingController.fromValue(TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length)));
+    final suggestions = macosTagSuggestions;
+    var previous = input.value;
+    input.addListener(() {
+      final value = input.value;
+      final sameText = previous.text == value.text;
+      final wasComposing = previous.isComposingRangeValid && !previous.composing.isCollapsed;
+      previous = value;
+      // TextField.onChanged handles typing. The IME can also commit without changing the text.
+      if (sameText && state.bodyType == SearchPageBodyType.suggestionAndHistory) {
+        suggestions.setInput(value, allowAutomaticSiteFallback: wasComposing);
+      }
+    });
+    var hadMatches = false;
+    suggestions.addListener(() {
+      final hasMatches = suggestions.matches.isNotEmpty;
+      if (hasMatches && !hadMatches && !state.hideSearchHistory && state.bodyType == SearchPageBodyType.suggestionAndHistory) {
+        state.hideSearchHistory = true;
+        updateSafelyInNextFrame([suggestionBodyId]);
+      }
+      hadMatches = hasMatches;
+    });
+    return input;
+  }
+
+  void syncMacosSearchSuggestions({bool allowSiteFallback = false}) {
+    final input = state.searchInputController;
+    if (input != null && state.bodyType == SearchPageBodyType.suggestionAndHistory) {
+      macosTagSuggestions.setInput(input.value, allowAutomaticSiteFallback: allowSiteFallback);
+    }
+  }
 
   GallerySearchResults? _gallerySearch;
   ({SearchConfig config, String url})? _nonGallerySearchSource;
@@ -720,6 +754,7 @@ mixin SearchPageLogicMixin on BasePageLogic {
   @protected
   Future<void> refreshSearchResults({
     bool recordHistory = true,
+    SearchResumeSite? searchSite,
     bool keepSearchSite = false,
     bool reuseLastGid = false,
     bool replaceSearch = false,
@@ -735,7 +770,7 @@ mixin SearchPageLogicMixin on BasePageLogic {
       _keepNonGallerySearchSource = false;
       _nonGallerySearchSource = null;
       final previous = _gallerySearch;
-      final site = (keepSearchSite ? previous?.site : null) ?? SearchResumeSite.current;
+      final site = searchSite ?? (keepSearchSite ? previous?.site : null) ?? SearchResumeSite.current;
       final loading = state.loadingState == LoadingState.loading;
       // The base refresh coalesces an identical in-flight query. Retain its own result source.
       if (wasResuming || !loading || previous == null || previous.site != site || !previous.config.isSameQueryAs(state.searchConfig)) {
@@ -869,7 +904,15 @@ mixin SearchPageLogicMixin on BasePageLogic {
   }
 
   Future<void> onInputChanged(String text) async {
-    await state.searchConfigInitCompleter.future;
+    if (UIConfig.isMacOS) {
+      syncMacosSearchSuggestions(allowSiteFallback: true);
+    }
+    if (!state.searchConfigInitCompleter.isCompleted) {
+      await state.searchConfigInitCompleter.future;
+      if (isClosed || (state.searchInputController != null && state.searchInputController!.text != text)) {
+        return;
+      }
+    }
     state.searchConfig.keyword = text;
 
     GalleryUrl? galleryUrl = GalleryUrl.tryParse(text);
@@ -888,8 +931,12 @@ mixin SearchPageLogicMixin on BasePageLogic {
       return;
     }
 
+    final wasLink = state.inputGalleryUrl != null || state.inputGalleryImagePageUrl != null;
     state.inputGalleryUrl = null;
     state.inputGalleryImagePageUrl = null;
+    if (UIConfig.isMacOS && wasLink) {
+      updateSafely([suggestionBodyId]);
+    }
     if (_macosTagSuggestions == null) {
       waitAndSearchTags();
     }
@@ -1014,6 +1061,21 @@ mixin SearchPageLogicMixin on BasePageLogic {
   }
 
   @override
+  DetailsSearchSource? detailsSearchSource(Gallery gallery) {
+    // Snapshot the query that produced the cards, even when the editor has another draft.
+    final search = _gallerySearch;
+    if (search != null) {
+      return (config: search.config.copyWith(), site: search.site);
+    }
+    final source = _nonGallerySearchSource;
+    if (state.redirectUrl != null || source == null) {
+      return null;
+    }
+    final site = Uri.parse(source.url).host == Uri.parse(SearchResumeSite.ex.indexUrl).host ? SearchResumeSite.ex : SearchResumeSite.eh;
+    return (config: source.config.copyWith(), site: site);
+  }
+
+  @override
   void handleTapGalleryCard(Gallery gallery) async {
     state.searchFieldFocusNode.unfocus();
     super.handleTapGalleryCard(gallery);
@@ -1026,6 +1088,12 @@ mixin SearchPageLogicMixin on BasePageLogic {
       state.searchConfig.tags?.clear();
     } else {
       state.searchConfig.keyword = '';
+      if (UIConfig.isMacOS) {
+        clearMacosTagSuggestions();
+        state.inputGalleryUrl = null;
+        state.inputGalleryImagePageUrl = null;
+        updateSafely([suggestionBodyId]);
+      }
     }
     update([searchFieldId]);
   }
@@ -1050,8 +1118,11 @@ mixin SearchPageLogicMixin on BasePageLogic {
       clearMacosTagSuggestions();
     }
     state.bodyType = (state.bodyType == SearchPageBodyType.galleries ? SearchPageBodyType.suggestionAndHistory : SearchPageBodyType.galleries);
-    if (state.bodyType == SearchPageBodyType.suggestionAndHistory && _pendingResume != null) {
-      leaveSearchResumePane();
+    if (state.bodyType == SearchPageBodyType.suggestionAndHistory) {
+      if (_pendingResume != null) {
+        leaveSearchResumePane();
+      }
+      syncMacosSearchSuggestions();
     }
     update();
   }
