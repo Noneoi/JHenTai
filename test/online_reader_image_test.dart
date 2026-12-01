@@ -9,6 +9,7 @@ import 'package:flutter/painting.dart';
 import 'package:flutter_socks_proxy/socks_proxy.dart' show createProxyHttpClient;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jhentai/src/network/online_reader_image.dart';
+import 'package:jhentai/src/service/macos_reader_page_files.dart';
 import 'package:path/path.dart' as path;
 // ignore: depend_on_referenced_packages
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
@@ -21,7 +22,7 @@ final _png = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQ
 final _otherPng = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPQ8r34HwAENQJI6uOmaAAAAABJRU5ErkJggg==');
 
 void main() {
-  TestWidgetsFlutterBinding.ensureInitialized();
+  final messenger = TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
 
   late ReaderImageServer server;
   late Directory cache;
@@ -484,7 +485,22 @@ void main() {
 
   test('a cancelled decode cannot overwrite the fresh generation or its disk cache', () async {
     final url = server.url('/refresh.png');
-    final load = location();
+    final published = <(String, String, String)>[];
+    OnlineReaderImageLoad tracedLoad(String tag) => OnlineReaderImageLoad(
+          visible: true,
+          onCacheReady: (url, file, stamp) => published.add((tag, file.path, stamp.revision)),
+        );
+    messenger.setMockMethodCallHandler(macosReaderPageOperations, (call) async {
+      expect(call.method, 'fileStamps');
+      final bytes = await File((call.arguments as List).single as String).readAsBytes();
+      final version = base64Encode(bytes);
+      return [
+        [version, version]
+      ];
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(macosReaderPageOperations, null));
+
+    final load = tracedLoad('old');
     final releaseDecode = Completer<void>();
     final decoding = Completer<void>();
     final old = _ResolvedImage(_ControlledDecodeProvider(url, load, beforeDecode: () async {
@@ -494,14 +510,16 @@ void main() {
     final expectedCancellation = expectLater(old.finished, throwsA(isA<OperationCanceledError>()));
     await (await server.next()).complete(_png);
     await decoding.future.timeout(_wait);
+    expect(published, isEmpty);
     load.cancel();
 
-    final fresh = _ResolvedImage(_ControlledDecodeProvider(url, location()).imageProvider());
+    final fresh = _ResolvedImage(_ControlledDecodeProvider(url, tracedLoad('fresh')).imageProvider());
     await (await server.next()).complete(_otherPng);
     await fresh.finished;
     releaseDecode.complete();
     await expectedCancellation;
     expect(await cacheFile(url).readAsBytes(), _otherPng);
+    expect(published, [('fresh', cacheFile(url).path, base64Encode(_otherPng))]);
     expect(await cache.list().map((entry) => path.basename(entry.path)).toList(), [cacheImageFolderName]);
   });
 

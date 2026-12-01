@@ -19,13 +19,13 @@ class OnlineReaderBody extends StatefulWidget {
 }
 
 class _OnlineReaderBodyState extends State<OnlineReaderBody> {
-  late OnlineReaderImageLoad load = widget.reader.attachOnlineBody(widget.index);
+  late OnlineReaderImageLoad load = widget.reader.attachOnlineBody(widget.index, widget.image);
 
   @override
   Widget build(BuildContext context) {
     if (load.isCancelled && widget.reader.isOnlinePageVisible(widget.index) && identical(widget.reader.state.images[widget.index], widget.image)) {
       widget.reader.detachOnlineBody(widget.index, load);
-      load = widget.reader.attachOnlineBody(widget.index);
+      load = widget.reader.attachOnlineBody(widget.index, widget.image);
     }
     return widget.builder(load);
   }

@@ -14,6 +14,7 @@ import 'package:jhentai/src/extension/dio_exception_extension.dart';
 import 'package:jhentai/src/extension/get_logic_extension.dart';
 import 'package:jhentai/src/model/tap_zone_config.dart';
 import 'package:jhentai/src/pages/read/layout/base/base_layout_logic.dart';
+import 'package:jhentai/src/pages/read/layout/base/reader_original_pages.dart';
 import 'package:jhentai/src/pages/read/layout/base/reader_upscale_image.dart';
 import 'package:jhentai/src/pages/read/layout/base/reader_viewport.dart';
 import 'package:jhentai/src/pages/read/layout/horizontal_double_column/horizontal_double_column_layout_logic.dart';
@@ -148,6 +149,12 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   bool _appShowsReader = true;
   bool _onlineReaderClosed = false;
   ReaderUpscaleSession? _readerUpscale;
+  ReaderOriginalPages? _originalPages;
+
+  ReaderOriginalPages get originalPages {
+    final reader = state;
+    return _originalPages ??= ReaderOriginalPages(reader, isOpen: () => !_onlineReaderClosed && identical(reader, state));
+  }
 
   ReaderUpscaleSession? configureReaderUpscale(int? widthLimit) {
     if (_onlineReaderClosed) {
@@ -414,12 +421,23 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
 
   bool isOnlinePageVisible(int index) => !_onlineReaderClosed && _visibleOnlinePages.contains(index);
 
-  OnlineReaderImageLoad attachOnlineBody(int index) {
-    final load = OnlineReaderImageLoad(visible: isOnlinePageVisible(index), refresh: _bodyRefreshes[index]);
+  OnlineReaderImageLoad attachOnlineBody(int index, GalleryImage image) {
+    final refresh = _bodyRefreshes[index];
+    final load = OnlineReaderImageLoad(
+      visible: isOnlinePageVisible(index),
+      refresh: refresh,
+      onCacheReady: ReaderOriginalPages.isSupported
+          ? (url, file, stamp) {
+              if (!_onlineReaderClosed && identical(_bodyRefreshes[index], refresh)) {
+                originalPages.rememberOnline(index, image, url, file, stamp);
+              }
+            }
+          : null,
+    );
     if (_onlineReaderClosed) {
       return load..cancel();
     }
-    if (!_canLoadOnlinePage(index)) {
+    if (!identical(state.images.elementAtOrNull(index), image) || !_canLoadOnlinePage(index)) {
       load.cancel();
     }
     (_onlineBodies[index] ??= {}).add(load);
@@ -496,6 +514,7 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
       return;
     }
     _onlineReaderClosed = true;
+    _originalPages?.dispose();
     _readerUpscale?.dispose();
     _readerUpscale = null;
     if (state.readPageInfo.mode != ReadMode.online) {
@@ -716,6 +735,7 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
     }
     _reloadKeys.putIfAbsent(index, () => state.images[index]?.reloadKey);
     _bodyRefreshes[index] = OnlineReaderImageRefresh();
+    _originalPages?.forgetOnline(index);
     _urlParses.remove(index)?.cancel();
     _onlineBodies[index]?.forEach((load) => load.cancel());
     state.images[index] = null;

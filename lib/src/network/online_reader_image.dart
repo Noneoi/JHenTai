@@ -14,6 +14,8 @@ import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
+import '../service/macos_reader_page_files.dart';
+
 part 'online_reader_image_request.dart';
 
 /// One explicit refresh of an original page. Mounts of that page can share it,
@@ -24,12 +26,13 @@ class OnlineReaderImageRefresh {
 
 /// The lifetime of a resolved online reader image at one original page index.
 class OnlineReaderImageLoad {
-  OnlineReaderImageLoad({bool visible = false, this.idleTimeout = const Duration(seconds: 25), this.refresh})
+  OnlineReaderImageLoad({bool visible = false, this.idleTimeout = const Duration(seconds: 25), this.refresh, this.onCacheReady})
       : assert(idleTimeout > Duration.zero),
         _visible = visible;
 
   final Duration idleTimeout;
   final OnlineReaderImageRefresh? refresh;
+  final void Function(String url, File file, ReaderPageFileStamp stamp)? onCacheReady;
   bool _visible;
   bool _cancelled = false;
   _OnlineReaderImageEntry? _pending;
@@ -45,6 +48,15 @@ class OnlineReaderImageLoad {
   }
 
   bool get hasMultipleFrames => _resolved?.entry._hasMultipleFrames ?? false;
+
+  void _reportCache() {
+    final file = decodedCacheFile;
+    final entry = _resolved?.entry;
+    final stamp = entry?._decodedCacheStamp;
+    if (file != null && entry != null && stamp != null) {
+      onCacheReady?.call(entry.provider.url, file, stamp);
+    }
+  }
 
   /// Neighbors can finish preloading until they first enter the viewport.
   void setVisible(bool visible) {
@@ -187,6 +199,7 @@ class OnlineReaderImageProvider extends network_image_io.ExtendedNetworkImagePro
       onError: onError,
     );
     owner._resolved = completer is _ReaderImageStreamCompleter ? completer : null;
+    owner._reportCache();
     if (completer != null) {
       stream.setCompleter(completer);
     }
@@ -244,6 +257,7 @@ class _OnlineReaderImageEntry {
   _OnlineReaderImageRequest? _request;
   bool _canPublishCache;
   File? _decodedCacheFile;
+  ReaderPageFileStamp? _decodedCacheStamp;
   bool _hasMultipleFrames = false;
   bool _settled = false;
   bool _cancelled = false;
@@ -293,6 +307,9 @@ class _OnlineReaderImageEntry {
     _settled = true;
     for (final owner in _owners) {
       owner._pending = null;
+      if (succeeded) {
+        owner._reportCache();
+      }
     }
     _owners.clear();
     if (!succeeded) {
@@ -359,6 +376,10 @@ class _OnlineReaderImageEntry {
           cacheFile = File(path.join(directory.path, keyToMd5(provider.url)));
           if (refresh == null && cacheFile.existsSync()) {
             _decodedCacheFile = cacheFile;
+            if (_owners.any((owner) => owner.onCacheReady != null)) {
+              _decodedCacheStamp = await tryReadReaderPageFileStamp(cacheFile);
+              _checkActive();
+            }
             final data = await cacheFile.readAsBytes();
             _checkActive();
             codec = await provider.instantiateImageCodec(data, decode);
@@ -367,6 +388,7 @@ class _OnlineReaderImageEntry {
           rethrow;
         } catch (error) {
           _decodedCacheFile = null;
+          _decodedCacheStamp = null;
           _log(error);
         }
       }
@@ -391,9 +413,9 @@ class _OnlineReaderImageEntry {
           codec = await provider.instantiateImageCodec(bytes, decode);
         } finally {
           if (staging != null) {
-            final file = await staging;
-            if (file != null) {
-              await _finishCacheFile(file, cacheFile!, decoded: codec != null);
+            final prepared = await staging;
+            if (prepared != null) {
+              await _finishCacheFile(prepared, cacheFile!, decoded: codec != null);
             }
           }
         }
@@ -427,7 +449,7 @@ class _OnlineReaderImageEntry {
     }
   }
 
-  Future<File?> _stageCacheFile(File destination, Uint8List bytes) async {
+  Future<({File file, ReaderPageFileStamp? stamp})?> _stageCacheFile(File destination, Uint8List bytes) async {
     final directory = destination.parent;
     // Stage beside cacheimage while the codec checks the image header. Cache
     // scans and readers only see files that this generation has published.
@@ -440,7 +462,8 @@ class _OnlineReaderImageEntry {
         }
       }
       await staging.writeAsBytes(bytes);
-      return staging;
+      final stamp = _owners.any((owner) => owner.onCacheReady != null) ? await tryReadReaderPageFileStamp(staging) : null;
+      return (file: staging, stamp: stamp);
     } on FileSystemException catch (error) {
       _log(error);
       await _removeStagingFile(staging);
@@ -448,7 +471,12 @@ class _OnlineReaderImageEntry {
     }
   }
 
-  Future<void> _finishCacheFile(File staging, File destination, {required bool decoded}) async {
+  Future<void> _finishCacheFile(
+    ({File file, ReaderPageFileStamp? stamp}) prepared,
+    File destination, {
+    required bool decoded,
+  }) async {
+    final staging = prepared.file;
     if (!_cancelled && _canPublishCache && decoded) {
       try {
         // A cancellation cannot interleave with this same-volume atomic rename.
@@ -456,8 +484,16 @@ class _OnlineReaderImageEntry {
         // Another decode size for this URL can still be showing earlier bytes.
         for (final entry in OnlineReaderImageProvider._images[provider.url]?.values ?? const <_OnlineReaderImageEntry>[]) {
           entry._decodedCacheFile = null;
+          entry._decodedCacheStamp = null;
         }
         _decodedCacheFile = destination;
+        final stagedStamp = prepared.stamp;
+        if (stagedStamp != null) {
+          final finalStamp = await tryReadReaderPageFileStamp(destination);
+          if (identical(_decodedCacheFile, destination) && finalStamp?.contentId == stagedStamp.contentId) {
+            _decodedCacheStamp = finalStamp;
+          }
+        }
         return;
       } on FileSystemException catch (error) {
         _log(error);

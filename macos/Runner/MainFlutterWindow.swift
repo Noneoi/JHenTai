@@ -14,6 +14,7 @@ class MainFlutterWindow: NSWindow {
 
     RegisterGeneratedPlugins(registry: flutterViewController)
     ReaderUpscaleChannel.register(with: flutterViewController.engine.binaryMessenger)
+    ReaderPageOperationsChannel.register(with: flutterViewController.engine.binaryMessenger)
 
     let windowRegistrar = flutterViewController.registrar(forPlugin: "JHenTaiWindow")
     let windowChannel = FlutterMethodChannel(name: "jhentai/window", binaryMessenger: windowRegistrar.messenger)
