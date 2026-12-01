@@ -5,6 +5,7 @@ import '../../../database/database.dart';
 import '../../../enum/eh_namespace.dart';
 import '../../../model/active_search_filter.dart';
 import '../../../model/search_config.dart';
+import '../../../model/search_tag.dart';
 import '../../../setting/favorite_setting.dart';
 import '../../../setting/preference_setting.dart';
 
@@ -46,7 +47,7 @@ String macosSearchTagLabel(TagData tag) {
   }
   final namespace = EHNamespace.findNameSpaceFromDescOrAbbr(tag.namespace)?.desc ?? tag.namespace;
   final name = namespace == 'language' ? macosSearchLanguageName(tag.key) : (preferenceSetting.enableTagZHTranslation.value ? tag.tagName : null) ?? tag.key;
-  return '${namespace.tr}:$name';
+  return '${tag.searchOperator.prefix}${namespace.tr}:$name';
 }
 
 String macosSearchLanguageName(String language) {

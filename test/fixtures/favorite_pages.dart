@@ -56,6 +56,7 @@ class FavoriteBrowseSite {
   String Function(GalleryUrl)? detail;
   FutureOr<String> Function(HttpRequest)? myTags;
   FutureOr<bool> Function(HttpRequest)? popup;
+  FutureOr<bool> Function(HttpRequest, String)? tagSuggestions;
   bool offline = false;
   bool expectSignedIn = true;
   final requests = <(String, String)>[];
@@ -100,8 +101,14 @@ class FavoriteBrowseSite {
         expectSync(request.method, 'POST');
         final body = jsonDecode(await utf8.decoder.bind(request).join());
         if (body['method'] == 'tagsuggest') {
+          expectSync(body.keys, unorderedEquals(['method', 'text']));
           request.response.headers.contentType = ContentType.text;
-          request.response.write('{"tags":{}}');
+          final reply = tagSuggestions;
+          if (reply == null) {
+            request.response.write('{"tags":{}}');
+          } else {
+            detached = await reply(request, body['text']);
+          }
           return;
         }
         expectSync(request.headers.value(HttpHeaders.cookieHeader), isNull);
@@ -204,7 +211,8 @@ class _LoopbackClient implements HttpClient {
   @override
   Future<HttpClientRequest> openUrl(String method, Uri url) async {
     final hosts = ['e-hentai.org', if (allowEx) 'exhentai.org'];
-    expectSync(url.host, url.path == '/api.php' ? 'api.e-hentai.org' : isIn(hosts));
+    final apiHosts = ['api.e-hentai.org', if (allowEx) 'exhentai.org'];
+    expectSync(url.host, isIn(url.path == '/api.php' ? apiHosts : hosts));
     final request = await native.openUrl(method, Uri.http('127.0.0.1:$port', url.path, url.queryParameters));
     request.headers.set(HttpHeaders.hostHeader, url.host);
     return request;

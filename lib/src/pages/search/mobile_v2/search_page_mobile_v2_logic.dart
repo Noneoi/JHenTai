@@ -63,7 +63,9 @@ class SearchPageMobileV2Logic extends BasePageLogic with SearchPageLogicMixin {
       state.searchConfig = SearchConfig(keyword: keyword);
     }
 
-    if (argument != null) {
+    if (argument?.searchSite != null) {
+      await refreshSearchResults(searchSite: argument!.searchSite);
+    } else if (argument != null) {
       handleClearAndRefresh();
     }
   }

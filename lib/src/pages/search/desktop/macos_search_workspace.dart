@@ -31,6 +31,7 @@ enum _SearchAction { save, savePosition, positions, image, date, manage }
 
 class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
   final _panelFocus = FocusNode(skipTraversal: true);
+  final _firstMatchFocus = FocusNode();
 
   bool _historyDialogOpen = false;
 
@@ -48,6 +49,7 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
   void dispose() {
     _inputFocus.removeListener(_focusChanged);
     _panelFocus.dispose();
+    _firstMatchFocus.dispose();
     super.dispose();
   }
 
@@ -109,7 +111,7 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
       return KeyEventResult.handled;
     }
     if (event.logicalKey == LogicalKeyboardKey.arrowDown && _inputFocus.hasFocus) {
-      final first = _panelFocus.traversalDescendants.firstOrNull;
+      final first = _firstMatchFocus.context != null ? _firstMatchFocus : _panelFocus.traversalDescendants.firstOrNull;
       if (first != null) {
         first.requestFocus();
         return KeyEventResult.handled;
@@ -233,7 +235,12 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
           padding: const EdgeInsets.symmetric(horizontal: 8),
         ),
         onPressed: logic.handleTapFilterButton,
-        child: Text(filterLabel),
+        child: logic.searchFiltersSuspended
+            ? Tooltip(
+                message: 'searchFiltersPaused'.tr,
+                child: Row(mainAxisSize: MainAxisSize.min, children: [const Icon(Icons.pause, size: 14), Text(filterLabel)]),
+              )
+            : Text(filterLabel),
       ),
       PopupMenuButton<VoidCallback>(
         key: const ValueKey('macos-search-more'),
@@ -243,6 +250,7 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
         onSelected: (run) => run(),
         itemBuilder: (_) => [
           ...adjacentSearchPageItems(context, logic),
+          ...temporarySearchFilterItems(context, logic),
           _menuItem(_SearchAction.save, Icons.bookmark_add_outlined, 'saveAsQuickSearch'.tr),
           _menuItem(_SearchAction.savePosition, Icons.bookmark_add, 'saveSearchPosition'.tr),
           _menuItem(_SearchAction.positions, Icons.bookmarks, 'savedSearchPositions'.tr),
@@ -341,6 +349,7 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
                     builder: (_, value, __) => MacosSearchSuggestions(
                       logic: logic,
                       draft: value.text,
+                      firstMatchFocus: _firstMatchFocus,
                       onSetDraft: _fillDraft,
                       presentHistoryDialog: _presentHistoryDialog,
                       onOpenSaved: (name, config) => Get.find<DesktopSearchPageLogic>().openSavedSearch(name, config),
@@ -427,7 +436,7 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
         if (!mounted || logic.isClosed || logic.isImageQuery) {
           return;
         }
-        final snapshot = logic.state.searchConfig.copyWith(keyword: logic.draftController.text.trim());
+        final snapshot = logic.quickSearchSnapshot;
         final name = await Get.dialog<String>(SearchNameDialog(
           title: 'saveAsQuickSearch'.tr,
           label: 'quickSearchName'.tr,

@@ -1,14 +1,20 @@
 import 'dart:io';
 
+import 'package:dio/dio.dart' show Headers;
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jhentai/src/database/database.dart';
+import 'package:jhentai/src/model/search_config.dart';
+import 'package:jhentai/src/model/search_resume_position.dart';
+import 'package:jhentai/src/model/search_tag.dart';
+import 'package:jhentai/src/network/eh_request.dart';
 import 'package:jhentai/src/pages/search/mixin/search_page_logic_mixin.dart';
 import 'package:jhentai/src/service/log.dart';
 import 'package:jhentai/src/service/path_service.dart';
 import 'package:jhentai/src/service/tag_search_order_service.dart';
 import 'package:jhentai/src/service/tag_translation_service.dart';
 import 'package:jhentai/src/setting/preference_setting.dart';
+import 'package:jhentai/src/utils/eh_spider_parser.dart';
 import 'package:jhentai/src/widget/loading_state_indicator.dart';
 
 void main() {
@@ -61,7 +67,8 @@ void main() {
     final ranked = await fetchSearchTagSuggestions('~练习');
     expect(ranked.map((match) => (match.tagData, match.score)), [(group, 9.0), (artist, 3.0), (character, 0.0)]);
     expect(ranked.map((match) => (match.operator, match.tagNameMatch)), everyElement(('~', (start: 0, end: 2))));
-    expect((await fetchSearchTagSuggestions('练习 练习')).map((match) => match.tagData), [group, artist, character]);
+    final phrase = await fetchSearchTagSuggestions('练习 练习');
+    expect(phrase.map((match) => (match.tagData, match.matchStart)), [(group, 0), (artist, 0), (character, 0)]);
 
     const scopedQuery = 'void -a:"shared:key"';
     final scoped = (await fetchSearchTagSuggestions(scopedQuery)).single;
@@ -78,12 +85,69 @@ void main() {
       tagNameMatch: null,
     ));
 
+    const editedQuery = 'title:"Map 🗺 Atlas" ~a:"shared:key"';
+    final match = (await fetchSearchTagSuggestions(editedQuery)).single;
+    final config = SearchConfig(keyword: editedQuery);
+    expect(config.applySearchTagSuggestion(
+      searchText: match.searchText,
+      matchStart: match.matchStart,
+      tag: match.tagData,
+      operatorPrefix: match.operator,
+    ), isTrue);
+    expect(config.keyword, 'title:"Map 🗺 Atlas" ');
+    expect(config.tags!.single.searchOperator, SearchTagOperator.anyOf);
+    expect(config.computeFullKeywords(), r'title:"Map 🗺 Atlas"  ~artist:"shared:key$"');
+    expect(config.applySearchTagSuggestion(
+      searchText: match.searchText,
+      matchStart: match.matchStart,
+      tag: match.tagData,
+      operatorPrefix: match.operator,
+    ), isFalse);
+
     expect(await fetchSearchTagSuggestions('description'), isEmpty);
     preferenceSetting.enableTagZHSearchOrderOptimization.value = false;
     final generic = (await fetchSearchTagSuggestions('description')).single;
     expect(generic.tagData, introOnly);
     expect(generic.score, greaterThan(0.0));
   });
+
+  test('official suggestions preserve the operator and the complete quoted prefix', () async {
+    final previousRequest = ehRequest;
+    final previousTranslation = tagTranslationService;
+    final previousLog = log;
+    final site = ehRequest = _Suggestions();
+    tagTranslationService = TagTranslationService();
+    log = _QuietLog();
+    addTearDown(() {
+      ehRequest = previousRequest;
+      tagTranslationService = previousTranslation;
+      log = previousLog;
+    });
+
+    const original = r'title:"Map Atlas" -artist:"river sk$"';
+    final match = (await fetchSearchTagSuggestions(original)).single;
+    expect(site.words, ['artist:river sk']);
+    final config = SearchConfig(keyword: original);
+    expect(config.applySearchTagSuggestion(
+      searchText: match.searchText,
+      matchStart: match.matchStart,
+      tag: match.tagData,
+      operatorPrefix: match.operator,
+    ), isTrue);
+    expect(config.keyword, 'title:"Map Atlas" ');
+    expect(config.tags!.single.searchOperator, SearchTagOperator.exclude);
+    expect(config.toQueryParameters()['f_search'], r'title:"Map Atlas"  -artist:"river sketch$"');
+  });
+}
+
+class _Suggestions extends EHRequest {
+  final words = <String>[];
+
+  @override
+  Future<T> requestTagSuggestion<T>(String keyword, HtmlParser<T> parser, {SearchResumeSite? searchSite, bool allowRedirects = true}) async {
+    words.add(keyword);
+    return parser(Headers(), '{"tags":{"1":{"ns":"artist","tn":"river sketch"}}}');
+  }
 }
 
 class _QuietLog extends LogService {

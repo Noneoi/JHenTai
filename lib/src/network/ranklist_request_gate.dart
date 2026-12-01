@@ -244,7 +244,7 @@ class SiteRequestGate {
       return null;
     }
     final now = _now().toUtc();
-    final until = _retryDeadline(retryAfter, now);
+    final until = retryAfterDeadline(retryAfter, now);
     if (until != null) {
       return (provisionalId: null, pendingWrite: _recordLimit(now, until));
     }
@@ -267,7 +267,7 @@ class SiteRequestGate {
 
     final now = _now().toUtc();
     final ban = warning == null ? null : _parseBanExpiry(warning, now);
-    final header = _retryDeadline(retryAfter, now);
+    final header = retryAfterDeadline(retryAfter, now);
     final until = ban != null && ban.isAfter(now) && (header == null || ban.isAfter(header)) ? ban : header;
     if (until != null) {
       return _recordLimit(now, until, replaceProvisionalId: headerObservation?.provisionalId);
@@ -351,7 +351,7 @@ _Cooldown _laterCooldown(_Cooldown? previous, _Cooldown next) => previous == nul
         expiresAt: next.expiresAt > previous.expiresAt ? next.expiresAt : previous.expiresAt,
       );
 
-DateTime? _retryDeadline(List<String>? retryAfter, DateTime now) {
+DateTime? retryAfterDeadline(List<String>? retryAfter, DateTime now) {
   DateTime? latest;
   for (final value in retryAfter ?? const <String>[]) {
     final date = _parseRetryAfter(value.trim(), now);

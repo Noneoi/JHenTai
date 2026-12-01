@@ -8,7 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/extension/widget_extension.dart';
 import 'package:jhentai/src/model/search_config.dart';
-import 'package:jhentai/src/pages/search/mixin/search_page_mixin.dart';
+import 'package:jhentai/src/widget/search_tag_highlight.dart';
 import 'package:jhentai/src/service/tag_translation_service.dart';
 import 'package:jhentai/src/setting/favorite_setting.dart';
 import 'package:jhentai/src/utils/route_util.dart';
@@ -19,10 +19,13 @@ import 'package:jhentai/src/widget/eh_wheel_speed_controller.dart';
 import '../config/ui_config.dart';
 import '../consts/locale_consts.dart';
 import '../database/database.dart';
+import '../model/search_tag.dart';
 import '../pages/search/desktop/macos_search_filter_label.dart';
-import '../pages/search/mixin/search_page_logic_mixin.dart' show fetchSearchTagSuggestions;
+import '../pages/search/macos_tag_suggestion_list.dart';
+import '../pages/search/search_tag_suggestions.dart';
 import '../service/log.dart';
 import 'eh_gallery_category_tag.dart';
+import 'search_tag_library_dialog.dart';
 
 enum EHSearchConfigDialogType { update, add, filter }
 
@@ -30,8 +33,9 @@ class EHSearchConfigDialog extends StatefulWidget {
   final EHSearchConfigDialogType type;
   final String? quickSearchName;
   final SearchConfig? searchConfig;
+  final bool currentSearch;
 
-  const EHSearchConfigDialog({Key? key, required this.type, this.quickSearchName, this.searchConfig}) : super(key: key);
+  const EHSearchConfigDialog({Key? key, required this.type, this.quickSearchName, this.searchConfig, this.currentSearch = false}) : super(key: key);
 
   @override
   _EHSearchConfigDialogState createState() => _EHSearchConfigDialogState();
@@ -47,6 +51,10 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
   late final TextEditingController _keywordController;
   Timer? _suggestionTimer;
   int _suggestionRevision = 0;
+  late TextEditingValue _previousInput;
+  MacosTagSuggestionsController? _macosSuggestions;
+  final _firstMatchFocus = FocusNode();
+  SearchTagOperator _newOperator = SearchTagOperator.include;
 
   final LayerLink layerLink = LayerLink();
   OverlayEntry? overlayEntry;
@@ -66,11 +74,21 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
     quickSearchName = widget.quickSearchName;
     final keyword = searchConfig.keyword ?? '';
     _keywordController = TextEditingController.fromValue(TextEditingValue(text: keyword, selection: TextSelection.collapsed(offset: keyword.length)));
+    if (UIConfig.isMacOS) {
+      _macosSuggestions = MacosTagSuggestionsController(
+        automaticSiteFallback: false,
+        canPublish: () => mounted && ModalRoute.of(context)?.isCurrent == true,
+      );
+    }
+    _previousInput = _keywordController.value;
+    _keywordController.addListener(_inputChanged);
   }
 
   @override
   void dispose() {
-    hideSuggestions();
+    _cancelSuggestionLookup();
+    _macosSuggestions?.dispose();
+    _firstMatchFocus.dispose();
     _keywordController.dispose();
     _bodyScrollController.dispose();
     _suggestionScrollController.dispose();
@@ -113,11 +131,12 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        if (widget.type == EHSearchConfigDialogType.update) IconButton(icon: const Icon(Icons.delete), onPressed: _handleDeleteConfig),
-        if (widget.type == EHSearchConfigDialogType.filter) IconButton(icon: const Icon(Icons.refresh), onPressed: _resetAllConfig),
-        if (widget.type == EHSearchConfigDialogType.add) const IconButton(icon: Icon(Icons.close), onPressed: backRoute),
+        if (UIConfig.isMacOS || widget.type == EHSearchConfigDialogType.add)
+          IconButton(tooltip: 'cancel'.tr, icon: const Icon(Icons.close), onPressed: backRoute),
+        if (widget.type == EHSearchConfigDialogType.update) IconButton(tooltip: 'delete'.tr, icon: const Icon(Icons.delete), onPressed: _handleDeleteConfig),
+        if (widget.type == EHSearchConfigDialogType.filter) IconButton(tooltip: 'reset'.tr, icon: const Icon(Icons.refresh), onPressed: _resetAllConfig),
         UIConfig.isMacOS ? Flexible(child: heading) : heading,
-        IconButton(icon: const Icon(Icons.check), onPressed: checkAndBack),
+        IconButton(tooltip: 'OK'.tr, icon: const Icon(Icons.check), onPressed: checkAndBack),
       ],
     );
   }
@@ -232,10 +251,12 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
     final field = CompositedTransformTarget(
       key: const ValueKey('search-config-keyword'),
       link: layerLink,
-      child: KeyboardListener(
-        focusNode: focusNode,
-        onKeyEvent: _handleDeleteTag,
+      child: Focus(
+        canRequestFocus: false,
+        onKeyEvent: _handleFieldKey,
         child: TextField(
+          groupId: UIConfig.isMacOS ? _keywordController : EditableText,
+          focusNode: focusNode,
           decoration: InputDecoration(
             isDense: true,
             alignLabelWithHint: true,
@@ -247,14 +268,13 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
             hintStyle: TextStyle(fontSize: 12, color: UIConfig.searchConfigDialogFieldHintTextColor(context)),
           ),
           controller: _keywordController,
-          onTap: hideSuggestions,
-          onChanged: (keyword) {
-            searchConfig.keyword = keyword;
-            waitAndSearchTags(keyword);
-          },
+          onTap: UIConfig.isMacOS ? () => _macosSuggestions!.setInput(_keywordController.value) : hideSuggestions,
+          onEditingComplete: UIConfig.isMacOS ? () {} : null,
           onSubmitted: (keyword) {
-            searchConfig.keyword = '';
-            _keywordController.clear();
+            if (_composing) {
+              return;
+            }
+            _replaceInput('');
             hideSuggestions();
 
             if (keyword.isEmpty) {
@@ -270,33 +290,172 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
     if (!UIConfig.isMacOS) {
       return field;
     }
-    final tags = searchConfig.tags;
+    final tags = searchConfig.tags ?? const <TagData>[];
+    final suggestions = _macosSuggestions!;
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (tags != null && tags.isNotEmpty) ...[
+        TextFieldTapRegion(
+          groupId: _keywordController,
+          onTapOutside: (_) => hideSuggestions(),
+          child: Actions(
+            actions: {
+              DismissIntent: CallbackAction<DismissIntent>(onInvoke: (intent) {
+                if (_composing) {
+                  return null;
+                }
+                if (suggestions.hasSuggestionsPanel) {
+                  hideSuggestions();
+                  focusNode.requestFocus();
+                  return null;
+                }
+                return Actions.maybeInvoke(context, intent);
+              }),
+            },
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                field,
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 176),
+                  child: EHWheelSpeedController(
+                    controller: _suggestionScrollController,
+                    child: CustomScrollView(
+                      shrinkWrap: true,
+                      controller: _suggestionScrollController,
+                      slivers: [MacosTagSuggestionList(controller: suggestions, firstMatchFocus: _firstMatchFocus, onSelect: _useSuggestion)],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        Wrap(
+          spacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            TextButton.icon(
+              onPressed: _browseLibrary,
+              icon: const Icon(Icons.local_library_outlined, size: 18),
+              label: Text('browseLocalSearchTags'.tr),
+            ),
+            Tooltip(
+              message: 'newSearchTagCondition'.tr,
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<SearchTagOperator>(
+                  isDense: true,
+                  value: _newOperator,
+                  onTap: hideSuggestions,
+                  items: [
+                    for (final op in SearchTagOperator.values) DropdownMenuItem(value: op, child: Text(_conditionLabel(op))),
+                  ],
+                  onChanged: (op) => setState(() => _newOperator = op!),
+                ),
+              ),
+            ),
+          ],
+        ),
+        if (tags.isNotEmpty)
           Wrap(
             spacing: 4,
-            runSpacing: 4,
+            runSpacing: 2,
             children: [
               for (int i = 0; i < tags.length; i++)
-                InputChip(
-                  label: Text(macosSearchTagLabel(tags[i]), maxLines: 1, overflow: TextOverflow.ellipsis),
-                  deleteIcon: Icon(Icons.close, key: ValueKey('macos-search-dialog-remove-tag-$i'), size: 16),
-                  deleteButtonTooltipMessage: 'removeSearchFilter'.trParams({'filter': macosSearchTagLabel(tags[i])}),
-                  visualDensity: VisualDensity.compact,
-                  onDeleted: () {
-                    hideSuggestions();
-                    setState(() => tags.removeAt(i));
-                  },
-                ),
+                if (!_showsAiSwitch || !tags[i].isAiExclusionShortcut) _tagChip(tags[i], i),
             ],
           ),
-          const SizedBox(height: 8),
-        ],
-        field,
+        if (_showsAiSwitch) TextFieldTapRegion(groupId: _keywordController, child: _aiExclusionSwitch()),
       ],
     );
+  }
+
+  bool get _showsAiSwitch => widget.currentSearch || widget.type != EHSearchConfigDialogType.filter;
+
+  Widget _aiExclusionSwitch() => ValueListenableBuilder<TextEditingValue>(
+        valueListenable: _keywordController,
+        builder: (context, _, __) {
+          final handwritten = searchConfig.hasHandwrittenAiExclusion;
+          return SwitchListTile(
+            key: const ValueKey('macos-exclude-ai-generated'),
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: Text('excludeAiGenerated'.tr),
+            subtitle: Text((handwritten ? 'handwrittenAiExclusion' : 'excludeAiGeneratedHint').tr),
+            value: handwritten || searchConfig.hasStructuredAiExclusion,
+            onChanged: handwritten
+                ? null
+                : (value) {
+                    hideSuggestions();
+                    setState(() => searchConfig.setAiExclusion(value));
+                  },
+          );
+        },
+      );
+
+  String _conditionLabel(SearchTagOperator op) {
+    final label = switch (op) {
+      SearchTagOperator.include => 'includeSearchTag'.tr,
+      SearchTagOperator.exclude => 'excludeSearchTag'.tr,
+      SearchTagOperator.anyOf => 'anySearchTag'.tr,
+    };
+    return op.prefix.isEmpty ? label : '$label (${op.prefix})';
+  }
+
+  Widget _tagChip(TagData tag, int index) {
+    final label = macosSearchTagLabel(tag);
+    Widget chip(String tooltip, VoidCallback open) => InputChip(
+          avatar: tag.namespace.isEmpty ? null : const Icon(Icons.arrow_drop_down, size: 16),
+          label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+          tooltip: tooltip,
+          deleteIcon: Icon(Icons.close, key: ValueKey('macos-search-dialog-remove-tag-$index'), size: 16),
+          deleteButtonTooltipMessage: 'removeSearchFilter'.trParams({'filter': label}),
+          visualDensity: VisualDensity.compact,
+          onPressed: open,
+          onDeleted: () {
+            hideSuggestions();
+            setState(() => searchConfig.tags!.removeAt(index));
+          },
+        );
+    if (tag.namespace.isEmpty) {
+      return chip('${'tap2Copy'.tr}\n${tag.key}', () async {
+        await Clipboard.setData(ClipboardData(text: tag.key));
+        if (mounted) {
+          toast('hasCopiedToClipboard'.tr);
+        }
+      });
+    }
+    return MenuAnchor(
+      menuChildren: [
+        for (final op in SearchTagOperator.values)
+          MenuItemButton(
+            leadingIcon: SizedBox(width: 20, child: op == tag.searchOperator ? const Icon(Icons.check, size: 16) : null),
+            onPressed: () => setState(() => searchConfig.setSearchTag(tag, op)),
+            child: Text(_conditionLabel(op)),
+          ),
+      ],
+      builder: (_, menu, __) => chip('${'edit'.tr}\n${tag.toSearchKeyword()}', () {
+        hideSuggestions();
+        menu.isOpen ? menu.close() : menu.open();
+      }),
+    );
+  }
+
+  Future<void> _browseLibrary() async {
+    hideSuggestions();
+    final configured = searchConfig.tags?.map((tag) => tag.searchIdentity).nonNulls.toSet() ?? <SearchTagIdentity>{};
+    final picked = await showDialog<List<TagData>>(context: context, builder: (_) => SearchTagLibraryDialog(configured: configured));
+    if (!mounted || picked == null || picked.isEmpty) {
+      return;
+    }
+    setState(() {
+      final tags = searchConfig.tags ??= [];
+      for (final tag in picked) {
+        if (configured.add(tag.searchIdentity!)) {
+          tags.add(tag.withSearchOperator(_newOperator));
+        }
+      }
+    });
   }
 
   Widget _buildFavoriteHint() {
@@ -310,7 +469,7 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
     );
   }
 
-  OverlayEntry _buildSuggestions(String keyword, List<TagAutoCompletionMatch> suggestions) {
+  OverlayEntry _buildSuggestions(List<TagAutoCompletionMatch> suggestions) {
     return OverlayEntry(
       builder: (BuildContext overlayContext) => UnconstrainedBox(
         child: CompositedTransformFollower(
@@ -332,14 +491,8 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
               ),
               child: SearchSuggestionList(
                 scrollController: _suggestionScrollController,
-                currentKeyword: keyword,
                 suggestions: suggestions,
-                onTapSuggestion: (TagData tagData) {
-                  hideSuggestions();
-                  searchConfig.keyword = '';
-                  _keywordController.clear();
-                  addSearchTag(tagData);
-                },
+                onTapSuggestion: _useSuggestion,
               ),
             ).fadeIn(),
           ),
@@ -749,10 +902,11 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
 
   void _resetAllConfig() {
     hideSuggestions();
-    _keywordController.clear();
+    _replaceInput('');
     setState(() {
       searchConfig = SearchConfig(searchType: searchConfig.searchType, publishDateOrder: searchConfig.publishDateOrder);
       isDoubleBackspace = false;
+      _newOperator = SearchTagOperator.include;
     });
   }
 
@@ -776,7 +930,12 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
     if (searchConfig.keyword?.isNotEmpty ?? false) {
       return;
     }
-    if (searchConfig.tags?.isEmpty ?? true) {
+    final tags = searchConfig.tags;
+    if (tags == null || tags.isEmpty) {
+      return;
+    }
+    final index = UIConfig.isMacOS && _showsAiSwitch ? tags.lastIndexWhere((tag) => !tag.isAiExclusionShortcut) : tags.length - 1;
+    if (index < 0) {
       return;
     }
     if (!isDoubleBackspace) {
@@ -784,36 +943,112 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
       return;
     }
     isDoubleBackspace = false;
-    setState(() => searchConfig.tags!.removeLast());
+    setState(() => tags.removeAt(index));
   }
 
-  void waitAndSearchTags(String keyword) {
-    hideSuggestions();
-    if (keyword.trim().isEmpty) {
+  bool get _composing => _keywordController.value.isComposingRangeValid && !_keywordController.value.composing.isCollapsed;
+
+  void _replaceInput(String text, {int? caret}) {
+    searchConfig.keyword = text;
+    _previousInput = TextEditingValue(text: text, selection: TextSelection.collapsed(offset: caret ?? text.length));
+    _keywordController.value = _previousInput;
+  }
+
+  void _inputChanged() {
+    final previous = _previousInput;
+    final value = _previousInput = _keywordController.value;
+    if (previous == value) {
       return;
     }
-
+    searchConfig.keyword = value.text;
+    isDoubleBackspace = false;
+    final suggestions = _macosSuggestions;
+    if (suggestions != null) {
+      suggestions.setInput(value);
+      return;
+    }
+    if (previous.text == value.text && previous.composing == value.composing) {
+      return;
+    }
+    hideSuggestions();
+    if (_composing || value.text.trim().isEmpty) {
+      return;
+    }
     final revision = _suggestionRevision;
-    _suggestionTimer = Timer(const Duration(milliseconds: 300), () async {
-      try {
-        final matches = await fetchSearchTagSuggestions(keyword);
-        if (!mounted || revision != _suggestionRevision || matches.isEmpty || ModalRoute.of(context)?.isCurrent != true) {
-          return;
-        }
-        overlayEntry = _buildSuggestions(keyword, matches);
-        Overlay.of(context).insert(overlayEntry!);
-      } catch (error, stack) {
-        log.error('Could not load tag suggestions', error, stack);
-      }
-    });
+    _suggestionTimer = Timer(const Duration(milliseconds: 300), () => _loadSuggestions(value.text, revision));
   }
 
-  void hideSuggestions() {
+  Future<void> _loadSuggestions(String keyword, int revision) async {
+    try {
+      final matches = await fetchSearchTagSuggestions(keyword);
+      if (!mounted || revision != _suggestionRevision || ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+      if (matches.isNotEmpty) {
+        overlayEntry = _buildSuggestions(matches);
+        Overlay.of(context).insert(overlayEntry!);
+      }
+    } catch (error, stack) {
+      log.error('Could not load tag suggestions', error, stack);
+    }
+  }
+
+  void _useSuggestion(TagAutoCompletionMatch match) {
+    if (_composing || _macosSuggestions?.isCurrentMatch(match) == false) {
+      return;
+    }
+    searchConfig.keyword = _keywordController.text;
+    if (!searchConfig.applySearchTagSuggestion(
+      searchText: match.searchText,
+      matchStart: match.matchStart,
+      matchEnd: match.matchEnd,
+      tag: match.tagData,
+      operatorPrefix: match.operator,
+      defaultOperator: _newOperator,
+    )) {
+      return;
+    }
+    final remaining = searchConfig.keyword!;
+    if (UIConfig.isMacOS) {
+      focusSearchSuggestionField(focusNode);
+    } else {
+      focusNode.requestFocus();
+    }
+    hideSuggestions();
+    _replaceInput(remaining, caret: UIConfig.isMacOS ? match.matchStart : null);
+    setState(() {});
+  }
+
+  KeyEventResult _handleFieldKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) {
+      return KeyEventResult.ignored;
+    }
+    if (_composing) {
+      return KeyEventResult.skipRemainingHandlers;
+    }
+    if (_macosSuggestions?.hasSuggestionsPanel == true && event.logicalKey == LogicalKeyboardKey.escape) {
+      hideSuggestions();
+      return KeyEventResult.handled;
+    }
+    if (_firstMatchFocus.context != null && event.logicalKey == LogicalKeyboardKey.arrowDown) {
+      _firstMatchFocus.requestFocus();
+      return KeyEventResult.handled;
+    }
+    _handleDeleteTag(event);
+    return KeyEventResult.ignored;
+  }
+
+  void _cancelSuggestionLookup() {
     _suggestionTimer?.cancel();
     _suggestionRevision++;
     overlayEntry?.remove();
     overlayEntry?.dispose();
     overlayEntry = null;
+  }
+
+  void hideSuggestions() {
+    _cancelSuggestionLookup();
+    _macosSuggestions?.clear();
   }
 
   void addSearchTag(TagData tag) {
@@ -829,29 +1064,23 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
 
   void checkAndBack() {
     hideSuggestions();
-    if (widget.type == EHSearchConfigDialogType.filter) {
-      backRoute(result: {'searchConfig': searchConfig, 'quickSearchName': quickSearchName});
-      return;
-    }
-
-    if (quickSearchName?.isEmpty ?? true) {
+    if (widget.type != EHSearchConfigDialogType.filter && (quickSearchName?.isEmpty ?? true)) {
       toast('pleaseInputValidName'.tr);
       return;
     }
 
+    searchConfig.commitTagConditions();
     backRoute(result: {'searchConfig': searchConfig, 'quickSearchName': quickSearchName});
   }
 }
 
 class SearchSuggestionList extends StatelessWidget {
-  final String currentKeyword;
   final List<TagAutoCompletionMatch> suggestions;
-  final ValueChanged<TagData> onTapSuggestion;
+  final ValueChanged<TagAutoCompletionMatch> onTapSuggestion;
   final ScrollController scrollController;
 
   const SearchSuggestionList({
     Key? key,
-    required this.currentKeyword,
     required this.suggestions,
     required this.onTapSuggestion,
     required this.scrollController,
@@ -889,7 +1118,7 @@ class SearchSuggestionList extends StatelessWidget {
                       const TextStyle(fontSize: UIConfig.searchDialogSuggestionSubTitleTextSize, color: UIConfig.searchPageSuggestionHighlightColor),
                       singleLine: true,
                     ),
-              onTap: () => onTapSuggestion(suggestions[index].tagData),
+              onTap: () => onTapSuggestion(suggestions[index]),
             ),
           );
         },

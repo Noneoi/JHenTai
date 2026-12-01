@@ -1,11 +1,13 @@
 import 'dart:convert';
 import 'dart:ui';
 
+import 'package:collection/collection.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
 import 'package:jhentai/src/model/tab_bar_icon.dart';
 import 'package:jhentai/src/pages/download/download_base_page.dart';
 
+import '../enum/eh_namespace.dart';
 import '../service/jh_service.dart';
 import '../utils/locale_util.dart';
 import '../service/log.dart';
@@ -16,6 +18,7 @@ class PreferenceSetting with JHLifeCircleBeanWithConfigStorage implements JHLife
   Rx<Locale> locale = computeDefaultLocale(PlatformDispatcher.instance.locale).obs;
   RxBool enableTagZHTranslation = false.obs;
   RxBool enableTagZHSearchOrderOptimization = false.obs;
+  final tagSuggestionNamespacePriorities = Rx<List<EHNamespace>>(const []);
   Rx<TabBarIconNameEnum> defaultTab = TabBarIconNameEnum.home.obs;
   RxBool simpleDashboardMode = false.obs;
   RxBool hideBottomBar = false.obs;
@@ -56,6 +59,10 @@ class PreferenceSetting with JHLifeCircleBeanWithConfigStorage implements JHLife
     enableSwipeBackGesture.value = map['enableSwipeBackGesture'] ?? enableSwipeBackGesture.value;
     enableTagZHTranslation.value = map['enableTagZHTranslation'] ?? enableTagZHTranslation.value;
     enableTagZHSearchOrderOptimization.value = map['enableTagZHSearchOrderOptimization'] ?? enableTagZHSearchOrderOptimization.value;
+    final priorities = map['tagSuggestionNamespacePriorities'];
+    _setTagSuggestionNamespacePriorities(
+      priorities is List ? priorities.whereType<String>().map(EHNamespace.findNameSpaceFromDescOrAbbr).nonNulls : const [],
+    );
     defaultTab.value = TabBarIconNameEnum.values[map['defaultTab'] ?? TabBarIconNameEnum.home.index];
     preloadGalleryCover.value = map['preloadGalleryCover'] ?? preloadGalleryCover.value;
     enableLeftMenuDrawerGesture.value = map['enableLeftMenuDrawerGesture'] ?? enableLeftMenuDrawerGesture.value;
@@ -88,6 +95,8 @@ class PreferenceSetting with JHLifeCircleBeanWithConfigStorage implements JHLife
       'showR18GImageDirectly': showR18GImageDirectly.value,
       'enableTagZHTranslation': enableTagZHTranslation.value,
       'enableTagZHSearchOrderOptimization': enableTagZHSearchOrderOptimization.value,
+      if (tagSuggestionNamespacePriorities.value.isNotEmpty)
+        'tagSuggestionNamespacePriorities': tagSuggestionNamespacePriorities.value.map((namespace) => namespace.desc).toList(),
       'defaultTab': defaultTab.value.index,
       'preloadGalleryCover': preloadGalleryCover.value,
       'enableSwipeBackGesture': enableSwipeBackGesture.value,
@@ -144,6 +153,18 @@ class PreferenceSetting with JHLifeCircleBeanWithConfigStorage implements JHLife
     log.debug('saveEnableTagZHSearchOrderOptimization:$enableTagZHSearchOrderOptimization');
     this.enableTagZHSearchOrderOptimization.value = enableTagZHSearchOrderOptimization;
     await saveBeanConfig();
+  }
+
+  Future<void> saveTagSuggestionNamespacePriorities(Iterable<EHNamespace> priorities) async {
+    _setTagSuggestionNamespacePriorities(priorities);
+    await saveBeanConfig();
+  }
+
+  void _setTagSuggestionNamespacePriorities(Iterable<EHNamespace> priorities) {
+    final next = List<EHNamespace>.unmodifiable(priorities.where((namespace) => namespace != EHNamespace.rows).toSet());
+    if (!const ListEquality<EHNamespace>().equals(next, tagSuggestionNamespacePriorities.value)) {
+      tagSuggestionNamespacePriorities.value = next;
+    }
   }
 
   Future<void> saveSimpleDashboardMode(bool simpleDashboardMode) async {

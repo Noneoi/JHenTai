@@ -19,6 +19,7 @@ import 'package:jhentai/src/model/gallery_image.dart';
 import 'package:jhentai/src/model/gallery_page.dart';
 import 'package:jhentai/src/model/gallery_url.dart';
 import 'package:jhentai/src/model/search_config.dart';
+import 'package:jhentai/src/model/search_resume_position.dart';
 import 'package:jhentai/src/network/eh_cache_manager.dart';
 import 'package:jhentai/src/network/eh_request.dart';
 import 'package:jhentai/src/network/favorite_popup.dart' show FavoriteSession;
@@ -216,7 +217,7 @@ class GallerySelectionNetwork extends EHRequest {
       await page!(searchConfig!.copyWith(), nextGid) as T;
 
   @override
-  Future<T> requestTagSuggestion<T>(String keyword, HtmlParser<T> parser) async => <EHRawTag>[] as T;
+  Future<T> requestTagSuggestion<T>(String keyword, HtmlParser<T> parser, {SearchResumeSite? searchSite, bool allowRedirects = true}) async => <EHRawTag>[] as T;
 
   int requestCount = 0;
 

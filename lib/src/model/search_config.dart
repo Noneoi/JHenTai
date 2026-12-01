@@ -3,6 +3,8 @@ import 'package:jhentai/src/consts/eh_consts.dart';
 import 'package:jhentai/src/database/database.dart';
 import 'package:json_annotation/json_annotation.dart';
 
+import 'search_tag.dart';
+
 enum SearchType {
   gallery,
   popular,
@@ -15,6 +17,8 @@ enum PublishDateOrder { newestFirst, oldestFirst }
 
 @JsonSerializable()
 class SearchConfig {
+  static const searchTextEditorKey = 'searchTextEditor';
+
   SearchType searchType = SearchType.gallery;
 
   /// The displayed order for ordinary gallery searches.
@@ -33,7 +37,8 @@ class SearchConfig {
 
   String? keyword;
 
-  /// i have to admit this field is an awful design
+  /// A namespaced tag is a structured condition. Namespace-less tags contain
+  /// verbatim text from older search editors.
   List<TagData>? tags;
 
   String? language;
@@ -133,6 +138,40 @@ class SearchConfig {
     includeMisc = false;
   }
 
+  /// Starts an ordinary search with just the chosen gallery category.
+  SearchConfig? forGalleryCategory(String category) {
+    final result = searchType == SearchType.gallery || searchType == SearchType.watched
+        ? copyWith(searchType: SearchType.gallery)
+        : SearchConfig(keyword: keyword, tags: tags?.toList(), language: language);
+    result.searchFavoriteCategoryIndex = null;
+    result.disableAllCategories();
+    switch (category) {
+      case 'Doujinshi':
+        result.includeDoujinshi = true;
+      case 'Manga':
+        result.includeManga = true;
+      case 'Artist CG':
+        result.includeArtistCG = true;
+      case 'Game CG':
+        result.includeGameCg = true;
+      case 'Western':
+        result.includeWestern = true;
+      case 'Non-H':
+        result.includeNonH = true;
+      case 'Image Set':
+        result.includeImageSet = true;
+      case 'Cosplay':
+        result.includeCosplay = true;
+      case 'Asian Porn':
+        result.includeAsianPorn = true;
+      case 'Misc':
+        result.includeMisc = true;
+      default:
+        return null;
+    }
+    return result;
+  }
+
   /// search path
   String toPath() {
     switch (searchType) {
@@ -229,30 +268,118 @@ class SearchConfig {
     }
   }
 
-  String computeFullKeywords() {
-    return '${keyword ?? ''} ${computeTagKeywords(withTranslation: false, separator: ' ')}'.trim();
+  String computeFullKeywords() => _renderSearchKeywords(_submittedTags).text;
+
+  ({String text, bool prependedAiExclusion}) _renderSearchKeywords(Iterable<TagData>? submittedTags) {
+    final text = StringBuffer(keyword ?? '');
+    var prependShortcut = false;
+    for (final tag in submittedTags ?? const <TagData>[]) {
+      // Appending inside an unfinished phrase would change the user's text and swallow the exclusion.
+      if (tag.isAiExclusionShortcut && hasUnclosedSearchQuote(text.toString())) {
+        prependShortcut = true;
+      } else {
+        text.write(' ${tag.toSearchKeyword()}');
+      }
+    }
+    final query = text.toString().trim();
+    return (text: prependShortcut ? '${aiGeneratedExclusion.toSearchKeyword()} $query' : query, prependedAiExclusion: prependShortcut);
   }
 
   String computeTagKeywords({required bool withTranslation, required String separator}) {
-    List<String> strs = [];
-
-    tags?.forEach((tag) {
-      /// manual input
-      if (tag.namespace.isEmpty) {
-        strs.add(tag.key);
-        return;
-      }
-
-      if (withTranslation && tag.tagName != null) {
-        strs.add('${tag.translatedNamespace}:${tag.tagName}');
-        return;
-      }
-
-      strs.add('${tag.namespace}:"${tag.key}\$"');
-    });
-
-    return strs.join(separator);
+    return _submittedTags?.map((tag) => tag.toSearchKeyword(withTranslation: withTranslation)).join(separator) ?? '';
   }
+
+  bool get hasHandwrittenAiExclusion {
+    final rawTags = tags?.where((tag) => tag.namespace.isEmpty);
+    final text = keyword ?? '';
+    if (rawTags == null || rawTags.isEmpty) {
+      return containsHandwrittenAiExclusion(text);
+    }
+    return containsHandwrittenAiExclusion([text, ...rawTags.map((tag) => tag.key)].join(' '));
+  }
+
+  bool get hasStructuredAiExclusion => tags?.any((tag) => tag.isAiExclusion) ?? false;
+
+  void setAiExclusion(bool enabled) {
+    if (hasHandwrittenAiExclusion || enabled == hasStructuredAiExclusion) {
+      return;
+    }
+    tags = enabled ? [...?tags, aiGeneratedExclusion] : tags?.where((tag) => !tag.isAiExclusion).toList();
+  }
+
+  // A later handwritten exclusion owns the term, including in snapshots read by older clients.
+  // Leave imported terms alone when the shortcut never added anything to this query.
+  Iterable<TagData>? get _submittedTags {
+    final list = tags;
+    if (list == null || !list.any((tag) => tag.isAiExclusionShortcut)) {
+      return list;
+    }
+    final userTags = list.where((tag) => !tag.isAiExclusionShortcut);
+    return hasHandwrittenAiExclusion || userTags.any((tag) => tag.isAiExclusion) ? userTags : list;
+  }
+
+  /// When a query is accepted, keep the same owner in memory and in its saved snapshot.
+  void commitTagConditions() {
+    final submitted = _submittedTags;
+    if (submitted != null && !identical(submitted, tags)) {
+      tags = submitted.toList();
+    }
+  }
+
+  int searchTagIndex(TagData tag) {
+    final identity = tag.searchIdentity;
+    return identity == null ? -1 : tags?.indexWhere((existing) => existing.searchIdentity == identity) ?? -1;
+  }
+
+  /// Inserts or changes a structured condition, retaining its position in the query.
+  void setSearchTag(TagData tag, SearchTagOperator operator) {
+    final identity = tag.searchIdentity;
+    if (identity == null) {
+      return;
+    }
+    final list = tags?.toList() ?? <TagData>[];
+    final index = searchTagIndex(tag);
+    if (index < 0) {
+      list.add(tag.withSearchOperator(operator));
+    } else {
+      list[index] = list[index].withSearchOperator(operator);
+      for (var duplicate = list.length - 1; duplicate > index; duplicate--) {
+        if (list[duplicate].searchIdentity == identity) {
+          list.removeAt(duplicate);
+        }
+      }
+    }
+    tags = list;
+  }
+
+  /// Converts a suggestion for the active suffix into a structured condition.
+  /// Offsets are UTF-16 offsets in the original field text.
+  bool applySearchTagSuggestion({
+    required String searchText,
+    required int matchStart,
+    int? matchEnd,
+    required TagData tag,
+    String? operatorPrefix,
+    SearchTagOperator defaultOperator = SearchTagOperator.include,
+  }) {
+    final end = matchEnd ?? searchText.length;
+    if (keyword != searchText || matchStart < 0 || matchStart >= end || end > searchText.length || tag.searchIdentity == null) {
+      return false;
+    }
+    final typed = SearchTagOperator.fromPrefix(operatorPrefix);
+    setSearchTag(tag, typed == SearchTagOperator.include ? defaultOperator : typed);
+    keyword = searchText.replaceRange(matchStart, end, '');
+    return true;
+  }
+
+  /// Retains the text, site path, sort and favorite folder when relaxing filters.
+  SearchConfig withoutStructuredFilters() => SearchConfig(
+        searchType: searchType,
+        publishDateOrder: publishDateOrder,
+        keyword: keyword,
+        tags: tags?.where((tag) => tag.namespace.isEmpty).toList(),
+        searchFavoriteCategoryIndex: searchFavoriteCategoryIndex,
+      );
 
   int _computeFCats() {
     int fCats = 0;
@@ -290,6 +417,22 @@ class SearchConfig {
   }
 
   factory SearchConfig.fromJson(Map<String, dynamic> json) {
+    var keyword = json["keyword"] as String?;
+    var tags = (json["tags"] as List?)?.cast<Map<String, dynamic>>().map(searchTagFromJson).toList();
+    if (json[searchTextEditorKey] case {"keyword": final String? originalKeyword, "tags": final List<dynamic> originalTags}
+        when tags?.isNotEmpty != true) {
+      try {
+        final editable = SearchConfig(keyword: originalKeyword, tags: originalTags.cast<Map<String, dynamic>>().map(searchTagFromJson).toList());
+        final rendered = editable._renderSearchKeywords(editable._submittedTags);
+        // Older versions can edit the executable fields while retaining extra snapshot fields.
+        if (rendered.prependedAiExclusion && rendered.text == keyword) {
+          keyword = editable.keyword;
+          tags = editable.tags;
+        }
+      } on TypeError {
+        // Ignore malformed editor data and keep the saved query.
+      }
+    }
     return SearchConfig(
       searchType: SearchType.values[json["searchType"]],
       publishDateOrder: json["publishDateOrder"] == PublishDateOrder.oldestFirst.name ? PublishDateOrder.oldestFirst : PublishDateOrder.newestFirst,
@@ -303,8 +446,8 @@ class SearchConfig {
       includeCosplay: json["includeCosplay"],
       includeAsianPorn: json["includeAsianPorn"],
       includeMisc: json["includeMisc"],
-      keyword: json["keyword"],
-      tags: (json["tags"] as List?)?.map((e) => TagData.fromJson(e)).toList(),
+      keyword: keyword,
+      tags: tags,
       language: json["language"],
       onlySearchExpungedGalleries: json["searchExpungedGalleries"],
       onlyShowGalleriesWithTorrents: json["onlyShowGalleriesWithTorrents"],
@@ -319,6 +462,12 @@ class SearchConfig {
   }
 
   Map<String, dynamic> toJson() {
+    final submitted = _submittedTags;
+    final tagsJson = submitted?.map((tag) => tag.toSearchTagJson()).toList();
+    final rendered = submitted?.any((tag) => tag.isAiExclusionShortcut) == true ? _renderSearchKeywords(submitted) : null;
+    // Old clients always append tags. Put the complete executable text in their keyword
+    // field when the shortcut needs to come first, and keep the editor's inputs separately.
+    final flattened = rendered?.prependedAiExclusion == true;
     return {
       "searchType": searchType.index,
       "publishDateOrder": publishDateOrder.name,
@@ -332,8 +481,9 @@ class SearchConfig {
       "includeCosplay": includeCosplay,
       "includeAsianPorn": includeAsianPorn,
       "includeMisc": includeMisc,
-      "keyword": keyword,
-      "tags": tags,
+      "keyword": flattened ? rendered!.text : keyword,
+      "tags": flattened ? null : tagsJson,
+      if (flattened) searchTextEditorKey: {"keyword": keyword, "tags": tagsJson},
       "language": language,
       "searchExpungedGalleries": onlySearchExpungedGalleries,
       "onlyShowGalleriesWithTorrents": onlyShowGalleriesWithTorrents,
@@ -386,7 +536,7 @@ class SearchConfig {
       includeAsianPorn: includeAsianPorn ?? this.includeAsianPorn,
       includeMisc: includeMisc ?? this.includeMisc,
       keyword: keyword ?? this.keyword,
-      tags: tags ?? this.tags?.map((tag) => tag.copyWith()).toList(),
+      tags: (tags ?? this.tags)?.toList(),
       language: language ?? this.language,
       onlySearchExpungedGalleries: searchExpungedGalleries ?? onlySearchExpungedGalleries,
       onlyShowGalleriesWithTorrents: onlyShowGalleriesWithTorrents ?? this.onlyShowGalleriesWithTorrents,
@@ -396,8 +546,8 @@ class SearchConfig {
       disableFilterForLanguage: disableFilterForLanguage ?? this.disableFilterForLanguage,
       disableFilterForUploader: disableFilterForUploader ?? this.disableFilterForUploader,
       disableFilterForTags: disableFilterForTags ?? this.disableFilterForTags,
-      searchFavoriteCategoryIndex: searchFavoriteCategoryIndex ?? searchFavoriteCategoryIndex,
-    );
+      searchFavoriteCategoryIndex: searchFavoriteCategoryIndex,
+    )..commitTagConditions();
   }
 
   @override

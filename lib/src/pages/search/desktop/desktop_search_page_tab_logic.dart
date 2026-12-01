@@ -52,8 +52,25 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
   DesktopSearchPageTabLogic(this.newSearchArgument, this.loadImmediately, {this.savedSearchName}) {
     if (usesMacosSearchWorkspace) {
       state.bodyType = SearchPageBodyType.galleries;
+      void suggestDraft() {
+        if (suggestionsOpen.value) {
+          macosTagSuggestions.setInput(draftController.value);
+        }
+      }
+
+      draftController.addListener(suggestDraft);
+      suggestionsOpen.addListener(() {
+        if (suggestionsOpen.value) {
+          suggestDraft();
+        } else {
+          clearMacosTagSuggestions();
+        }
+      });
     }
   }
+
+  @override
+  int get initialMacosTagSuggestionLimit => 3;
 
   @override
   Future<void> onReady() => initialQueryReady;
@@ -88,7 +105,9 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
     if (loadImmediately) {
       final position = newSearchArgument.resumePosition;
       if (usesMacosSearchWorkspace) {
-        unawaited(position == null ? _refreshCommittedSearch() : openInitialSearchResume(position, newSearchArgument.resumeSiteRevision));
+        unawaited(position == null
+            ? _refreshCommittedSearch(searchSite: newSearchArgument.searchSite)
+            : openInitialSearchResume(position, newSearchArgument.resumeSiteRevision));
       } else {
         unawaited(handleClearAndRefresh());
       }
@@ -98,6 +117,12 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
   }
 
   bool get isImageQuery => _imageQuery;
+
+  SearchConfig get quickSearchSnapshot {
+    final config = state.searchConfig;
+    final text = draftController.text;
+    return config.copyWith(keyword: text == (config.keyword ?? '') ? config.keyword : text.trim());
+  }
 
   @override
   bool get deduplicateWithinSearchPage => true;
@@ -127,7 +152,9 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
     return value.isComposingRangeValid && !value.composing.isCollapsed;
   }
 
-  bool canReuseFor(SearchConfig config) {
+  bool canReuseFor(SearchConfig config) => !hasTemporarySearchFilters && _matchesSearch(config);
+
+  bool _matchesSearch(SearchConfig config) {
     // A second click can arrive before a newly created saved tab is mounted.
     final query = _initialQueryApplied ? state.searchConfig : _openingConfig;
     return (_initialQueryApplied ? state.hasSearched : loadImmediately) &&
@@ -138,13 +165,14 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
         query != null &&
         (newSearchArgument.resumePosition == null || state.hasSearched) &&
         !hasSearchResumeTarget &&
-        gallerySearchUsesCurrentSite &&
+        (hasTemporarySearchFilters || searchUsesCurrentSite) &&
         !hasComposingDraft &&
         draftController.text == (query.keyword ?? '') &&
         query.isSameQueryAs(config);
   }
 
   void restoreSavedSearch(String name, SearchConfig snapshot) {
+    endTemporarySearchFiltersForReplacement();
     savedSearchName = name;
     if (!_initialQueryApplied) {
       _openingConfig = snapshot;
@@ -181,7 +209,7 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
       return;
     }
     final config = state.searchConfig.copyWith(keyword: keyword);
-    if (_resultRequest != null && canReuseFor(config)) {
+    if (_resultRequest != null && _matchesSearch(config)) {
       return;
     }
     _replaceQuery(config);
@@ -202,6 +230,7 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
     if (isClosed) {
       return;
     }
+    endTemporarySearchFiltersForReplacement();
     final behaviour = preferenceSetting.searchBehaviour.value;
     final next = config?.copyWith() ??
         (behaviour == SearchBehaviour.none
@@ -230,15 +259,17 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
       return;
     }
     final original = state.searchConfig;
-    final result = await Get.dialog<Map<String, dynamic>>(EHSearchConfigDialog(searchConfig: original, type: searchConfigDialogType));
+    final input = draftController.text;
+    final draft = input == (original.keyword ?? '') ? original : original.copyWith(keyword: input);
+    final result = await Get.dialog<Map<String, dynamic>>(EHSearchConfigDialog(searchConfig: draft, type: searchConfigDialogType, currentSearch: true));
     if (result == null || isClosed || !identical(original, state.searchConfig)) {
       return;
     }
     final updated = result['searchConfig'] as SearchConfig;
-    if (original.keyword != updated.keyword || draftController.text == (original.keyword ?? '')) {
+    if (draftController.text == input) {
       setDraft(updated.keyword ?? '');
     }
-    await _applyFilters(updated);
+    await applySearchFilters(updated);
   }
 
   Future<void> removeFilter(ActiveSearchFilter filter, SearchConfig displayedQuery) async {
@@ -246,14 +277,20 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
       return;
     }
     dismissSuggestions();
+    if (filter.kind == SearchFilterKind.onlyExpunged && searchExpungedOnly) {
+      return setSearchExpungedOnly(false);
+    }
     final updated = displayedQuery.copyWith();
     filter.removeFrom(updated);
-    await _applyFilters(updated);
+    await applySearchFilters(updated);
   }
 
-  Future<void> _applyFilters(SearchConfig updated) async {
-    _replaceQuery(updated);
-    await Future.wait([_refreshCommittedSearch(), saveSearchConfig(updated)]);
+  @override
+  Future<void> applySearchFilters(SearchConfig searchConfig) {
+    if (usesMacosSearchWorkspace) {
+      _replaceQuery(searchConfig);
+    }
+    return super.applySearchFilters(searchConfig);
   }
 
   Future<void> changePublishDateOrder(PublishDateOrder order) async {
@@ -311,12 +348,24 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
     return _refreshCommittedSearch();
   }
 
-  Future<void> _refreshCommittedSearch({bool orderOnly = false}) {
+  @override
+  Future<void> refreshAfterSearchFilterChange({required bool recordHistory}) {
+    dismissSuggestions();
+    return _refreshCommittedSearch(filtersChanged: true, recordHistory: recordHistory);
+  }
+
+  Future<void> _refreshCommittedSearch({bool orderOnly = false, bool filtersChanged = false, bool? recordHistory, SearchResumeSite? searchSite}) {
     _selectedDate = null;
     _imageQuery = false;
     state.redirectUrl = null;
     return _afterCurrentRequest(
-      () => refreshSearchResults(recordHistory: !orderOnly, keepGallerySite: orderOnly),
+      () => refreshSearchResults(
+        recordHistory: recordHistory ?? !orderOnly,
+        searchSite: searchSite,
+        keepSearchSite: orderOnly || filtersChanged || hasTemporarySearchFilters,
+        reuseLastGid: orderOnly,
+        replaceSearch: filtersChanged,
+      ),
       clearResults: true,
     );
   }
@@ -433,6 +482,7 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
       return;
     }
     _imageQuery = true;
+    endTemporarySearchFiltersForReplacement();
     _selectedDate = null;
     savedSearchName = null;
     // Image requests have their own URL. Keep only the order for a later text search.

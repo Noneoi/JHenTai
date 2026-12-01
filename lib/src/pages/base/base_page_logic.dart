@@ -20,6 +20,7 @@ import '../../exception/eh_site_exception.dart';
 import '../../mixin/scroll_to_top_logic_mixin.dart';
 import '../../mixin/scroll_to_top_state_mixin.dart';
 import '../../model/gallery.dart';
+import '../../model/search_resume_position.dart';
 import '../../network/eh_request.dart';
 import '../../routes/routes.dart';
 import '../../service/local_block_rule_service.dart';
@@ -47,6 +48,8 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
   final String loadingStateId = 'loadingStateId';
 
   bool get useSearchConfig;
+
+  bool get editsCurrentSearch => false;
 
   /// Search and personal favorites can own a selection of the currently loaded rows on macOS.
   bool get supportsGallerySelection => false;
@@ -520,15 +523,19 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
   Future<void> handleTapFilterButton([EHSearchConfigDialogType searchConfigDialogType = EHSearchConfigDialogType.filter]) async {
     await state.searchConfigInitCompleter.future;
 
+    final original = state.searchConfig;
     Map<String, dynamic>? result = await Get.dialog(
-      EHSearchConfigDialog(searchConfig: state.searchConfig, type: searchConfigDialogType),
+      EHSearchConfigDialog(searchConfig: original, type: searchConfigDialogType, currentSearch: editsCurrentSearch),
     );
 
-    if (result == null) {
+    if (result == null || (supportsGallerySelection && (isClosed || !identical(original, state.searchConfig)))) {
       return;
     }
 
-    SearchConfig searchConfig = result['searchConfig'];
+    await applySearchFilters(result['searchConfig'] as SearchConfig);
+  }
+
+  Future<void> applySearchFilters(SearchConfig searchConfig) async {
     state.searchConfig = searchConfig;
 
     if (supportsGallerySelection) {
@@ -544,10 +551,19 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
     handleClearAndRefresh();
   }
 
+  @protected
+  DetailsSearchSource? detailsSearchSource(Gallery gallery) => useSearchConfig
+      ? (config: state.searchConfig.copyWith(), site: gallery.galleryUrl.isEH ? SearchResumeSite.eh : SearchResumeSite.ex)
+      : null;
+
   void handleTapGalleryCard(Gallery gallery) async {
     toRoute(
       Routes.details,
-      arguments: DetailsPageArgument(galleryUrl: gallery.galleryUrl, gallery: gallery),
+      arguments: DetailsPageArgument(
+        galleryUrl: gallery.galleryUrl,
+        gallery: gallery,
+        searchSource: UIConfig.isMacOS ? detailsSearchSource(gallery) : null,
+      ),
     );
   }
 
@@ -607,7 +623,7 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
       searchConfig: config,
       parser: parser ?? galleryPageParser,
     );
-    if (!UIConfig.isMacOS || url != null || config.searchType != SearchType.favorite || folder == null || folder < 0) {
+    if (!UIConfig.isMacOS || config.searchType != SearchType.favorite || folder == null || folder < 0) {
       return request;
     }
     return request.then((page) {

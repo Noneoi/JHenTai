@@ -37,4 +37,5 @@ mixin SearchPageStateMixin on BasePageState {
   ScrollController suggestionBodyController = ScrollController();
 
   FocusNode searchFieldFocusNode = FocusNode();
+  TextEditingController? searchInputController;
 }

@@ -26,6 +26,7 @@ class RanklistHttpAdapter extends IOHttpClientAdapter {
   static const galleryMetadataRequestExtraKey = 'galleryMetadataRequest';
   static const favoriteSendGuardExtraKey = 'favoriteSendGuard';
   static const searchResumeGuardExtraKey = 'searchResumeGuard';
+  static const tagSuggestionHeadersExtraKey = 'tagSuggestionHeaders';
   static const headerObservationKey = 'ranklistHeaderObservation';
   static final _transferKey = Object();
   final _ResponseHeaders? _onResponseHeaders;
@@ -38,7 +39,9 @@ class RanklistHttpAdapter extends IOHttpClientAdapter {
     final isGalleryMetadata = options.extra[galleryMetadataRequestExtraKey] == true;
     final favoriteSendGuard = options.extra[favoriteSendGuardExtraKey] as void Function()?;
     final searchResumeGuard = options.extra[searchResumeGuardExtraKey] as ({void Function() beforeSend, _ResponseHeaders observeHeaders})?;
-    final token = isRanklist || isGalleryMetadata || favoriteSendGuard != null || searchResumeGuard != null ? options.cancelToken : null;
+    final tagSuggestionHeaders = options.extra[tagSuggestionHeadersExtraKey] as _ResponseHeaders?;
+    final managed = isRanklist || isGalleryMetadata || favoriteSendGuard != null || searchResumeGuard != null || tagSuggestionHeaders != null;
+    final token = managed ? options.cancelToken : null;
     if (token == null) {
       return super.fetch(options, requestStream, cancelFuture);
     }
@@ -46,6 +49,7 @@ class RanklistHttpAdapter extends IOHttpClientAdapter {
       return Future.error(token.cancelError!);
     }
     final observeHeaders = searchResumeGuard?.observeHeaders ??
+        tagSuggestionHeaders ??
         (favoriteSendGuard != null
             ? _onFavoriteResponseHeaders
             : isGalleryMetadata

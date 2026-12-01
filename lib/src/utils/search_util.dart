@@ -17,7 +17,14 @@ import '../setting/preference_setting.dart';
 import '../setting/style_setting.dart';
 import '../widget/eh_search_config_dialog.dart';
 
-Future<void> newSearch({String? keyword, SearchConfig? rewriteSearchConfig, bool forceNewRoute = false, String? savedSearchName}) async {
+Future<void> newSearch({
+  String? keyword,
+  SearchConfig? rewriteSearchConfig,
+  bool forceNewRoute = false,
+  String? savedSearchName,
+  SearchResumeSite? searchSite,
+}) async {
+  assert(searchSite == null || forceNewRoute);
   assert(keyword != null || rewriteSearchConfig != null);
 
   switch (styleSetting.actualLayout) {
@@ -30,7 +37,7 @@ Future<void> newSearch({String? keyword, SearchConfig? rewriteSearchConfig, bool
       if (usesMacosSearchWorkspace && savedSearchName != null && rewriteSearchConfig != null) {
         await desktopSearchPageLogic.openSavedSearch(savedSearchName, rewriteSearchConfig);
       } else if (forceNewRoute) {
-        desktopSearchPageLogic.addNewTab(keyword: keyword, rewriteSearchConfig: rewriteSearchConfig);
+        desktopSearchPageLogic.addNewTab(keyword: keyword, rewriteSearchConfig: rewriteSearchConfig, searchSite: searchSite);
       } else if (usesMacosSearchWorkspace) {
         await desktopSearchPageLogic.currentTabLogic.searchFromLink(keyword: keyword, config: rewriteSearchConfig);
       } else {
@@ -59,6 +66,7 @@ Future<void> newSearch({String? keyword, SearchConfig? rewriteSearchConfig, bool
             keyword: keyword,
             keywordSearchBehaviour: preferenceSetting.searchBehaviour.value,
             rewriteSearchConfig: rewriteSearchConfig,
+            searchSite: searchSite,
           ),
         );
         return;
@@ -70,20 +78,25 @@ Future<void> newSearch({String? keyword, SearchConfig? rewriteSearchConfig, bool
       }
 
       if (isRouteAtTop(Routes.mobileV2Search) && !forceNewRoute) {
-        await SearchPageMobileV2Logic.current!.state.searchConfigInitCompleter.future;
-        if (rewriteSearchConfig != null) {
-          SearchPageMobileV2Logic.current!.state.searchConfig = rewriteSearchConfig;
-        } else if (preferenceSetting.searchBehaviour.value == SearchBehaviour.inheritAll) {
-          SearchPageMobileV2Logic.current!.state.searchConfig.keyword = keyword;
-        } else if (preferenceSetting.searchBehaviour.value == SearchBehaviour.inheritPartially) {
-          SearchPageMobileV2Logic.current!.state.searchConfig.keyword = keyword;
-          SearchPageMobileV2Logic.current!.state.searchConfig.tags?.clear();
-          SearchPageMobileV2Logic.current!.state.searchConfig.language = null;
-          SearchPageMobileV2Logic.current!.state.searchConfig.enableAllCategories();
-        } else if (preferenceSetting.searchBehaviour.value == SearchBehaviour.none) {
-          SearchPageMobileV2Logic.current!.state.searchConfig = SearchConfig(keyword: keyword);
+        final logic = SearchPageMobileV2Logic.current!;
+        await logic.state.searchConfigInitCompleter.future;
+        if (logic.isClosed || SearchPageMobileV2Logic.current != logic) {
+          return;
         }
-        SearchPageMobileV2Logic.current!.handleClearAndRefresh();
+        logic.endTemporarySearchFiltersForReplacement();
+        if (rewriteSearchConfig != null) {
+          logic.state.searchConfig = rewriteSearchConfig;
+        } else if (preferenceSetting.searchBehaviour.value == SearchBehaviour.inheritAll) {
+          logic.state.searchConfig.keyword = keyword;
+        } else if (preferenceSetting.searchBehaviour.value == SearchBehaviour.inheritPartially) {
+          logic.state.searchConfig.keyword = keyword;
+          logic.state.searchConfig.tags?.clear();
+          logic.state.searchConfig.language = null;
+          logic.state.searchConfig.enableAllCategories();
+        } else if (preferenceSetting.searchBehaviour.value == SearchBehaviour.none) {
+          logic.state.searchConfig = SearchConfig(keyword: keyword);
+        }
+        logic.handleClearAndRefresh();
         return;
       }
 
@@ -93,6 +106,7 @@ Future<void> newSearch({String? keyword, SearchConfig? rewriteSearchConfig, bool
           keyword: keyword,
           keywordSearchBehaviour: preferenceSetting.searchBehaviour.value,
           rewriteSearchConfig: rewriteSearchConfig,
+          searchSite: searchSite,
         ),
         preventDuplicates: false,
       );
@@ -135,7 +149,7 @@ Future<void> handleAddQuickSearch() async {
       if (tab.isClosed) {
         return;
       }
-      originalConfig = tab.state.searchConfig.copyWith(keyword: tab.draftController.text.trim());
+      originalConfig = tab.quickSearchSnapshot;
     } else {
       originalConfig = tab.state.searchConfig;
     }
@@ -154,5 +168,5 @@ Future<void> handleAddQuickSearch() async {
 
   String quickSearchName = result['quickSearchName'];
   SearchConfig searchConfig = result['searchConfig'];
-  quickSearchService.addQuickSearch(quickSearchName, searchConfig);
+  await quickSearchService.addQuickSearch(quickSearchName, searchConfig);
 }

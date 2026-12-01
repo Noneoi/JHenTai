@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:collection/collection.dart';
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/cupertino.dart';
@@ -10,6 +11,7 @@ import 'package:jhentai/src/database/database.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
 import 'package:jhentai/src/extension/dio_exception_extension.dart';
 import 'package:jhentai/src/extension/get_logic_extension.dart';
+import 'package:jhentai/src/model/active_search_filter.dart';
 import 'package:jhentai/src/model/gallery_image_page_url.dart';
 import 'package:jhentai/src/model/gallery_url.dart';
 import 'package:jhentai/src/pages/base/base_page_logic.dart';
@@ -35,7 +37,11 @@ import '../../../setting/eh_setting.dart';
 import '../../../utils/eh_spider_parser.dart';
 import '../../../utils/snack_util.dart';
 import '../../../widget/loading_state_indicator.dart';
+import '../../details/details_page_logic.dart' show DetailsSearchSource;
+import '../search_tag_suggestions.dart';
 import 'gallery_search_results.dart';
+
+export '../search_tag_suggestions.dart' show fetchOfficialSearchTagSuggestions, fetchSearchTagSuggestions;
 
 typedef SearchPageAnchor = ({int generation, int position, Gallery? gallery});
 typedef _SearchResumeIntent = ({SearchResumePosition position, bool fromStart, int siteRevision});
@@ -56,6 +62,9 @@ mixin SearchPageLogicMixin on BasePageLogic {
   bool get useSearchConfig => true;
 
   @override
+  bool get editsCurrentSearch => true;
+
+  @override
   String get searchConfigKey => searchPageConfigKey;
   static const searchPageConfigKey = 'search';
 
@@ -63,7 +72,59 @@ mixin SearchPageLogicMixin on BasePageLogic {
   final String galleryBodyId = 'galleryBodyId';
   final String searchFieldId = 'searchFieldId';
 
+  MacosTagSuggestionsController? _macosTagSuggestions;
+
+  MacosTagSuggestionsController get macosTagSuggestions => _macosTagSuggestions ??= MacosTagSuggestionsController(
+        automaticSiteFallback: true,
+        initialLocalLimit: initialMacosTagSuggestionLimit,
+        canPublish: () => !isClosed && _canUseResumePane,
+      );
+
+  @protected
+  int? get initialMacosTagSuggestionLimit => null;
+
+  void clearMacosTagSuggestions() => _macosTagSuggestions?.clear();
+
+  TextEditingController createMacosSearchInput(String text) {
+    final input = TextEditingController.fromValue(TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length)));
+    final suggestions = macosTagSuggestions;
+    var previous = input.value;
+    input.addListener(() {
+      final value = input.value;
+      final sameText = previous.text == value.text;
+      final wasComposing = previous.isComposingRangeValid && !previous.composing.isCollapsed;
+      previous = value;
+      // TextField.onChanged handles typing. The IME can also commit without changing the text.
+      if (sameText && state.bodyType == SearchPageBodyType.suggestionAndHistory) {
+        suggestions.setInput(value, allowAutomaticSiteFallback: wasComposing);
+      }
+    });
+    var hadMatches = false;
+    suggestions.addListener(() {
+      final hasMatches = suggestions.matches.isNotEmpty;
+      if (hasMatches && !hadMatches && !state.hideSearchHistory && state.bodyType == SearchPageBodyType.suggestionAndHistory) {
+        state.hideSearchHistory = true;
+        updateSafelyInNextFrame([suggestionBodyId]);
+      }
+      hadMatches = hasMatches;
+    });
+    return input;
+  }
+
+  void syncMacosSearchSuggestions({bool allowSiteFallback = false}) {
+    final input = state.searchInputController;
+    if (input != null && state.bodyType == SearchPageBodyType.suggestionAndHistory) {
+      macosTagSuggestions.setInput(input.value, allowAutomaticSiteFallback: allowSiteFallback);
+    }
+  }
+
   GallerySearchResults? _gallerySearch;
+  ({SearchConfig config, String url})? _nonGallerySearchSource;
+  bool _keepNonGallerySearchSource = false;
+  SearchConfig? _searchFiltersBeforeOverride;
+  bool _searchFiltersSuspended = false;
+  bool _searchExpungedOnly = false;
+  int? _fileLookupGeneration;
   _SearchResumeIntent? _resumeIntent;
   Object? _pendingResume;
   Worker? _resumeSiteWatcher;
@@ -76,6 +137,125 @@ mixin SearchPageLogicMixin on BasePageLogic {
   ({SearchPageAnchor anchor, double offset})? _pageLanding;
 
   ValueListenable<SearchResumeResult?> get searchResumeResult => _searchResumeResult;
+
+  bool get searchFiltersSuspended => _searchFiltersSuspended;
+  bool get searchExpungedOnly => _searchExpungedOnly;
+  bool get hasTemporarySearchFilters => _searchFiltersBeforeOverride != null;
+
+  bool get _canUseTemporarySearchFilters =>
+      UIConfig.isMacOS &&
+      !isClosed &&
+      _canUseResumePane &&
+      state.hasSearched &&
+      state.bodyType == SearchPageBodyType.galleries &&
+      state.redirectUrl == null &&
+      _fileLookupGeneration != resultGeneration;
+
+  bool get canSuspendSearchFilters => _canUseTemporarySearchFilters &&
+      (searchFiltersSuspended ||
+          ActiveSearchFilter.fromConfig(state.searchConfig).any((filter) => switch (filter.kind) {
+                SearchFilterKind.tag => state.searchConfig.tags![filter.tagIndex!].namespace.isNotEmpty,
+                SearchFilterKind.favoriteCategory => false,
+                SearchFilterKind.onlyExpunged => !searchExpungedOnly,
+                _ => true,
+              }));
+
+  bool get canSearchExpungedOnly => _canUseTemporarySearchFilters &&
+      (isGalleryQuery || state.searchConfig.searchType == SearchType.watched);
+
+  Future<void> setSearchFiltersSuspended(bool suspended) =>
+      canSuspendSearchFilters ? _setTemporarySearchFilters(suspended: suspended, expungedOnly: searchExpungedOnly) : Future.value();
+
+  Future<void> setSearchExpungedOnly(bool only) =>
+      canSearchExpungedOnly ? _setTemporarySearchFilters(suspended: searchFiltersSuspended, expungedOnly: only) : Future.value();
+
+  Future<void> restoreSearchFilters() => _setTemporarySearchFilters(suspended: false, expungedOnly: false);
+
+  Future<void> _setTemporarySearchFilters({required bool suspended, required bool expungedOnly}) async {
+    if (!_canUseTemporarySearchFilters || (suspended == searchFiltersSuspended && expungedOnly == searchExpungedOnly)) {
+      return;
+    }
+    final previous = state.searchConfig;
+    final complete = _configuredSearchWithCurrentInput();
+    final effective = suspended ? complete.withoutStructuredFilters() : complete.copyWith();
+    if (expungedOnly) {
+      effective.onlySearchExpungedGalleries = true;
+    }
+    _searchFiltersBeforeOverride = suspended || expungedOnly ? complete : null;
+    _searchFiltersSuspended = suspended;
+    _searchExpungedOnly = expungedOnly;
+    state.searchConfig = effective;
+    if (previous.isSameQueryAs(effective)) {
+      updateSafely();
+      return;
+    }
+    await refreshAfterSearchFilterChange(recordHistory: false);
+  }
+
+  SearchConfig _configuredSearchWithCurrentInput() {
+    final current = state.searchConfig;
+    final previous = _searchFiltersBeforeOverride;
+    if (previous == null) {
+      return current.copyWith();
+    }
+
+    final complete = previous.copyWith(publishDateOrder: current.publishDateOrder)..keyword = current.keyword;
+    // Older filter dialogs stored some manually entered text as namespace-less
+    // tags. Keep their original positions unless the user clears that input.
+    final raw = current.tags?.where((tag) => tag.namespace.isEmpty) ?? const <TagData>[];
+    if (!const IterableEquality<TagData>().equals(raw, complete.tags?.where((tag) => tag.namespace.isEmpty) ?? const <TagData>[])) {
+      complete.tags = [...?complete.tags?.where((tag) => tag.namespace.isNotEmpty), ...raw];
+    }
+    return complete;
+  }
+
+  /// A new linked search can inherit the ordinary filters of this pane.
+  void endTemporarySearchFiltersForReplacement() {
+    clearMacosTagSuggestions();
+    if (hasTemporarySearchFilters) {
+      state.searchConfig = _configuredSearchWithCurrentInput();
+      _forgetTemporarySearchFilters();
+    }
+  }
+
+  void _forgetTemporarySearchFilters() {
+    _searchFiltersBeforeOverride = null;
+    _searchFiltersSuspended = false;
+    _searchExpungedOnly = false;
+  }
+
+  @override
+  Future<void> applySearchFilters(SearchConfig searchConfig) async {
+    // The narrow input may already contain an unsubmitted draft. Compare with the results on screen.
+    final submitted = UIConfig.isMacOS && state.hasSearched && state.redirectUrl == null ? _gallerySearch?.config ?? _nonGallerySearchSource?.config : null;
+    if (submitted?.isSameQueryAs(searchConfig) == true) {
+      _forgetTemporarySearchFilters();
+      state.searchConfig = searchConfig;
+      if (state.bodyType == SearchPageBodyType.suggestionAndHistory) {
+        state.searchFieldFocusNode.unfocus();
+        toggleBodyType();
+      } else {
+        updateSafely();
+      }
+      return;
+    }
+    final wasTemporary = hasTemporarySearchFilters;
+    if (!wasTemporary && submitted == null) {
+      return super.applySearchFilters(searchConfig);
+    }
+    _forgetTemporarySearchFilters();
+    state.searchConfig = searchConfig;
+    await Future.wait([
+      refreshAfterSearchFilterChange(recordHistory: true),
+      if (!wasTemporary && useSearchConfig) saveSearchConfig(searchConfig),
+    ]);
+  }
+
+  @protected
+  Future<void> refreshAfterSearchFilterChange({required bool recordHistory}) {
+    state.searchFieldFocusNode.unfocus();
+    return refreshSearchResults(recordHistory: recordHistory, keepSearchSite: true, replaceSearch: true);
+  }
 
   bool get waitingForResumeScroll => _resumeIntent != null && !_resumeScrollStarted;
 
@@ -270,7 +450,9 @@ mixin SearchPageLogicMixin on BasePageLogic {
   }
 
   @protected
-  bool get gallerySearchUsesCurrentSite => _gallerySearch == null || _gallerySearch!.site == SearchResumeSite.current;
+  bool get searchUsesCurrentSite =>
+      (_gallerySearch == null || _gallerySearch!.site == SearchResumeSite.current) &&
+      (!_keepNonGallerySearchSource || _nonGallerySearchSource?.url == state.searchConfig.toPath());
 
   bool get _canNavigateSearch =>
       UIConfig.isMacOS &&
@@ -323,6 +505,7 @@ mixin SearchPageLogicMixin on BasePageLogic {
   }
 
   void leaveSearchResumePane() {
+    clearMacosTagSuggestions();
     _resumePaneHasDeparted = true;
     if (_pendingResume != null) {
       _cancelSearchResume();
@@ -401,6 +584,9 @@ mixin SearchPageLogicMixin on BasePageLogic {
   Future<void> _loadSearchResume(_SearchResumeIntent intent, bool Function() isActive) async {
     final position = intent.position;
     state.searchFieldFocusNode.unfocus();
+    _forgetTemporarySearchFilters();
+    _keepNonGallerySearchSource = false;
+    _nonGallerySearchSource = null;
     state.searchConfig = position.config;
     state.shownResumeLocation = null;
     _resumeScrollStarted = false;
@@ -558,7 +744,9 @@ mixin SearchPageLogicMixin on BasePageLogic {
     leaveGallerySelection();
     _pendingResume = null;
     _resumeSiteWatcher?.dispose();
+    _macosTagSuggestions?.dispose();
     state.searchFieldFocusNode.dispose();
+    state.searchInputController?.dispose();
     suggestDebouncing.close();
     recordDebouncing.close();
     _searchResumeResult.dispose();
@@ -567,33 +755,50 @@ mixin SearchPageLogicMixin on BasePageLogic {
   @override
   Future<void> handleClearAndRefresh() async {
     state.searchFieldFocusNode.unfocus();
-    return refreshSearchResults();
+    return refreshSearchResults(keepSearchSite: hasTemporarySearchFilters);
   }
 
   @protected
-  Future<void> refreshSearchResults({bool recordHistory = true, bool keepGallerySite = false}) {
+  Future<void> refreshSearchResults({
+    bool recordHistory = true,
+    SearchResumeSite? searchSite,
+    bool keepSearchSite = false,
+    bool reuseLastGid = false,
+    bool replaceSearch = false,
+  }) {
     final wasResuming = hasSearchResumeTarget;
     _forgetSearchResume();
     _prepareSearchResults(recordHistory: recordHistory);
 
+    if (replaceSearch) {
+      state.loadingState = LoadingState.idle;
+    }
     if (UIConfig.isMacOS && isGalleryQuery) {
+      _keepNonGallerySearchSource = false;
+      _nonGallerySearchSource = null;
       final previous = _gallerySearch;
-      final site = (keepGallerySite ? previous?.site : null) ?? SearchResumeSite.current;
+      final site = searchSite ?? (keepSearchSite ? previous?.site : null) ?? SearchResumeSite.current;
       final loading = state.loadingState == LoadingState.loading;
       // The base refresh coalesces an identical in-flight query. Retain its own result source.
       if (wasResuming || !loading || previous == null || previous.site != site || !previous.config.isSameQueryAs(state.searchConfig)) {
-        _gallerySearch = GallerySearchResults(state.searchConfig, site, lastGid: keepGallerySite ? previous?.lastGid : null);
+        _gallerySearch = GallerySearchResults(state.searchConfig, site, lastGid: reuseLastGid ? previous?.lastGid : null);
       }
       if (loading && (wasResuming || (previous != null && previous.site != site))) {
         state.loadingState = LoadingState.idle;
       }
     } else {
       _gallerySearch = null;
+      _keepNonGallerySearchSource = keepSearchSite;
+      if (!keepSearchSite) {
+        _nonGallerySearchSource = null;
+      }
     }
     return super.handleClearAndRefresh();
   }
 
   void _prepareSearchResults({required bool recordHistory}) {
+    clearMacosTagSuggestions();
+    state.searchConfig.commitTagConditions();
     state.hasSearched = true;
     if (state.bodyType == SearchPageBodyType.suggestionAndHistory) {
       toggleBodyType();
@@ -636,6 +841,7 @@ mixin SearchPageLogicMixin on BasePageLogic {
     }
     log.info('File search');
     _forgetSearchResume();
+    endTemporarySearchFiltersForReplacement();
     _gallerySearch = null;
 
     state.hasSearched = true;
@@ -645,6 +851,7 @@ mixin SearchPageLogicMixin on BasePageLogic {
     }
 
     final generation = replaceGalleryResultSource();
+    _fileLookupGeneration = generation;
     state.galleries.clear();
     state.firstGalleryIndex = 0;
     state.prevGid = null;
@@ -694,6 +901,10 @@ mixin SearchPageLogicMixin on BasePageLogic {
       state.loadingState = LoadingState.idle;
       updateSafely();
       rethrow;
+    } finally {
+      if (_fileLookupGeneration == generation) {
+        _fileLookupGeneration = null;
+      }
     }
 
     log.info('Get redirect url success:${state.redirectUrl}');
@@ -701,7 +912,15 @@ mixin SearchPageLogicMixin on BasePageLogic {
   }
 
   Future<void> onInputChanged(String text) async {
-    await state.searchConfigInitCompleter.future;
+    if (UIConfig.isMacOS) {
+      syncMacosSearchSuggestions(allowSiteFallback: true);
+    }
+    if (!state.searchConfigInitCompleter.isCompleted) {
+      await state.searchConfigInitCompleter.future;
+      if (isClosed || (state.searchInputController != null && state.searchInputController!.text != text)) {
+        return;
+      }
+    }
     state.searchConfig.keyword = text;
 
     GalleryUrl? galleryUrl = GalleryUrl.tryParse(text);
@@ -720,9 +939,15 @@ mixin SearchPageLogicMixin on BasePageLogic {
       return;
     }
 
+    final wasLink = state.inputGalleryUrl != null || state.inputGalleryImagePageUrl != null;
     state.inputGalleryUrl = null;
     state.inputGalleryImagePageUrl = null;
-    waitAndSearchTags();
+    if (UIConfig.isMacOS && wasLink) {
+      updateSafely([suggestionBodyId]);
+    }
+    if (_macosTagSuggestions == null) {
+      waitAndSearchTags();
+    }
   }
 
   /// search only if there's no timer active (300ms)
@@ -736,12 +961,17 @@ mixin SearchPageLogicMixin on BasePageLogic {
   }
 
   Future<void> searchTags() async {
-    String keyword = state.searchConfig.keyword!;
-    if (keyword.isEmpty) {
+    final keyword = state.searchConfig.keyword;
+    bool editing() => state.bodyType == SearchPageBodyType.suggestionAndHistory && state.searchFieldFocusNode.hasFocus;
+    if (keyword == null || keyword.isEmpty || _macosTagSuggestions != null || (UIConfig.isMacOS && !editing())) {
       return;
     }
 
-    state.suggestions = await fetchTagSuggestions(keyword);
+    final matches = await fetchTagSuggestions(keyword);
+    if (isClosed || _macosTagSuggestions != null || (UIConfig.isMacOS && (!editing() || state.searchConfig.keyword != keyword))) {
+      return;
+    }
+    state.suggestions = matches;
 
     if (state.bodyType == SearchPageBodyType.suggestionAndHistory) {
       updateSafely([suggestionBodyId]);
@@ -767,7 +997,7 @@ mixin SearchPageLogicMixin on BasePageLogic {
     }
     state.hasSearched = true;
     if (fromDraft) {
-      _gallerySearch = GallerySearchResults(state.searchConfig, SearchResumeSite.current);
+      _gallerySearch = GallerySearchResults(state.searchConfig, hasTemporarySearchFilters ? search.site : SearchResumeSite.current);
       return loadGalleryPageAtDate(dateTime, clearCursors: true);
     }
     return super.jumpPage(dateTime);
@@ -785,7 +1015,7 @@ mixin SearchPageLogicMixin on BasePageLogic {
         parser: EHSpiderParser.galleryPage2GalleryPageInfo,
       );
     }
-    if (!UIConfig.isMacOS || !isGalleryQuery) {
+    if (!UIConfig.isMacOS) {
       return super.getGalleryPage(prevGid: prevGid, nextGid: nextGid, seek: seek);
     }
 
@@ -793,6 +1023,16 @@ mixin SearchPageLogicMixin on BasePageLogic {
     await state.searchConfigInitCompleter.future;
     if (!acceptsResultGeneration(generation)) {
       throw StateError('Search is no longer active');
+    }
+    if (!isGalleryQuery) {
+      final config = state.searchConfig;
+      final path = config.toPath();
+      final previous = _nonGallerySearchSource;
+      final url = _keepNonGallerySearchSource && previous?.config.searchType == config.searchType ? previous!.url : path;
+      if (previous == null || (prevGid == null && nextGid == null && seek == null)) {
+        _nonGallerySearchSource = (config: config.copyWith(), url: url);
+      }
+      return getGalleryPageForConfig(config, url: url == path ? null : url, prevGid: prevGid, nextGid: nextGid, seek: seek);
     }
     final search = _gallerySearch ??= GallerySearchResults(state.searchConfig, SearchResumeSite.current);
     // A signed-out redirect is retryable. It must not clear the user's cursor
@@ -829,6 +1069,21 @@ mixin SearchPageLogicMixin on BasePageLogic {
   }
 
   @override
+  DetailsSearchSource? detailsSearchSource(Gallery gallery) {
+    // Snapshot the query that produced the cards, even when the editor has another draft.
+    final search = _gallerySearch;
+    if (search != null) {
+      return (config: search.config.copyWith(), site: search.site);
+    }
+    final source = _nonGallerySearchSource;
+    if (state.redirectUrl != null || source == null) {
+      return null;
+    }
+    final site = Uri.parse(source.url).host == Uri.parse(SearchResumeSite.ex.indexUrl).host ? SearchResumeSite.ex : SearchResumeSite.eh;
+    return (config: source.config.copyWith(), site: site);
+  }
+
+  @override
   void handleTapGalleryCard(Gallery gallery) async {
     state.searchFieldFocusNode.unfocus();
     super.handleTapGalleryCard(gallery);
@@ -841,6 +1096,12 @@ mixin SearchPageLogicMixin on BasePageLogic {
       state.searchConfig.tags?.clear();
     } else {
       state.searchConfig.keyword = '';
+      if (UIConfig.isMacOS) {
+        clearMacosTagSuggestions();
+        state.inputGalleryUrl = null;
+        state.inputGalleryImagePageUrl = null;
+        updateSafely([suggestionBodyId]);
+      }
     }
     update([searchFieldId]);
   }
@@ -861,9 +1122,15 @@ mixin SearchPageLogicMixin on BasePageLogic {
 
   void toggleBodyType() {
     leaveGallerySelection();
+    if (state.bodyType == SearchPageBodyType.suggestionAndHistory) {
+      clearMacosTagSuggestions();
+    }
     state.bodyType = (state.bodyType == SearchPageBodyType.galleries ? SearchPageBodyType.suggestionAndHistory : SearchPageBodyType.galleries);
-    if (state.bodyType == SearchPageBodyType.suggestionAndHistory && _pendingResume != null) {
-      leaveSearchResumePane();
+    if (state.bodyType == SearchPageBodyType.suggestionAndHistory) {
+      if (_pendingResume != null) {
+        leaveSearchResumePane();
+      }
+      syncMacosSearchSuggestions();
     }
     update();
   }
@@ -879,42 +1146,5 @@ mixin SearchPageLogicMixin on BasePageLogic {
     state.enableSearchHistoryTranslation = !state.enableSearchHistoryTranslation;
     await localConfigService.write(configKey: ConfigEnum.enableSearchHistoryTranslation, value: state.enableSearchHistoryTranslation.toString());
     update([suggestionBodyId]);
-  }
-}
-
-Future<List<TagAutoCompletionMatch>> fetchSearchTagSuggestions(String keyword) async {
-  log.info('search for $keyword');
-  if (tagTranslationService.isReady) {
-    return tagTranslationService.searchTags(keyword, limit: 100);
-  }
-
-  final lastPart = keyword.split(' ').last;
-  final operator = lastPart.startsWith('-') || lastPart.startsWith('~') ? lastPart[0] : null;
-  final effectivePart = operator == null ? lastPart : lastPart.substring(1);
-  if (effectivePart.isEmpty) {
-    return [];
-  }
-
-  try {
-    final tags = await ehRequest.requestTagSuggestion(effectivePart, EHSpiderParser.tagSuggestion2TagList);
-    return tags
-        .map((tag) => (
-              searchText: keyword,
-              matchStart: keyword.length - lastPart.length,
-              matchEnd: keyword.length,
-              tagData: TagData(namespace: tag.namespace, key: tag.key),
-              operator: operator,
-              score: 0.0,
-              namespaceMatch: tag.namespace.contains(effectivePart)
-                  ? (start: tag.namespace.indexOf(effectivePart), end: tag.namespace.indexOf(effectivePart) + effectivePart.length)
-                  : null,
-              translatedNamespaceMatch: null,
-              keyMatch: tag.key.contains(effectivePart) ? (start: tag.key.indexOf(effectivePart), end: tag.key.indexOf(effectivePart) + effectivePart.length) : null,
-              tagNameMatch: null,
-            ))
-        .toList();
-  } on DioException catch (e) {
-    log.error('Request tag suggestion failed', e);
-    return [];
   }
 }

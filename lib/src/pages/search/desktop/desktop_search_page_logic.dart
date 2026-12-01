@@ -91,6 +91,7 @@ class DesktopSearchPageLogic extends GetxController with Scroll2TopLogicMixin {
   void addNewTab({
     String? keyword,
     SearchConfig? rewriteSearchConfig,
+    SearchResumeSite? searchSite,
     bool loadImmediately = true,
     String? savedSearchName,
     SearchResumePosition? resumePosition,
@@ -105,6 +106,7 @@ class DesktopSearchPageLogic extends GetxController with Scroll2TopLogicMixin {
         keyword: keyword,
         keywordSearchBehaviour: preferenceSetting.searchBehaviour.value,
         rewriteSearchConfig: rewriteSearchConfig,
+        searchSite: searchSite,
         resumePosition: resumePosition,
         resumeSiteRevision: resumePosition == null ? null : ehSetting.siteRevision,
       ),

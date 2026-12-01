@@ -77,7 +77,7 @@ class QuickSearchService extends GetxController with JHLifeCircleBeanErrorCatch 
       });
 
   Future<void> addQuickSearch(String name, SearchConfig searchConfig) async {
-    final entry = QuickSearchEntry._(const Uuid().v4(), name, _queryJson(searchConfig), null);
+    final entry = QuickSearchEntry._(const Uuid().v4(), name, searchConfig.toJson(), null);
     final message = await _edit((entries) {
       if (entries.any((saved) => saved.name == name)) {
         return 'sameNameExists'.tr;
@@ -94,7 +94,7 @@ class QuickSearchService extends GetxController with JHLifeCircleBeanErrorCatch 
   }
 
   Future<QuickSearchChange> updateQuickSearch(QuickSearchEntry expected, {required String name, required SearchConfig config}) {
-    final editedQuery = _queryJson(config);
+    final editedQuery = config.toJson();
     return _edit((entries) {
       final index = _indexOf(entries, expected);
       if (index == -1) {
@@ -107,15 +107,20 @@ class QuickSearchService extends GetxController with JHLifeCircleBeanErrorCatch 
         return QuickSearchChange.nameTaken;
       }
       final current = entries[index];
-      final knownFields = _queryJson(current._config);
+      final knownFields = current._config.toJson();
       final changedFields = {
         for (final field in editedQuery.entries)
           if (!_fieldEquality.equals(field.value, knownFields[field.key])) field.key: field.value,
       };
-      if (name == current.name && changedFields.isEmpty) {
+      final discardEditor = !editedQuery.containsKey(SearchConfig.searchTextEditorKey) && current._query.containsKey(SearchConfig.searchTextEditorKey);
+      if (name == current.name && changedFields.isEmpty && !discardEditor) {
         return QuickSearchChange.unchanged;
       }
-      entries[index] = QuickSearchEntry._(current.id, name, {...current._query, ...changedFields}, current.group);
+      final query = {...current._query, ...changedFields};
+      if (discardEditor) {
+        query.remove(SearchConfig.searchTextEditorKey);
+      }
+      entries[index] = QuickSearchEntry._(current.id, name, query, current.group);
       return QuickSearchChange.changed;
     });
   }
@@ -300,8 +305,6 @@ class QuickSearchService extends GetxController with JHLifeCircleBeanErrorCatch 
         for (final entry in entries)
           if (entry.group case final group?) group.id: group,
       };
-
-  static Map<String, dynamic> _queryJson(SearchConfig config) => {...config.toJson(), 'tags': config.tags?.map((tag) => tag.toJson()).toList()};
 
   static String _encode(List<QuickSearchEntry> entries) => jsonEncode({
         for (final entry in entries)

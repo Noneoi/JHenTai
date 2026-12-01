@@ -1,6 +1,3 @@
-import 'dart:async';
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
@@ -10,14 +7,12 @@ import '../../../model/gallery_image_page_url.dart';
 import '../../../model/gallery_url.dart';
 import '../../../model/search_config.dart';
 import '../../../routes/routes.dart';
-import '../../../service/log.dart';
 import '../../../service/quick_search_service.dart';
-import '../../../service/tag_translation_service.dart';
 import '../../../utils/route_util.dart';
 import '../../../widget/eh_wheel_speed_controller.dart';
 import '../../details/details_page_logic.dart';
 import '../../gallery_image/gallery_image_page_logic.dart';
-import '../mixin/search_page_mixin.dart';
+import '../macos_tag_suggestion_list.dart';
 import '../search_history_controls.dart';
 import 'desktop_search_page_tab_logic.dart';
 import 'macos_search_filter_label.dart';
@@ -25,6 +20,7 @@ import 'macos_search_filter_label.dart';
 class MacosSearchSuggestions extends StatefulWidget {
   final DesktopSearchPageTabLogic logic;
   final String draft;
+  final FocusNode firstMatchFocus;
   final ValueChanged<String> onSetDraft;
   final void Function(String name, SearchConfig config) onOpenSaved;
   final VoidCallback onManageSaved;
@@ -34,6 +30,7 @@ class MacosSearchSuggestions extends StatefulWidget {
     super.key,
     required this.logic,
     required this.draft,
+    required this.firstMatchFocus,
     required this.onSetDraft,
     required this.onOpenSaved,
     required this.onManageSaved,
@@ -47,18 +44,13 @@ class MacosSearchSuggestions extends StatefulWidget {
 class _MacosSearchSuggestionsState extends State<MacosSearchSuggestions> {
   final _scroll = ScrollController(keepScrollOffset: false);
   late VoidCallback _removeHistoryListener;
-  Timer? _debounce;
-  int _request = 0;
-  List<TagAutoCompletionMatch> _matches = [];
-  GalleryUrl? _galleryUrl;
-  GalleryImagePageUrl? _imageUrl;
-  bool _allTags = false;
+  GalleryUrl? get _galleryUrl => GalleryUrl.tryParse(widget.draft);
+  GalleryImagePageUrl? get _imageUrl => GalleryImagePageUrl.tryParse(widget.draft);
 
   @override
   void initState() {
     super.initState();
     _listenToHistory();
-    _updateDraft();
   }
 
   @override
@@ -68,15 +60,12 @@ class _MacosSearchSuggestionsState extends State<MacosSearchSuggestions> {
       _removeHistoryListener();
       _listenToHistory();
     }
-    if (oldWidget.logic != widget.logic || oldWidget.draft != widget.draft) {
-      _updateDraft();
-      if (_scroll.hasClients && _scroll.offset > 0) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && _scroll.hasClients) {
-            _scroll.jumpTo(0);
-          }
-        });
-      }
+    if ((oldWidget.logic != widget.logic || oldWidget.draft != widget.draft) && _scroll.hasClients && _scroll.offset > 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _scroll.hasClients) {
+          _scroll.jumpTo(0);
+        }
+      });
     }
   }
 
@@ -95,32 +84,8 @@ class _MacosSearchSuggestionsState extends State<MacosSearchSuggestions> {
 
   void _refreshHistory() => setState(() {});
 
-  void _updateDraft() {
-    _debounce?.cancel();
-    final request = ++_request;
-    final draft = widget.draft;
-    _matches = [];
-    _allTags = false;
-    _galleryUrl = GalleryUrl.tryParse(draft);
-    _imageUrl = GalleryImagePageUrl.tryParse(draft);
-    if (draft.trim().isEmpty || _galleryUrl != null || _imageUrl != null) {
-      return;
-    }
-    _debounce = Timer(const Duration(milliseconds: 300), () async {
-      try {
-        final matches = await widget.logic.fetchTagSuggestions(draft);
-        if (mounted && request == _request) {
-          setState(() => _matches = matches);
-        }
-      } catch (error, stack) {
-        log.error('Could not load tag suggestions', error, stack);
-      }
-    });
-  }
-
   @override
   void dispose() {
-    _debounce?.cancel();
     _removeHistoryListener();
     _scroll.dispose();
     super.dispose();
@@ -150,12 +115,17 @@ class _MacosSearchSuggestionsState extends State<MacosSearchSuggestions> {
               scrollBehavior: UIConfig.scrollBehaviourWithScrollBarWithMouse,
               slivers: [
                 if (_galleryUrl != null || _imageUrl != null) SliverToBoxAdapter(child: _urlRow()),
-                if (_matches.isNotEmpty) ...[
-                  _section(context, 'tagSuggestions'.tr),
-                  ..._previewRows(_matches.length, _allTags ? _matches.length : 3, (context, i) => _tagRow(context, _matches[i]), () {
-                    setState(() => _allTags = true);
-                  }),
-                ],
+                MacosTagSuggestionList(
+                  controller: widget.logic.macosTagSuggestions,
+                  firstMatchFocus: widget.firstMatchFocus,
+                  onSelect: (match) {
+                    final value = widget.logic.macosTagSuggestions.replacementFor(match);
+                    if (value != null) {
+                      focusSearchSuggestionField(widget.logic.state.searchFieldFocusNode);
+                      widget.logic.draftController.value = value;
+                    }
+                  },
+                ),
                 SearchHistorySection(
                   logic: widget.logic,
                   draft: widget.draft,
@@ -204,43 +174,6 @@ class _MacosSearchSuggestionsState extends State<MacosSearchSuggestions> {
           ],
         ),
       ),
-    );
-  }
-
-  List<Widget> _previewRows(int count, int limit, IndexedWidgetBuilder itemBuilder, VoidCallback showAll) {
-    return [
-      SliverList.builder(itemCount: math.min(count, limit), itemBuilder: itemBuilder),
-      if (count > limit)
-        SliverToBoxAdapter(
-          child: Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: TextButton(onPressed: showAll, child: Text('showAllSearchItems'.trParams({'count': '$count'}))),
-          ),
-        ),
-    ];
-  }
-
-  Widget _tagRow(BuildContext context, TagAutoCompletionMatch match) {
-    final theme = Theme.of(context);
-    final titleStyle = theme.textTheme.bodyMedium;
-    final subtitleStyle = theme.textTheme.bodySmall;
-    final highlight = theme.colorScheme.primary;
-    final tag = match.tagData;
-    return ListTile(
-      key: ValueKey('macos-search-tag-${tag.namespace}:${tag.key}'),
-      leading: const Icon(Icons.tag, size: 18),
-      title: highlightRawTag(context, match, titleStyle, titleStyle?.copyWith(color: highlight, fontWeight: FontWeight.bold), singleLine: true),
-      subtitle: tag.tagName == null
-          ? null
-          : tag.translatedNamespace == null
-              ? Text(tag.tagName!, maxLines: 1, overflow: TextOverflow.ellipsis)
-              : highlightTranslatedTag(context, match, subtitleStyle, subtitleStyle?.copyWith(color: highlight, fontWeight: FontWeight.bold), singleLine: true),
-      onTap: () {
-        if (widget.draft == match.searchText) {
-          final prefix = widget.draft.substring(0, match.matchStart);
-          widget.onSetDraft('$prefix${match.operator ?? ''}${tag.namespace}:"${tag.key}\$" ');
-        }
-      },
     );
   }
 

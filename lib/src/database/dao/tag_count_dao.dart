@@ -1,7 +1,10 @@
+import 'package:collection/collection.dart';
+
 import '../database.dart';
 
 class TagCountDao {
   static const int _batchSize = 200;
+  static const int _readBatchSize = 8000;
 
   static Future<void> replaceTagCount(List<TagCountData> tagCountData) {
     return appDb.transaction(() async {
@@ -17,9 +20,21 @@ class TagCountDao {
     });
   }
 
-  static Future<List<TagCountData>> batchSelectTagCount(List<String> namespaceWithKeys) {
-    return (appDb.select(appDb.tagCount)..where((tbl) => tbl.namespaceWithKey.isIn(namespaceWithKeys))).get();
+  static Future<List<TagCountData>> batchSelectTagCount(List<String> namespaceWithKeys) async {
+    // Keep broad matches under SQLite's bind parameter limit. Common searches
+    // still batch all their counts into one indexed query.
+    if (namespaceWithKeys.length <= _readBatchSize) {
+      return _selectCounts(namespaceWithKeys);
+    }
+    final counts = <TagCountData>[];
+    for (final keys in namespaceWithKeys.slices(_readBatchSize)) {
+      counts.addAll(await _selectCounts(keys));
+    }
+    return counts;
   }
+
+  static Future<List<TagCountData>> _selectCounts(List<String> keys) =>
+      (appDb.select(appDb.tagCount)..where((table) => table.namespaceWithKey.isIn(keys))).get();
 
   static Future<int> insertTagCount(TagCountData tagCountData) {
     return appDb.into(appDb.tagCount).insert(tagCountData);

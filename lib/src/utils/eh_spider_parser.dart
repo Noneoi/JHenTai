@@ -1136,8 +1136,11 @@ class EHSpiderParser {
     return document.querySelector('#db > p')?.text ?? '';
   }
 
-  static List<EHRawTag> tagSuggestion2TagList(Headers headers, dynamic data) {
-    Map resp = jsonDecode(data);
+  static List<EHRawTag> tagSuggestion2TagList(Headers headers, dynamic data, {bool checkErrors = false}) {
+    final resp = (data is String ? jsonDecode(data) : data) as Map;
+    if (checkErrors && resp['error'] != null) {
+      throw const FormatException('Tag suggestion API error');
+    }
     if (resp['tags'] is! Map) {
       return [];
     }

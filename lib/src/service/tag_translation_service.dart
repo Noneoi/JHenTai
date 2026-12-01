@@ -3,7 +3,6 @@ import 'dart:collection';
 import 'dart:convert';
 import 'package:collection/collection.dart';
 import 'package:dio/dio.dart';
-import 'package:flutter/cupertino.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/database/dao/tag_count_dao.dart';
 import 'package:jhentai/src/database/dao/tag_dao.dart';
@@ -21,8 +20,11 @@ import 'package:retry/retry.dart';
 import '../database/database.dart';
 import '../enum/config_enum.dart';
 import '../model/gallery_tag.dart';
+import '../model/search_tag.dart';
 import 'jh_service.dart';
 import 'log.dart';
+
+export '../database/dao/tag_dao.dart' show TagLibraryPage;
 
 typedef TagAutoCompletionMatch = ({
   String searchText,
@@ -227,6 +229,39 @@ class TagTranslationService with JHLifeCircleBeanErrorCatch implements JHLifeCir
     return list.isNotEmpty ? list.first : null;
   }
 
+  /// Looks up original keys in batches when the site finds a different match.
+  Future<Map<SearchTagIdentity, TagData>> findTagTranslations(Set<SearchTagIdentity> identities) async {
+    if (!isReady) {
+      return const {};
+    }
+    final keysByNamespace = <String, List<String>>{};
+    for (final identity in identities) {
+      (keysByNamespace[identity.namespace] ??= []).add(identity.key);
+    }
+    final translations = <SearchTagIdentity, TagData>{};
+    for (final entry in keysByNamespace.entries) {
+      for (final keys in entry.value.slices(500)) {
+        final tags = await TagDao.selectTagsByNamespaceAndKeys(entry.key, keys);
+        for (final tag in tags) {
+          translations[tag.libraryIdentity] = tag;
+        }
+      }
+    }
+    return translations;
+  }
+
+  Future<List<String>> browseTagNamespaces() => TagDao.browseNamespaces();
+
+  /// Reads the installed library even when displaying translated tags is disabled.
+  /// Restart at the first page when the namespace, text or library changes.
+  Future<TagLibraryPage> browseTagPage({
+    required String namespace,
+    String text = '',
+    int pageSize = 50,
+    String? afterKey,
+  }) =>
+      TagDao.browsePage(namespace: namespace, text: text, pageSize: pageSize, afterKey: afterKey);
+
   Future<List<TagAutoCompletionMatch>> searchTags(String searchText, {int? limit}) async {
     // - ~ before a term are search operators, the effective key is what follows them;
     // quoted content is treated literally so operator-like chars inside quotes are kept.
@@ -235,21 +270,24 @@ class TagTranslationService with JHLifeCircleBeanErrorCatch implements JHLifeCir
     // xy:ab                                  [-~]?(\S+?):(\S+)
     // abcd                                   [-~]?(\S+)
     List<RegExpMatch> matches =
-        RegExp(r'[-~]?(\S+?):"([^"]+)"?|[-~]?"([^"]+)"?|[-~]?(\S+?):(\S+)|[-~]?(\S+)').allMatches(searchText.toLowerCase()).toList();
+        RegExp(r'[-~]?(\S+?):"([^"]+)"?|[-~]?"([^"]+)"?|[-~]?(\S+?):(\S+)|[-~]?(\S+)').allMatches(searchText).toList();
     if (matches.isEmpty) {
       return [];
     }
 
     List<TagAutoCompletionMatch> results = [];
 
-    List<({String? sNamespace, String sKey, int matchStart, int matchEnd})> searchList = matches.map((match) {
+    // A new operator starts a separate condition. Longer local matches must
+    // not consume this boundary before suggestions are deduplicated.
+    final lastOperator = matches.lastIndexWhere((match) => searchText.startsWith('-', match.start) || searchText.startsWith('~', match.start));
+    final searchList = matches.skip(lastOperator < 0 ? 0 : lastOperator).map((match) {
       int matchStart = match.start;
-      int matchEnd = match.end;
-      String? sNamespace = match.group(1) ?? match.group(4);
+      String? sNamespace = (match.group(1) ?? match.group(4))?.toLowerCase();
       // group 2/3 are quoted content; group 5/6 are the bare keys of the 3rd/4th alternatives
       String sKey = match.group(2) ?? match.group(3) ?? match.group(5) ?? match.group(6) ?? match.group(0)!;
-      return (sNamespace: sNamespace, sKey: sKey, matchStart: matchStart, matchEnd: matchEnd);
+      return (sNamespace: sNamespace, sKey: sKey.toLowerCase(), matchStart: matchStart);
     }).toList();
+    final seen = searchList.length > 1 ? <SearchTagIdentity>{} : null;
 
     for (int i = 0; i < searchList.length; i++) {
       String searchTextMerged = searchList.sublist(i).map((e) => e.sNamespace != null ? '${e.sNamespace}:${e.sKey}' : e.sKey).join(' ');
@@ -268,15 +306,17 @@ class TagTranslationService with JHLifeCircleBeanErrorCatch implements JHLifeCir
       if (tagSearchOrderOptimizationService.isReady) {
         List<TagData> tagDatas =
             sNameSpaceMerged != null ? await TagDao.searchFullTags(sNameSpaceMerged, '%$sKeyMerged%') : await TagDao.searchTags('%$sKeyMerged%');
-        matches = await _markTagDatasByFrequency(searchText, searchList[i].matchStart, searchList[i].matchEnd, sNameSpaceMerged, sKeyMerged, tagDatas);
+        matches = await _markTagDatasByFrequency(searchText, searchList[i].matchStart, sNameSpaceMerged, sKeyMerged, tagDatas);
       } else {
         List<TagData> tagDatas = sNameSpaceMerged != null
             ? await TagDao.searchFullTagsIncludeIntro(sNameSpaceMerged, '%$sKeyMerged%')
             : await TagDao.searchTagsIncludeIntro('%$sKeyMerged%');
-        matches = await _markTagDatasByScore(searchText, searchList[i].matchStart, searchList[i].matchEnd, sNameSpaceMerged, sKeyMerged, tagDatas);
+        matches = await _markTagDatasByScore(searchText, searchList[i].matchStart, sNameSpaceMerged, sKeyMerged, tagDatas);
       }
 
-      matches.removeWhere((match) => results.any((result) => result.tagData == match.tagData));
+      if (seen != null) {
+        matches.removeWhere((match) => !seen.add(match.tagData.libraryIdentity));
+      }
       matches.sort((a, b) {
         return b.score.compareTo(a.score);
       });
@@ -287,7 +327,7 @@ class TagTranslationService with JHLifeCircleBeanErrorCatch implements JHLifeCir
   }
 
   Future<List<TagAutoCompletionMatch>> _markTagDatasByFrequency(
-      String searchText, int matchStart, int matchEnd, String? sNamespace, String sKey, List<TagData> tagDatas) async {
+      String searchText, int matchStart, String? sNamespace, String sKey, List<TagData> tagDatas) async {
     List<String> namespaceWithKeys = tagDatas.map((tag) => '${tag.namespace}:${tag.key}').toList();
     List<TagCountData> tagCountDatas = await TagCountDao.batchSelectTagCount(namespaceWithKeys);
 
@@ -298,7 +338,7 @@ class TagTranslationService with JHLifeCircleBeanErrorCatch implements JHLifeCir
       tagCountsByKey[tagCount.namespaceWithKey] = tagCount.count;
     }
 
-    String firstChar = searchText.characters.skip(matchStart).first;
+    String firstChar = searchText[matchStart];
     String? operator = firstChar == '-' || firstChar == '~' ? firstChar : null;
 
     return List.generate(tagDatas.length, (index) {
@@ -308,12 +348,12 @@ class TagTranslationService with JHLifeCircleBeanErrorCatch implements JHLifeCir
       return (
         searchText: searchText,
         matchStart: matchStart,
-        matchEnd: matchEnd,
+        matchEnd: searchText.length,
         tagData: tagData,
         operator: operator,
         score: (tagCountsByKey[namespaceWithKeys[index]] ?? 0).toDouble(),
         namespaceMatch: sNamespace != null ? (start: 0, end: tagData.namespace.length) : null,
-        translatedNamespaceMatch: sNamespace != null ? (start: 0, end: tagData.translatedNamespace!.length) : null,
+        translatedNamespaceMatch: sNamespace != null && tagData.translatedNamespace != null ? (start: 0, end: tagData.translatedNamespace!.length) : null,
         keyMatch: keyIndex != -1 ? (start: keyIndex, end: keyIndex + sKey.length) : null,
         tagNameMatch: tagNameIndex != -1 ? (start: tagNameIndex, end: tagNameIndex + sKey.length) : null
       );
@@ -322,7 +362,7 @@ class TagTranslationService with JHLifeCircleBeanErrorCatch implements JHLifeCir
 
   /// https://github.com/EhTagTranslation/EhSyringe/blob/15a8ec2a8e52d8730099ec2193cf66bb0a2721ca/src/plugin/suggest.ts#L57
   Future<List<TagAutoCompletionMatch>> _markTagDatasByScore(
-      String searchText, int matchStart, int matchEnd, String? sNamespace, String sKey, List<TagData> tagDatas) async {
+      String searchText, int matchStart, String? sNamespace, String sKey, List<TagData> tagDatas) async {
     Map<EHNamespace, double> namespaceScoreMap = {
       EHNamespace.other: 10,
       EHNamespace.female: 9,
@@ -339,40 +379,37 @@ class TagTranslationService with JHLifeCircleBeanErrorCatch implements JHLifeCir
       EHNamespace.rows: 0,
     };
 
-    String firstChar = searchText.characters.skip(matchStart).first;
+    String firstChar = searchText[matchStart];
     String? operator = firstChar == '-' || firstChar == '~' ? firstChar : null;
 
     return tagDatas.map((tagData) {
       double score = 0;
+      final namespaceScore = namespaceScoreMap[EHNamespace.findNameSpaceFromDescOrAbbr(tagData.namespace)] ?? 0;
 
       int keyIndex = tagData.key.indexOf(sKey.toLowerCase());
       if (keyIndex != -1) {
-        score +=
-            namespaceScoreMap[EHNamespace.findNameSpaceFromDescOrAbbr(tagData.namespace)]! * (sKey.length + 1) / tagData.key.length * (keyIndex == 0 ? 2 : 1);
+        score += namespaceScore * (sKey.length + 1) / tagData.key.length * (keyIndex == 0 ? 2 : 1);
       }
 
       int tagNameIndex = tagData.tagName?.indexOf(sKey) ?? -1;
       if (tagNameIndex != -1) {
-        score += namespaceScoreMap[EHNamespace.findNameSpaceFromDescOrAbbr(tagData.namespace)]! *
-            (sKey.length + 1) /
-            tagData.tagName!.length *
-            (tagNameIndex == 0 ? 2 : 1);
+        score += namespaceScore * (sKey.length + 1) / tagData.tagName!.length * (tagNameIndex == 0 ? 2 : 1);
       }
 
       bool introContains = tagData.intro?.contains(sKey.toLowerCase()) ?? false;
       if (introContains) {
-        score += namespaceScoreMap[EHNamespace.findNameSpaceFromDescOrAbbr(tagData.namespace)]! * (sKey.length + 1) / tagData.intro!.length * 0.5;
+        score += namespaceScore * (sKey.length + 1) / tagData.intro!.length * 0.5;
       }
 
       return (
         searchText: searchText,
         matchStart: matchStart,
-        matchEnd: matchEnd,
+        matchEnd: searchText.length,
         tagData: tagData,
         operator: operator,
         score: score,
         namespaceMatch: sNamespace != null ? (start: 0, end: tagData.namespace.length) : null,
-        translatedNamespaceMatch: sNamespace != null ? (start: 0, end: tagData.translatedNamespace!.length) : null,
+        translatedNamespaceMatch: sNamespace != null && tagData.translatedNamespace != null ? (start: 0, end: tagData.translatedNamespace!.length) : null,
         keyMatch: keyIndex != -1 ? (start: keyIndex, end: keyIndex + sKey.length) : null,
         tagNameMatch: tagNameIndex != -1 ? (start: tagNameIndex, end: tagNameIndex + sKey.length) : null,
       );

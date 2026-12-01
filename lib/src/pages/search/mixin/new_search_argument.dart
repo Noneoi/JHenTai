@@ -7,6 +7,7 @@ class NewSearchArgument {
   final SearchBehaviour? keywordSearchBehaviour;
 
   final SearchConfig? rewriteSearchConfig;
+  final SearchResumeSite? searchSite;
   final SearchResumePosition? resumePosition;
   final int? resumeSiteRevision;
 
@@ -14,6 +15,7 @@ class NewSearchArgument {
     this.keyword,
     this.keywordSearchBehaviour,
     this.rewriteSearchConfig,
+    this.searchSite,
     this.resumePosition,
     this.resumeSiteRevision,
   }) : assert((keyword != null && keywordSearchBehaviour != null) || rewriteSearchConfig != null || resumePosition != null);

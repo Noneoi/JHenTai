@@ -48,6 +48,12 @@ import 'ranklist_request_gate.dart';
 
 EHRequest ehRequest = EHRequest();
 
+class TagSuggestionRateLimit implements Exception {
+  const TagSuggestionRateLimit(this.retryAfter);
+
+  final DateTime? retryAfter;
+}
+
 class EHRequest with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
   final _ranklistGate = RanklistRequestGate(timing: ranklistSetting.timing, cooldownStore: const RanklistCooldownStore());
   final _galleryMetadataGate = SiteRequestGate(
@@ -75,6 +81,7 @@ class EHRequest with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
       ),
   };
   final _searchResumeCooldownRestores = <SearchResumeSite, Future<void>>{};
+  final _tagSuggestionCooldowns = <SearchResumeSite, DateTime>{};
   late final _favoriteCooldownRestore = _favoriteGate.restoreCooldown();
   late final favoriteWrites = FavoriteWriteService(this);
   final favoriteSessionRevision = 0.obs;
@@ -1085,15 +1092,68 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
     return _parseResponse(response, parser);
   }
 
-  Future<T> requestTagSuggestion<T>(String keyword, HtmlParser<T> parser) async {
+  DateTime? tagSuggestionRetryAfter(SearchResumeSite site) {
+    final until = _tagSuggestionCooldowns[site];
+    return until != null && until.isAfter(DateTime.now()) ? until : null;
+  }
+
+  Future<T> requestTagSuggestion<T>(
+    String keyword,
+    HtmlParser<T> parser, {
+    SearchResumeSite? searchSite,
+    bool allowRedirects = true,
+  }) async {
+    final until = searchSite == null ? null : tagSuggestionRetryAfter(searchSite);
+    if (until != null) {
+      throw TagSuggestionRateLimit(until);
+    }
+    DateTime? announcedRetry;
+    final options = searchSite == null
+        ? null
+        : Options(
+            responseType: ResponseType.plain,
+            followRedirects: allowRedirects,
+            extra: {
+              if (!allowRedirects) EHCookieManager.preserveCookieJarExtraKey: true,
+              RanklistHttpAdapter.tagSuggestionHeadersExtraKey: (int _, List<String>? values) {
+                announcedRetry = _rememberTagSuggestionRetryAfter(searchSite, values);
+                return null;
+              },
+            },
+          );
     Response response = await _postWithErrorHandler(
-      EHConsts.EApi,
+      switch (searchSite) {
+        SearchResumeSite.eh => EHConsts.EHApi,
+        SearchResumeSite.ex => EHConsts.EXApi,
+        null => EHConsts.EApi,
+      },
+      cancelToken: options == null ? null : CancelToken(),
+      options: options,
+      observeResponse: searchSite == null
+          ? null
+          : (response) {
+              if (!response.extra.containsKey(RanklistHttpAdapter.headerObservationKey)) {
+                announcedRetry = _rememberTagSuggestionRetryAfter(searchSite, response.headers[HttpHeaders.retryAfterHeader]);
+              }
+              if (response.statusCode == HttpStatus.tooManyRequests || announcedRetry != null) {
+                throw TagSuggestionRateLimit(tagSuggestionRetryAfter(searchSite));
+              }
+            },
       data: {
         'method': "tagsuggest",
         'text': keyword,
       },
     );
     return _parseResponse(response, parser);
+  }
+
+  DateTime? _rememberTagSuggestionRetryAfter(SearchResumeSite site, List<String>? values) {
+    final now = DateTime.now().toUtc();
+    final retry = retryAfterDeadline(values, now);
+    if (retry != null && retry.isAfter(_tagSuggestionCooldowns[site] ?? now)) {
+      _tagSuggestionCooldowns[site] = retry;
+    }
+    return retry;
   }
 
   Future<T> requestSendComment<T>({
@@ -1315,6 +1375,7 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
     CancelToken? cancelToken,
     ProgressCallback? onSendProgress,
     ProgressCallback? onReceiveProgress,
+    void Function(Response)? observeResponse,
   }) async {
     Response response;
     try {
@@ -1328,9 +1389,13 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
         onReceiveProgress: onReceiveProgress,
       );
     } on DioException catch (e) {
+      if (e.response case final failed?) {
+        observeResponse?.call(failed);
+      }
       throw _convertExceptionIfGalleryDeleted(e);
     }
 
+    observeResponse?.call(response);
     _emitEHExceptionIfFailed(response);
 
     return response;

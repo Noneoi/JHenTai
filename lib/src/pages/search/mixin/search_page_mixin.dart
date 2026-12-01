@@ -11,7 +11,7 @@ import 'package:jhentai/src/setting/style_setting.dart';
 import 'package:jhentai/src/utils/search_util.dart';
 
 import '../../../routes/routes.dart';
-import '../../../service/tag_translation_service.dart';
+import '../../../widget/search_tag_highlight.dart';
 import '../../../utils/route_util.dart';
 import '../../../widget/eh_gallery_collection.dart';
 import '../../../widget/eh_gallery_list_card_.dart';
@@ -19,6 +19,7 @@ import '../../../widget/eh_search_config_dialog.dart';
 import '../../../widget/eh_wheel_speed_controller.dart';
 import '../../../widget/gallery_viewport.dart';
 import '../macos_search_card_download.dart';
+import '../macos_tag_suggestion_list.dart';
 import '../search_history_controls.dart';
 import '../search_resume_controls.dart';
 import '../search_page_navigation.dart';
@@ -105,7 +106,8 @@ mixin SearchPageMixin<L extends SearchPageLogicMixin, S extends SearchPageStateM
         padding: buttonPadding,
       ),
       IconButton(
-        icon: const Icon(Icons.filter_alt_outlined),
+        icon: Icon(logic.searchFiltersSuspended ? Icons.filter_alt_off_outlined : Icons.filter_alt_outlined),
+        tooltip: (logic.searchFiltersSuspended ? 'searchFiltersPaused' : 'filter').tr,
         onPressed: () => logic.handleTapFilterButton(EHSearchConfigDialogType.filter),
         visualDensity: visualDensity,
         constraints: buttonConstraints,
@@ -120,6 +122,16 @@ mixin SearchPageMixin<L extends SearchPageLogicMixin, S extends SearchPageStateM
           onSelected: (run) => run(),
           itemBuilder: (_) => [
             ...adjacentSearchPageItems(context, logic),
+            ...temporarySearchFilterItems(context, logic),
+            PopupMenuItem(
+              enabled: state.redirectUrl == null,
+              value: () {
+                if (context.mounted && isSearchPageVisible(context, logic)) {
+                  handleAddQuickSearch();
+                }
+              },
+              child: Text('saveAsQuickSearch'.tr),
+            ),
             PopupMenuItem(value: () => chooseSearchPosition(context, logic), enabled: logic.canSaveSearchResumePosition, child: Text('saveSearchPosition'.tr)),
             PopupMenuItem(value: () => showSearchPositions(context), child: Text('savedSearchPositions'.tr)),
           ],
@@ -146,6 +158,20 @@ mixin SearchPageMixin<L extends SearchPageLogicMixin, S extends SearchPageStateM
     ];
   }
 
+  TextEditingController _searchInputController() {
+    final text = state.searchConfig.keyword ?? '';
+    final controller = UIConfig.isMacOS ? (state.searchInputController ??= logic.createMacosSearchInput(text)) : TextEditingController();
+    if (controller.text != text || !controller.selection.isValid) {
+      controller.value = TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length));
+    }
+    return controller;
+  }
+
+  bool get _composing {
+    final value = state.searchInputController?.value;
+    return value != null && value.isComposingRangeValid && !value.composing.isCollapsed;
+  }
+
   Widget buildSearchField() {
     return GetBuilder<L>(
       global: false,
@@ -158,14 +184,7 @@ mixin SearchPageMixin<L extends SearchPageLogicMixin, S extends SearchPageStateM
           builder: (_, __) => TextField(
             focusNode: state.searchFieldFocusNode,
             textInputAction: TextInputAction.search,
-            controller: TextEditingController.fromValue(
-              TextEditingValue(
-                text: state.searchConfig.keyword ?? '',
-
-                /// make cursor stay at last letter
-                selection: TextSelection.fromPosition(TextPosition(offset: state.searchConfig.keyword?.length ?? 0)),
-              ),
-            ),
+            controller: _searchInputController(),
             style: const TextStyle(fontSize: 15),
             textAlignVertical: TextAlignVertical.center,
             decoration: InputDecoration(
@@ -196,10 +215,17 @@ mixin SearchPageMixin<L extends SearchPageLogicMixin, S extends SearchPageStateM
               if (state.bodyType == SearchPageBodyType.galleries) {
                 state.hideSearchHistory = false;
                 logic.toggleBodyType();
+              } else if (UIConfig.isMacOS) {
+                logic.syncMacosSearchSuggestions();
               }
             },
             onChanged: logic.onInputChanged,
-            onSubmitted: (_) => logic.handleClearAndRefresh(),
+            onEditingComplete: UIConfig.isMacOS ? () {} : null,
+            onSubmitted: (_) {
+              if (!_composing) {
+                logic.handleClearAndRefresh();
+              }
+            },
           ),
         ),
       ),
@@ -231,27 +257,25 @@ mixin SearchPageMixin<L extends SearchPageLogicMixin, S extends SearchPageStateM
   }
 
   Widget buildSuggestionAndHistoryBody(BuildContext context) {
+    final history = SearchHistorySection(
+      logic: logic,
+      draft: state.searchConfig.keyword ?? '',
+      onUse: (raw) {
+        if (UIConfig.isMacOS) {
+          _fillHistory(raw);
+        } else {
+          newSearch(keyword: '$raw ');
+        }
+      },
+      onAppend: (raw) => _fillHistory('${(state.searchConfig.keyword ?? '').trimRight()} $raw'.trimLeft()),
+    );
     return EHWheelSpeedController(
       controller: state.scrollController,
       child: CustomScrollView(
         key: const PageStorageKey('suggestionBody'),
         controller: state.scrollController,
         scrollBehavior: UIConfig.scrollBehaviourWithScrollBarWithMouse,
-        slivers: [
-          SearchHistorySection(
-            logic: logic,
-            draft: state.searchConfig.keyword ?? '',
-            onUse: (raw) {
-              if (UIConfig.isMacOS) {
-                _fillHistory(raw);
-              } else {
-                newSearch(keyword: '$raw ');
-              }
-            },
-            onAppend: (raw) => _fillHistory('${(state.searchConfig.keyword ?? '').trimRight()} $raw'.trimLeft()),
-          ),
-          buildSuggestions(context),
-        ],
+        slivers: [if (!UIConfig.isMacOS) history, buildSuggestions(context, history: history)],
       ),
     );
   }
@@ -261,131 +285,73 @@ mixin SearchPageMixin<L extends SearchPageLogicMixin, S extends SearchPageStateM
       return;
     }
     state.searchConfig.keyword = value;
+    if (UIConfig.isMacOS) {
+      state.searchInputController?.value = TextEditingValue(text: value, selection: TextSelection.collapsed(offset: value.length));
+      logic.syncMacosSearchSuggestions();
+    }
     logic.update([logic.searchFieldId, logic.suggestionBodyId]);
     if (UIConfig.isMacOS) {
       state.searchFieldFocusNode.requestFocus();
     }
   }
 
-  Widget buildSuggestions(BuildContext context) {
+  Widget buildSuggestions(BuildContext context, {Widget? history}) {
+    if (UIConfig.isMacOS) {
+      final suggestions = logic.macosTagSuggestions;
+      return MacosTagSuggestionList(
+        controller: suggestions,
+        history: history,
+        onSelect: (match) {
+          final value = suggestions.replacementFor(match);
+          if (value != null) {
+            focusSearchSuggestionField(state.searchFieldFocusNode);
+            state.searchConfig.keyword = value.text;
+            state.searchInputController!.value = value;
+            logic.syncMacosSearchSuggestions();
+            logic.update([logic.searchFieldId, logic.suggestionBodyId]);
+          }
+        },
+      );
+    }
     return SliverPadding(
       padding: const EdgeInsets.only(top: 16, bottom: 400),
       sliver: SliverList.builder(
-        itemBuilder: (context, index) => FadeIn(
-          duration: const Duration(milliseconds: 400),
-          child: ListTile(
-            title: highlightRawTag(
-              context,
-              state.suggestions[index],
-              TextStyle(fontSize: UIConfig.searchPageSuggestionTitleTextSize, color: UIConfig.searchPageSuggestionTitleColor(context)),
-              const TextStyle(fontSize: UIConfig.searchPageSuggestionTitleTextSize, color: UIConfig.searchPageSuggestionHighlightColor),
+        itemBuilder: (context, index) {
+          final match = state.suggestions[index];
+          return FadeIn(
+            duration: const Duration(milliseconds: 400),
+            child: ListTile(
+              title: highlightRawTag(
+                context,
+                match,
+                TextStyle(fontSize: UIConfig.searchPageSuggestionTitleTextSize, color: UIConfig.searchPageSuggestionTitleColor(context)),
+                const TextStyle(fontSize: UIConfig.searchPageSuggestionTitleTextSize, color: UIConfig.searchPageSuggestionHighlightColor),
+              ),
+              subtitle: match.tagData.tagName == null
+                  ? null
+                  : highlightTranslatedTag(
+                      context,
+                      match,
+                      TextStyle(fontSize: UIConfig.searchPageSuggestionSubTitleTextSize, color: UIConfig.searchPageSuggestionSubTitleColor(context)),
+                      const TextStyle(fontSize: UIConfig.searchPageSuggestionSubTitleTextSize, color: UIConfig.searchPageSuggestionHighlightColor),
+                    ),
+              leading: Icon(Icons.search, color: UIConfig.searchPageSuggestionTitleColor(context)),
+              dense: true,
+              minLeadingWidth: 20,
+              visualDensity: const VisualDensity(vertical: -1),
+              onTap: () {
+                if (!_composing && state.searchConfigInitCompleter.isCompleted && state.searchConfig.keyword == match.searchText) {
+                  final prefix = match.searchText.substring(0, match.matchStart);
+                  state.searchConfig.keyword = '$prefix${match.operator ?? ''}${match.tagData.namespace}:"${match.tagData.key}\$" ';
+                  state.searchFieldFocusNode.requestFocus();
+                  logic.update([logic.searchFieldId]);
+                }
+              },
             ),
-            subtitle: state.suggestions[index].tagData.tagName == null
-                ? null
-                : highlightTranslatedTag(
-                    context,
-                    state.suggestions[index],
-                    TextStyle(fontSize: UIConfig.searchPageSuggestionSubTitleTextSize, color: UIConfig.searchPageSuggestionSubTitleColor(context)),
-                    const TextStyle(fontSize: UIConfig.searchPageSuggestionSubTitleTextSize, color: UIConfig.searchPageSuggestionHighlightColor),
-                  ),
-            leading: Icon(Icons.search, color: UIConfig.searchPageSuggestionTitleColor(context)),
-            dense: true,
-            minLeadingWidth: 20,
-            visualDensity: const VisualDensity(vertical: -1),
-            onTap: () {
-              if (state.searchConfigInitCompleter.isCompleted) {
-                state.searchConfig.keyword = (state.searchConfig.keyword?.substring(0, state.suggestions[index].matchStart) ?? '') +
-                    (state.suggestions[index].operator ?? '') +
-                    '${state.suggestions[index].tagData.namespace}:"${state.suggestions[index].tagData.key}\$" ';
-                state.searchFieldFocusNode.requestFocus();
-                logic.update([logic.searchFieldId]);
-              }
-            },
-          ),
-        ),
+          );
+        },
         itemCount: state.suggestions.length,
       ),
     );
   }
-}
-
-RichText highlightRawTag(BuildContext context, TagAutoCompletionMatch match, TextStyle? style, TextStyle? highlightStyle, {bool singleLine = false}) {
-  List<TextSpan> children = <TextSpan>[];
-
-  if (match.namespaceMatch == null) {
-    children.add(TextSpan(text: match.tagData.namespace, style: style));
-  } else {
-    children.addAll(
-      [
-        TextSpan(text: match.tagData.namespace.substring(0, match.namespaceMatch!.start), style: style),
-        TextSpan(text: match.tagData.namespace.substring(match.namespaceMatch!.start, match.namespaceMatch!.end), style: highlightStyle),
-        TextSpan(text: match.tagData.namespace.substring(match.namespaceMatch!.end), style: style),
-      ],
-    );
-  }
-
-  bool namespaceTotalMatch = match.namespaceMatch != null && match.namespaceMatch!.start == 0 && match.namespaceMatch!.end == match.tagData.namespace.length;
-  children.add(TextSpan(text: ' : ', style: namespaceTotalMatch ? highlightStyle : style));
-
-  if (match.keyMatch == null) {
-    children.add(TextSpan(text: match.tagData.key, style: style));
-  } else {
-    children.addAll(
-      [
-        TextSpan(text: match.tagData.key.substring(0, match.keyMatch!.start), style: style),
-        TextSpan(text: match.tagData.key.substring(match.keyMatch!.start, match.keyMatch!.end), style: highlightStyle),
-        TextSpan(text: match.tagData.key.substring(match.keyMatch!.end), style: style),
-      ],
-    );
-  }
-
-  return RichText(
-    text: TextSpan(children: children),
-    maxLines: singleLine ? 1 : null,
-    overflow: TextOverflow.ellipsis,
-  );
-}
-
-RichText highlightTranslatedTag(BuildContext context, TagAutoCompletionMatch match, TextStyle? style, TextStyle? highlightStyle, {bool singleLine = false}) {
-  List<TextSpan> children = <TextSpan>[];
-  if (match.tagData.translatedNamespace == null || match.tagData.tagName == null) {
-    return RichText(text: TextSpan(children: children));
-  }
-
-  if (match.translatedNamespaceMatch == null) {
-    children.add(TextSpan(text: match.tagData.translatedNamespace, style: style));
-  } else {
-    children.addAll(
-      [
-        TextSpan(text: match.tagData.translatedNamespace!.substring(0, match.translatedNamespaceMatch!.start), style: style),
-        TextSpan(
-            text: match.tagData.translatedNamespace!.substring(match.translatedNamespaceMatch!.start, match.translatedNamespaceMatch!.end),
-            style: highlightStyle),
-        TextSpan(text: match.tagData.translatedNamespace!.substring(match.translatedNamespaceMatch!.end), style: style),
-      ],
-    );
-  }
-
-  bool translatedNamespaceTotalMatch = match.translatedNamespaceMatch != null &&
-      match.translatedNamespaceMatch!.start == 0 &&
-      match.translatedNamespaceMatch!.end == match.tagData.translatedNamespace!.length;
-  children.add(TextSpan(text: ' : ', style: translatedNamespaceTotalMatch ? highlightStyle : style));
-
-  if (match.tagNameMatch == null) {
-    children.add(TextSpan(text: match.tagData.tagName!, style: style));
-  } else {
-    children.addAll(
-      [
-        TextSpan(text: match.tagData.tagName!.substring(0, match.tagNameMatch!.start), style: style),
-        TextSpan(text: match.tagData.tagName!.substring(match.tagNameMatch!.start, match.tagNameMatch!.end), style: highlightStyle),
-        TextSpan(text: match.tagData.tagName!.substring(match.tagNameMatch!.end), style: style),
-      ],
-    );
-  }
-
-  return RichText(
-    text: TextSpan(children: children),
-    maxLines: singleLine ? 1 : null,
-    overflow: TextOverflow.ellipsis,
-  );
 }
