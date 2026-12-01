@@ -1,0 +1,37 @@
+waifu2x UpConv7 Art 2× (scale only), by nagadomi
+
+Original weights:
+https://github.com/nagadomi/waifu2x/blob/cc385f97a9debfe611316aabfd5d8bb30ba2dbeb/models/upconv_7/art/scale2.0x_model.json
+SHA-256: 8e5e66b0826607d29c038d5b8399b71fe9cc23950eb5ec57be5ab1f865f1ca31
+The author confirms that the repository license covers the weights:
+https://github.com/nagadomi/waifu2x/issues/478
+License source:
+https://github.com/nagadomi/waifu2x/blob/cc385f97a9debfe611316aabfd5d8bb30ba2dbeb/LICENSE
+
+Waifu2xArt2x.mlmodel converts the original float32 weights to Core ML with
+the seven UpConv7 convolutions, Leaky ReLU and RGB clipping to [0, 1].
+Core ML model SHA-256: 3afda5bce7f5a7ff7ad480817d5545f0fb58af9e08894739a49dfcbd42475aab
+To recreate it, use NumPy 1.26.4 and coremltools 8.3.0 and run:
+python3 convert_waifu2x.py scale2.0x_model.json Waifu2xArt2x.mlmodel
+
+The MIT License
+
+Copyright (C) 2015 nagadomi <nagadomi@nurs.or.jp>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.

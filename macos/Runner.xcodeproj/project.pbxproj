@@ -31,6 +31,11 @@
 		4BD4CBF8C7D94A68B601FE13 /* SingleImageSaveWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BD4CBF8C7D94A68B601FE12 /* SingleImageSaveWriter.swift */; };
 		F73FC50086294AF5941BAEF4 /* GalleryDownloadNotifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = F73FC50086294AF5941BAEF3 /* GalleryDownloadNotifications.swift */; };
 		4BD4CBF8C7D94A68B601FE15 /* SingleImageCacheSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BD4CBF8C7D94A68B601FE14 /* SingleImageCacheSnapshot.swift */; };
+		A17F68E4C41746BFA6E17001 /* ReaderUpscaleEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A17F68E4C41746BFA6E17011 /* ReaderUpscaleEngine.swift */; };
+		A17F68E4C41746BFA6E17002 /* ReaderUpscaleQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = A17F68E4C41746BFA6E17012 /* ReaderUpscaleQueue.swift */; };
+		A17F68E4C41746BFA6E17003 /* ReaderUpscaleChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A17F68E4C41746BFA6E17013 /* ReaderUpscaleChannel.swift */; };
+		A17F68E4C41746BFA6E17004 /* Waifu2xArt2x.mlmodel in Sources */ = {isa = PBXBuildFile; fileRef = A17F68E4C41746BFA6E17014 /* Waifu2xArt2x.mlmodel */; };
+		A17F68E4C41746BFA6E17005 /* Waifu2xArt2x-NOTICE.txt in Resources */ = {isa = PBXBuildFile; fileRef = A17F68E4C41746BFA6E17015 /* Waifu2xArt2x-NOTICE.txt */; };
 		50CA1E685893D3123BA4ADBF /* Pods_Runner.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A3A6CC361ECB926F6DAE5EF6 /* Pods_Runner.framework */; };
 		78A318202AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage in Frameworks */ = {isa = PBXBuildFile; productRef = 78A3181F2AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage */; };
 /* End PBXBuildFile section */
@@ -72,6 +77,11 @@
 		4BD4CBF8C7D94A68B601FE12 /* SingleImageSaveWriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SingleImageSaveWriter.swift; sourceTree = "<group>"; };
 		F73FC50086294AF5941BAEF3 /* GalleryDownloadNotifications.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryDownloadNotifications.swift; sourceTree = "<group>"; };
 		4BD4CBF8C7D94A68B601FE14 /* SingleImageCacheSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SingleImageCacheSnapshot.swift; sourceTree = "<group>"; };
+		A17F68E4C41746BFA6E17011 /* ReaderUpscaleEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderUpscaleEngine.swift; sourceTree = "<group>"; };
+		A17F68E4C41746BFA6E17012 /* ReaderUpscaleQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderUpscaleQueue.swift; sourceTree = "<group>"; };
+		A17F68E4C41746BFA6E17013 /* ReaderUpscaleChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderUpscaleChannel.swift; sourceTree = "<group>"; };
+		A17F68E4C41746BFA6E17014 /* Waifu2xArt2x.mlmodel */ = {isa = PBXFileReference; lastKnownFileType = file.mlmodel; name = Waifu2xArt2x.mlmodel; path = ReaderUpscaleModel/Waifu2xArt2x.mlmodel; sourceTree = "<group>"; };
+		A17F68E4C41746BFA6E17015 /* Waifu2xArt2x-NOTICE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; name = "Waifu2xArt2x-NOTICE.txt"; path = "ReaderUpscaleModel/Waifu2xArt2x-NOTICE.txt"; sourceTree = "<group>"; };
 		33CEB47222A05771004F2AC0 /* Flutter-Debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = "Flutter-Debug.xcconfig"; sourceTree = "<group>"; };
 		33CEB47422A05771004F2AC0 /* Flutter-Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = "Flutter-Release.xcconfig"; sourceTree = "<group>"; };
 		33CEB47722A0578A004F2AC0 /* Flutter-Generated.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = "Flutter-Generated.xcconfig"; path = "ephemeral/Flutter-Generated.xcconfig"; sourceTree = "<group>"; };
@@ -163,6 +173,11 @@
 				4BD4CBF8C7D94A68B601FE12 /* SingleImageSaveWriter.swift */,
 				F73FC50086294AF5941BAEF3 /* GalleryDownloadNotifications.swift */,
 				4BD4CBF8C7D94A68B601FE14 /* SingleImageCacheSnapshot.swift */,
+				A17F68E4C41746BFA6E17011 /* ReaderUpscaleEngine.swift */,
+				A17F68E4C41746BFA6E17012 /* ReaderUpscaleQueue.swift */,
+				A17F68E4C41746BFA6E17013 /* ReaderUpscaleChannel.swift */,
+				A17F68E4C41746BFA6E17014 /* Waifu2xArt2x.mlmodel */,
+				A17F68E4C41746BFA6E17015 /* Waifu2xArt2x-NOTICE.txt */,
 				33E51913231747F40026EE4D /* DebugProfile.entitlements */,
 				33E51914231749380026EE4D /* Release.entitlements */,
 				33CC11242044D66E0003C045 /* Resources */,
@@ -273,6 +288,7 @@
 			files = (
 				33CC10F32044A3C60003C045 /* Assets.xcassets in Resources */,
 				33CC10F62044A3C60003C045 /* MainMenu.xib in Resources */,
+				A17F68E4C41746BFA6E17005 /* Waifu2xArt2x-NOTICE.txt in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -369,6 +385,10 @@
 				4BD4CBF8C7D94A68B601FE13 /* SingleImageSaveWriter.swift in Sources */,
 				F73FC50086294AF5941BAEF4 /* GalleryDownloadNotifications.swift in Sources */,
 				4BD4CBF8C7D94A68B601FE15 /* SingleImageCacheSnapshot.swift in Sources */,
+				A17F68E4C41746BFA6E17001 /* ReaderUpscaleEngine.swift in Sources */,
+				A17F68E4C41746BFA6E17002 /* ReaderUpscaleQueue.swift in Sources */,
+				A17F68E4C41746BFA6E17003 /* ReaderUpscaleChannel.swift in Sources */,
+				A17F68E4C41746BFA6E17004 /* Waifu2xArt2x.mlmodel in Sources */,
 				33CC10F12044A3C60003C045 /* AppDelegate.swift in Sources */,
 				335BBD1B22A9A15E00E9071D /* GeneratedPluginRegistrant.swift in Sources */,
 			);
