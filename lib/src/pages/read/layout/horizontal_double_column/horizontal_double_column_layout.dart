@@ -28,7 +28,6 @@ class HorizontalDoubleColumnLayout extends BaseLayout {
           if (snapshot.connectionState == ConnectionState.done) {
             return PhotoViewGallery.builder(
               backgroundDecoration: const BoxDecoration(),
-              enableCtrlScrollZoom: true,
               scrollPhysics: const ClampingScrollPhysics(),
               pageController: state.pageController,
               cacheExtent: readPageState.readPageInfo.mode == ReadMode.online
@@ -36,12 +35,7 @@ class HorizontalDoubleColumnLayout extends BaseLayout {
                   : (readSetting.preloadPageCountLocal.value.toDouble() + 1) / 2,
               reverse: logic.readPageLogic.isInRight2LeftDirection,
               itemCount: state.pageCount,
-              builder: (context, index) => PhotoViewGalleryPageOptions.customChild(
-                initialScale: 1.0,
-                minScale: 1.0,
-                maxScale: 2.5,
-                scaleStateCycle: readSetting.enableDoubleTapToScaleUp.isTrue ? logic.scaleStateCycle : null,
-                enableTapDragZoom: readSetting.enableTapDragToScaleUp.isTrue,
+              builder: (context, index) => zoomPage(
                 child: _buildDoubleColumnItem(context, index),
               ),
             );
@@ -63,16 +57,16 @@ class HorizontalDoubleColumnLayout extends BaseLayout {
     }
 
     if (displayImageIndexes.length == 1) {
-      return Center(child: buildItem(context, displayImageIndexes[0]));
+      return Center(child: buildItem(context, displayImageIndexes[0], spreadIndex: pageIndex));
     }
 
     return Row(
       mainAxisAlignment: MainAxisAlignment.center,
       mainAxisSize: MainAxisSize.min,
       children: [
-        buildItem(context, displayImageIndexes[0]),
+        buildItem(context, displayImageIndexes[0], spreadIndex: pageIndex),
         SizedBox(width: readSetting.imageSpace.value.toDouble()),
-        buildItem(context, displayImageIndexes[1]),
+        buildItem(context, displayImageIndexes[1], spreadIndex: pageIndex),
       ],
     );
   }

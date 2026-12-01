@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:extended_image/extended_image.dart' show ExtendedRawImage, cacheImageFolderName, keyToMd5;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -15,6 +16,7 @@ import 'package:jhentai/src/model/gallery_thumbnail.dart';
 import 'package:jhentai/src/model/jh_layout.dart';
 import 'package:jhentai/src/model/read_page_info.dart';
 import 'package:jhentai/src/pages/read/layout/base/online_reader_body.dart';
+import 'package:jhentai/src/pages/read/layout/horizontal_page/horizontal_page_layout_logic.dart';
 import 'package:jhentai/src/pages/read/read_page.dart';
 import 'package:jhentai/src/pages/read/read_page_logic.dart';
 import 'package:jhentai/src/pages/setting/read/reader_appearance_settings.dart';
@@ -198,6 +200,7 @@ void main() {
     final originals = [for (final image in fixture.images) File('${pathService.tempDir.path}/$cacheImageFolderName/${keyToMd5(image.url)}')];
     final output = File('${pathService.tempDir.path}/enhanced.png');
     final detections = <String>[];
+    final upscaled = <String>[];
     final copied = <String>[];
     try {
       final sourceBytes = (await tester.runAsync(() => _scan(1)))!;
@@ -220,9 +223,11 @@ void main() {
         detections.add(call.arguments['path'] as String);
         return {'status': 'cropped', 'bounds': [0.25, 0.2, 0.7, 0.8], 'width': 800, 'height': 1000};
       });
-      messenger.setMockMethodCallHandler(upscale, (call) async => call.method == 'request'
-          ? {'status': 'ready', 'path': output.path, 'width': 1600, 'height': 2000, 'sourceDigest': 'fixture', 'modelId': 'fixture'}
-          : null);
+      messenger.setMockMethodCallHandler(upscale, (call) async {
+        if (call.method != 'request') return null;
+        upscaled.add(call.arguments['path'] as String);
+        return {'status': 'ready', 'path': output.path, 'width': 1600, 'height': 2000, 'sourceDigest': 'fixture', 'modelId': 'fixture'};
+      });
       readSetting.enableMaxImageKilobyte.value = false;
       await open(tester, ReadMode.online, ReadDirection.left2rightDoubleColumn);
       final reader = Get.find<ReadPageLogic>();
@@ -279,6 +284,46 @@ void main() {
       expect(copied, [originals[1].path]);
       reader.toggleMenu();
       await tester.pumpAndSettle();
+      readSetting.holdToZoom.value = true;
+      readSetting.enableDoubleTapToScaleUp.value = true;
+      readSetting.doubleTapZoomFactor.value = 1.5;
+      readSetting.readDirection.value = ReadDirection.left2rightSinglePageFitWidth;
+      await pumpUntil(tester, () => Get.isRegistered<HorizontalPageLayoutLogic>() && Get.find<HorizontalPageLayoutLogic>().pageController.hasClients);
+      reader.jump2ImageIndex(1);
+      await pumpUntil(tester, () => raw(1).evaluate().isNotEmpty && region(1) == const Rect.fromLTRB(400, 400, 1120, 1600));
+      final scroll = tester.widget<SingleChildScrollView>(find.ancestor(of: raw(1), matching: find.byType(SingleChildScrollView)).first).controller!;
+      final scrollOffset = scroll.position.maxScrollExtent / 3;
+      expect(scrollOffset, greaterThan(0));
+      scroll.jumpTo(scrollOffset);
+      await tester.pumpAndSettle();
+      final box = tester.renderObject<RenderBox>(raw(1));
+      const pointer = Offset(350, 200);
+      final pixel = box.globalToLocal(pointer);
+      final pixels = tester.widget<ExtendedRawImage>(raw(1)).image;
+      final requests = upscaled.where((path) => path == originals[1].path).length;
+      final crops = detections.where((path) => path == originals[1].path).length;
+      final width = tester.getRect(raw(1)).width;
+      final hold = await tester.startGesture(pointer, kind: PointerDeviceKind.mouse);
+      await tester.pump(kLongPressTimeout + const Duration(milliseconds: 1));
+      await tester.pump();
+      expect(tester.getRect(raw(1)).width, closeTo(width * 2, 0.01));
+      expect((box.globalToLocal(pointer) - pixel).distance, lessThan(0.01));
+      await hold.up();
+      await tester.pumpAndSettle();
+      expect(tester.getRect(raw(1)).width, width);
+      for (final factor in [1.5, 1.0]) {
+        await tester.tapAt(pointer, kind: PointerDeviceKind.mouse);
+        await tester.pump(const Duration(milliseconds: 60));
+        await tester.tapAt(pointer, kind: PointerDeviceKind.mouse);
+        await tester.pumpAndSettle();
+        expect(tester.getRect(raw(1)).width, closeTo(width * factor, 0.01));
+        expect((box.globalToLocal(pointer) - pixel).distance, lessThan(0.01));
+      }
+      expect(scroll.offset, scrollOffset);
+      expect(tester.widget<ExtendedRawImage>(raw(1)).image, same(pixels));
+      expect(upscaled.where((path) => path == originals[1].path), hasLength(requests));
+      expect(detections.where((path) => path == originals[1].path), hasLength(crops));
+
       readSetting.autoUpscaleReaderPages.value = false;
       await pumpUntil(tester, () => region(1) == const Rect.fromLTRB(200, 200, 560, 800));
 

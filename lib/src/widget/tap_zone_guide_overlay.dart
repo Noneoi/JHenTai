@@ -18,6 +18,7 @@ class TapZoneGuideOverlay extends StatelessWidget {
         TapZoneAction.toggleMenu => Colors.orange,
         TapZoneAction.flipLeft => Colors.blue,
         TapZoneAction.flipRight => Colors.green,
+        TapZoneAction.back => Colors.deepPurpleAccent,
       };
 
   @override

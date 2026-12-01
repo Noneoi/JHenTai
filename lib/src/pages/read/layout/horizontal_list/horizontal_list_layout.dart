@@ -25,18 +25,12 @@ class HorizontalListLayout extends BaseLayout {
     /// user PhotoViewGallery to scale up the whole gallery list, so set itemCount to 1
     return PhotoViewGallery.builder(
       backgroundDecoration: const BoxDecoration(),
-      enableCtrlScrollZoom: true,
       itemCount: 1,
-      builder: (_, __) => PhotoViewGalleryPageOptions.customChild(
+      builder: (_, __) => zoomPage(
         controller: state.photoViewController,
-        initialScale: 1.0,
-        minScale: 1.0,
-        maxScale: 2.5,
-        scaleStateCycle: readSetting.enableDoubleTapToScaleUp.isTrue ? logic.scaleStateCycle : null,
-        enableTapDragZoom: readSetting.enableTapDragToScaleUp.isTrue,
         child: EHWheelSpeedControllerForReadPage(
           scrollOffsetController: state.scrollOffsetController,
-          stopScrollWhenCtrlPressed: true,
+          allowScroll: readPageLogic.allowsWheelScroll,
           onWheelScroll: logic.onWheelScroll,
           child: ScrollablePositionedList.separated(
             scrollDirection: Axis.horizontal,

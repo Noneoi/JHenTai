@@ -4,6 +4,8 @@ import 'package:get/get.dart';
 import 'package:jhentai/src/extension/get_logic_extension.dart';
 import 'package:jhentai/src/model/read_page_info.dart';
 import 'package:jhentai/src/setting/read_setting.dart';
+import 'package:photo_view/photo_view.dart';
+import 'package:photo_view/photo_view_gallery.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
 import '../../../../config/ui_config.dart';
@@ -28,6 +30,7 @@ import 'reader_original_pages.dart';
 import 'reader_page_margins.dart';
 import 'reader_upscale_image.dart';
 import 'reader_viewport.dart';
+import 'reader_zoom_controls.dart';
 
 class ScrollOffsetToScrollController extends ScrollController {
   ScrollOffsetToScrollController({required this.scrollOffsetController});
@@ -77,11 +80,27 @@ abstract class BaseLayout extends StatelessWidget {
 
   Widget buildBody(BuildContext context);
 
-  Widget buildItem(BuildContext context, int index) {
+  PhotoViewGalleryPageOptions zoomPage({PhotoViewController? controller, required Widget? child}) {
+    return PhotoViewGalleryPageOptions.customChild(
+      controller: controller,
+      initialScale: 1.0,
+      minScale: 1.0,
+      maxScale: 2.5,
+      child: ReaderZoomControls(
+        doubleTapFactor: readSetting.enableDoubleTapToScaleUp.value ? readSetting.doubleTapZoomFactor.value : null,
+        tapDrag: readSetting.enableTapDragToScaleUp.value,
+        handlesWheelZoom: readPageLogic.handlesWheelZoom,
+        child: child ?? const SizedBox.shrink(),
+      ),
+    );
+  }
+
+  Widget buildItem(BuildContext context, int index, {int? spreadIndex}) {
     return ReaderPageRegion(
       key: ValueKey(index),
       viewport: readPageLogic.readerViewport,
       index: index,
+      spreadIndex: spreadIndex,
       rightToLeft: getAxisDirectionFromAxisReverseAndDirectionality(context, Axis.horizontal, readPageLogic.isInRight2LeftDirection) == AxisDirection.left,
       child: readPageState.readPageInfo.mode == ReadMode.online ? buildItemInOnlineMode(context, index) : buildItemInLocalMode(context, index),
     );
@@ -95,13 +114,38 @@ abstract class BaseLayout extends StatelessWidget {
     }
     return (child, singleFrame, file) {
       if (!MacosReaderSuperResolution.isSupported || child is! ExtendedRawImage || child.image == null) {
-        return DecodedReaderImage(child: child);
+        return wrapDecodedPage(index, DecodedReaderImage(child: child), original: child is ExtendedRawImage ? child : null);
       }
       Widget display(RawImage? enhanced) => ReaderPageFrame.display(child, singleFrame: singleFrame, enhanced: enhanced);
-      return source == null || file == null || !singleFrame
+      final frame = source == null || file == null || !singleFrame
           ? display(null)
           : ReaderUpscaleImage(index: index, source: source, decoded: file, load: load, original: child, display: display);
+      return wrapDecodedPage(index, frame, original: child);
     };
+  }
+
+  Widget wrapDecodedPage(int index, Widget frame, {ExtendedRawImage? original}) => frame;
+
+  Widget _imageMenu(BuildContext context, int index, Widget child) {
+    final mode = readPageState.readPageInfo.mode;
+    void open(Offset? point) {
+      if (mode == ReadMode.online) {
+        logic.showOnlineImageContextMenu(index, context, position: point);
+      } else {
+        logic.showLocalImageContextMenu(index, context, position: point);
+      }
+    }
+
+    // A semantics long press has no user-supplied pointer position. Keep the
+    // tablet action sheet for sources that offer it.
+    final sheetForSemantics = logic.usesMacTabletMenu && mode != ReadMode.local;
+    final image = GestureDetector(
+      excludeFromSemantics: sheetForSemantics,
+      onLongPressStart: (details) => open(details.globalPosition),
+      onSecondaryTapDown: (details) => open(details.globalPosition),
+      child: child,
+    );
+    return sheetForSemantics ? Semantics(onLongPress: () => open(null), child: image) : image;
   }
 
   /// online mode: parsing and loading automatically while scrolling
@@ -197,10 +241,10 @@ abstract class BaseLayout extends StatelessWidget {
 
   Widget _buildOnlineImage(BuildContext context, int index) {
     final image = readPageState.images[index]!;
-    return GestureDetector(
-      onLongPressStart: (details) => logic.showOnlineImageContextMenu(index, context, position: details.globalPosition),
-      onSecondaryTapDown: (details) => logic.showOnlineImageContextMenu(index, context, position: details.globalPosition),
-      child: OnlineReaderBody(
+    return _imageMenu(
+      context,
+      index,
+      OnlineReaderBody(
         key: ValueKey((index, image)),
         image: image,
         reader: readPageLogic,
@@ -309,23 +353,16 @@ abstract class BaseLayout extends StatelessWidget {
           return _buildLocalImage(context, index);
         }
 
-        return GestureDetector(
-          onLongPressStart: (details) => logic.showLocalImageContextMenu(index, context, position: details.globalPosition),
-          onSecondaryTapDown: (details) => logic.showLocalImageContextMenu(index, context, position: details.globalPosition),
-          child: _buildPageImage(context, index, readPageState.images[index]!.copyWith(
-            path: superResolutionService.computeImageOutputRelativePath(readPageState.images[index]!.path!),
-          )),
+        final enhanced = readPageState.images[index]!.copyWith(
+          path: superResolutionService.computeImageOutputRelativePath(readPageState.images[index]!.path!),
         );
+        return _imageMenu(context, index, _buildPageImage(context, index, enhanced));
       },
     );
   }
 
   Widget _buildLocalImage(BuildContext context, int index) {
-    return GestureDetector(
-      onLongPressStart: (details) => logic.showLocalImageContextMenu(index, context, position: details.globalPosition),
-      onSecondaryTapDown: (details) => logic.showLocalImageContextMenu(index, context, position: details.globalPosition),
-      child: _buildPageImage(context, index, readPageState.images[index]!),
-    );
+    return _imageMenu(context, index, _buildPageImage(context, index, readPageState.images[index]!));
   }
 
   Widget _buildPageImage(BuildContext context, int index, GalleryImage image, {OnlineReaderImageLoad? load}) {

@@ -2,6 +2,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
+import 'package:intl/intl.dart';
 import 'package:jhentai/src/config/ui_config.dart';
 import 'package:jhentai/src/extension/widget_extension.dart';
 import 'package:jhentai/src/pages/setting/keyboard_shortcuts/setting_keyboard_shortcuts_page.dart';
@@ -49,7 +50,33 @@ class SettingReadPage extends StatelessWidget {
                   if (GetPlatform.isMobile) _buildEnablePageTurnByVolumeKeys().center(),
                   _buildEnablePageTurnAnime().center(),
                   _buildEnableDoubleTapToScaleUp().center(),
+                  if (readSetting.enableDoubleTapToScaleUp.value) _buildDoubleTapZoomFactor().center(),
                   _buildEnableTapDragToScaleUp().center(),
+                  if (GetPlatform.isDesktop) _buildWheelZoomModifier().center(),
+                  if (GetPlatform.isMacOS)
+                    ListTile(
+                      title: Text('singlePageStartCorner'.tr),
+                      subtitle: DropdownButton<ReaderStartCorner>(
+                        isExpanded: true,
+                        value: readSetting.singlePageStartCorner.value,
+                        items: [
+                          for (final corner in ReaderStartCorner.values)
+                            DropdownMenuItem(value: corner, child: Text(corner.label.tr)),
+                        ],
+                        onChanged: (value) {
+                          if (value != null) {
+                            readSetting.saveSinglePageStartCorner(value);
+                          }
+                        },
+                      ),
+                    ).center(),
+                  if (GetPlatform.isMacOS)
+                    SwitchListTile(
+                      title: Text('holdToZoom'.tr),
+                      subtitle: Text('holdToZoomHint'.tr),
+                      value: readSetting.holdToZoom.value,
+                      onChanged: readSetting.saveHoldToZoom,
+                    ).center(),
                   _buildEnableBottomMenu().center(),
                   _buildEnableAutoSwitchGallery().center(),
                   _buildTapZoneStyle(context).center(),
@@ -240,6 +267,60 @@ class SettingReadPage extends StatelessWidget {
     );
   }
 
+  Widget _buildDoubleTapZoomFactor() {
+    final number = NumberFormat.decimalPattern(Get.locale?.languageCode);
+    return ListTile(
+      title: Text('doubleTapZoomFactor'.tr),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('doubleTapZoomFactorHint'.tr),
+          Wrap(
+            spacing: 8,
+            children: [
+              for (final factor in ReadSetting.doubleTapZoomFactors)
+                ChoiceChip(
+                  label: Text('${number.format(factor)}×'),
+                  selected: factor == readSetting.doubleTapZoomFactor.value,
+                  onSelected: (selected) {
+                    if (selected) {
+                      readSetting.saveDoubleTapZoomFactor(factor);
+                    }
+                  },
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildWheelZoomModifier() {
+    String keyLabel(ReaderWheelZoomModifier modifier) => switch (modifier) {
+      ReaderWheelZoomModifier.control => GetPlatform.isMacOS ? '⌃ Control' : 'Ctrl',
+      ReaderWheelZoomModifier.alt => GetPlatform.isMacOS ? '⌥ Option' : 'Alt',
+      ReaderWheelZoomModifier.shift => 'Shift',
+      ReaderWheelZoomModifier.meta => GetPlatform.isMacOS ? '⌘ Command' : (GetPlatform.isWindows ? 'Win' : 'Super'),
+      ReaderWheelZoomModifier.disabled => 'wheelZoomOff'.tr,
+    };
+    return ListTile(
+      title: Text('wheelZoomModifier'.tr),
+      subtitle: DropdownButton<ReaderWheelZoomModifier>(
+        isExpanded: true,
+        value: readSetting.wheelZoomModifier.value,
+        items: [
+          for (final modifier in ReaderWheelZoomModifier.values)
+            DropdownMenuItem(value: modifier, child: Text(keyLabel(modifier))),
+        ],
+        onChanged: (value) {
+          if (value != null) {
+            readSetting.saveWheelZoomModifier(value);
+          }
+        },
+      ),
+    );
+  }
+
   Widget _buildEnableTapDragToScaleUp() {
     return SwitchListTile(
       title: Text('enableTapDragToScaleUp'.tr),
@@ -426,15 +507,22 @@ class SettingReadPage extends StatelessWidget {
   }
 
   Widget _buildReadDirection() {
-    return ListTile(
-      title: Text('readDirection'.tr),
-      trailing: DropdownButton<ReadDirection>(
-        value: readSetting.readDirection.value,
+    final value = readSetting.readDirection.value;
+    return LayoutBuilder(builder: (context, constraints) {
+      final narrow = constraints.maxWidth < 560;
+      final selector = DropdownButton<ReadDirection>(
+        value: value,
+        isExpanded: narrow,
         elevation: 4,
         onChanged: (ReadDirection? newValue) => readSetting.saveReadDirection(newValue!),
-        items: ReadDirection.values.map((e) => DropdownMenuItem(child: Text(e.name.tr), value: e)).toList(),
-      ).marginOnly(right: 12),
-    );
+        items: ReadDirection.values.map((e) => DropdownMenuItem(value: e, child: Text(e.name.tr, overflow: TextOverflow.ellipsis))).toList(),
+      );
+      return ListTile(
+        title: Text('readDirection'.tr),
+        subtitle: narrow ? selector : null,
+        trailing: narrow ? null : selector.marginOnly(right: 12),
+      );
+    });
   }
 
   Widget _buildNotchOptimization() {

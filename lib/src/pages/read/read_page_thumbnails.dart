@@ -159,7 +159,6 @@ class _ReadPageThumbnailsState extends State<ReadPageThumbnails> {
     return Obx(
       () => EHWheelSpeedControllerForReadPage(
         scrollOffsetController: reader.thumbnailsScrollOffsetController,
-        stopScrollWhenCtrlPressed: false,
         child: ScrollablePositionedList.separated(
           scrollDirection: Axis.horizontal,
           reverse: widget.logic.isInRight2LeftDirection,

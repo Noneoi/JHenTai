@@ -6,7 +6,6 @@ import 'package:get/get.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
 import 'package:jhentai/src/extension/get_logic_extension.dart';
 import 'package:jhentai/src/service/local_config_service.dart';
-import 'package:jhentai/src/utils/screen_size_util.dart';
 
 import '../../../../service/gallery_download/gallery_download_service.dart';
 import '../../../../setting/read_setting.dart';
@@ -194,7 +193,7 @@ class HorizontalDoubleColumnLayoutLogic extends BaseLayoutLogic {
     if (readPageState.imageContainerSizes[imageIndex] != null) {
       return readPageState.imageContainerSizes[imageIndex]!;
     }
-    return Size((fullScreenWidth - readSetting.imageSpace.value) / 2, double.infinity);
+    return Size((readPageState.displayRegionSize.width - readSetting.imageSpace.value) / 2, double.infinity);
   }
 
   @override

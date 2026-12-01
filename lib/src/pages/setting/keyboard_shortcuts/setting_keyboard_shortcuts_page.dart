@@ -24,20 +24,11 @@ class _SettingKeyboardShortcutsPageState extends State<SettingKeyboardShortcutsP
   static const double _slotGap = 4.0;
   static const double _slotWidth = _keyChipWidth + _slotGap + _actionButtonWidth;
 
-  bool _isSlotFixed(ReadAction action, int slot) {
-    return slot == 0 && (action == ReadAction.back || action == ReadAction.toggleFullScreen);
-  }
-
-  String _fixedSlotLabel(ReadAction action) {
-    switch (action) {
-      case ReadAction.back:
-        return 'Esc';
-      case ReadAction.toggleFullScreen:
-        return 'F11';
-      default:
-        return '';
-    }
-  }
+  LogicalKeyboardKey? _fixedKey(ReadAction action) => switch (action) {
+    ReadAction.back => LogicalKeyboardKey.escape,
+    ReadAction.toggleFullScreen => LogicalKeyboardKey.f11,
+    _ => null,
+  };
 
   @override
   void dispose() {
@@ -69,7 +60,14 @@ class _SettingKeyboardShortcutsPageState extends State<SettingKeyboardShortcutsP
               onKeyEvent: _onCaptureKeyEvent,
               child: ListView(
                 padding: const EdgeInsets.symmetric(vertical: 8),
-                children: ReadAction.values.map(_buildActionTile).toList(),
+                children: [
+                  for (final action in ReadAction.values)
+                    if (action.panDirection == null || GetPlatform.isMacOS) ...[
+                      if (action == ReadAction.panUp)
+                        Padding(padding: const EdgeInsets.fromLTRB(16, 16, 16, 4), child: Text('readerPanKeysHint'.tr)),
+                      _buildActionTile(action),
+                    ],
+                ],
               ).withListTileTheme(context),
             ),
           ),
@@ -129,13 +127,14 @@ class _SettingKeyboardShortcutsPageState extends State<SettingKeyboardShortcutsP
   // ---------------------------------------------------------------------------
 
   Widget _buildSlotChip(ReadAction action, int slot, ReadActionBinding? binding, bool isCapturing) {
-    final bool isFixed = _isSlotFixed(action, slot);
+    final fixed = slot == 0 ? _fixedKey(action) : null;
 
     Widget keyContent;
     Widget actionContent;
 
-    if (isFixed) {
-      keyContent = _buildKeyChip(_fixedSlotLabel(action), dimmed: true);
+    // A legacy single binding can occupy even the first Back slot.
+    if (fixed != null && (binding == null || binding.logicalKey == fixed)) {
+      keyContent = _buildKeyChip(fixed == LogicalKeyboardKey.escape ? 'Esc' : 'F11', dimmed: true);
       actionContent = Icon(Icons.lock_outline, size: 16, color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.4));
     } else if (isCapturing) {
       keyContent = _buildCapturingChip();
@@ -320,7 +319,8 @@ class _SettingKeyboardShortcutsPageState extends State<SettingKeyboardShortcutsP
   }
 
   Future<void> _clearBinding(ReadAction action, int slot) async {
-    await keyboardShortcutSetting.bind(action, slot, null);
+    final fixed = slot == 0 ? _fixedKey(action) : null;
+    await keyboardShortcutSetting.bind(action, slot, fixed == null ? null : ReadActionBinding.keyboard(fixed.keyId));
   }
 
   Future<void> _resetAll() async {
@@ -335,10 +335,11 @@ class _SettingKeyboardShortcutsPageState extends State<SettingKeyboardShortcutsP
 
   String _bindingLabel(ReadActionBinding binding) {
     if (binding.isKeyboard) {
-      if (binding.logicalKey!.keyLabel == ' ') {
+      final label = binding.logicalKey?.keyLabel;
+      if (label == ' ') {
         return 'Space';
       }
-      return binding.logicalKey!.keyLabel;
+      return label ?? '?';
     }
     if (binding.isMouseButton4) {
       return 'mouseButton4Name'.tr;
@@ -369,6 +370,11 @@ class _SettingKeyboardShortcutsPageState extends State<SettingKeyboardShortcutsP
         return 'toggleFullScreen'.tr;
       case ReadAction.reloadCurrentOnlinePage:
         return 'reloadCurrentOnlinePage'.tr;
+      case ReadAction.panUp:
+      case ReadAction.panDown:
+      case ReadAction.panLeft:
+      case ReadAction.panRight:
+        return action.name.tr;
     }
   }
 }

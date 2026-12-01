@@ -129,6 +129,15 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
   @override
   double get fullScreenTopPadding => 0;
 
+  bool _dismissTextPanel() {
+    if (logic.pageText == null) {
+      return false;
+    }
+    logic.closePageText();
+    state.focusNode.requestFocus();
+    return true;
+  }
+
   @override
   Widget build(BuildContext context) {
     Widget child = AnnotatedRegion<SystemUiOverlayStyle>(
@@ -144,15 +153,18 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
       child: ReaderShortcuts(
         focusNode: state.focusNode,
         allowReload: () => !state.isMenuOpen && !state.showTapZoneGuide,
+        allowAction: (action) => (!state.showTapZoneGuide && logic.pageText == null) || action == ReadAction.back,
+        dismissPanel: _dismissTextPanel,
+        pan: GetPlatform.isMacOS ? logic.panZoomedPage : null,
         actions: {
           ReadAction.toNext: logic.toNext,
           ReadAction.toPrev: logic.toPrev,
           ReadAction.toLeft: logic.toLeft,
           ReadAction.toRight: logic.toRight,
           ReadAction.back: () {
-            if (logic.pageText != null) {
-              logic.closePageText();
-            } else {
+            if (state.showTapZoneGuide) {
+              logic.dismissTapZoneGuide();
+            } else if (!_dismissTextPanel()) {
               backRoute();
             }
           },
@@ -195,7 +207,7 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
                         final session = logic.pageText;
                         return session == null
                             ? const SizedBox.shrink()
-                            : ReaderTextPanel(key: ObjectKey(session), session: session, onClose: logic.closePageText);
+                            : ReaderTextPanel(key: ObjectKey(session), session: session, onClose: _dismissTextPanel);
                       },
                     ),
                   ),
@@ -243,8 +255,12 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
       builder: (_) {
         return LayoutBuilder(
           builder: (context, constraints) {
-            logic.clearImageContainerSized();
-            state.displayRegionSize = Size(constraints.maxWidth, constraints.maxHeight);
+            // A covering route also rebuilds the reader. Dropping fitted sizes
+            // for the same viewport would collapse a long page to its placeholder.
+            if (state.displayRegionSize != constraints.biggest) {
+              state.displayRegionSize = constraints.biggest;
+              logic.clearImageContainerSized();
+            }
 
             if (logic.effectiveReadDirection == ReadDirection.top2bottomList) {
               return VerticalListLayout();
@@ -440,13 +456,21 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
           config.middleRowHeightRatio,
           config.bottomRowHeightRatio,
         ];
-        Widget buildCell(int index) => Expanded(
-              flex: columnFlex[index % 3],
-              child: GestureDetector(
-                onTap: () => logic.handleTapZone(index),
-                behavior: HitTestBehavior.opaque,
-              ),
-            );
+        Widget buildCell(int index) {
+          final back = config.actions[index] == TapZoneAction.back;
+          void tap() => logic.handleTapZone(index, context);
+          final gesture = GestureDetector(
+            onTap: tap,
+            // In the margins there may be no image gesture to win a hold.
+            onLongPress: back ? () {} : null,
+            excludeFromSemantics: back,
+            behavior: HitTestBehavior.opaque,
+          );
+          return Expanded(
+            flex: columnFlex[index % 3],
+            child: back ? Semantics(label: TapZoneAction.back.i18nKey.tr, button: true, onTap: tap, child: gesture) : gesture,
+          );
+        }
 
         return Column(
           children: [
@@ -486,6 +510,20 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
             title: Text(state.readPageInfo.galleryTitle, style: const TextStyle(color: UIConfig.readPageButtonColor)),
             leading: const BackButton(color: UIConfig.readPageButtonColor),
             actions: [
+              if (GetPlatform.isMacOS)
+                Obx(() {
+                  if (!logic.isInSinglePageReadDirection) {
+                    return const SizedBox.shrink();
+                  }
+                  final locked = logic.singlePageZoom.locked.value;
+                  return IconButton(
+                    tooltip: (locked ? 'unlockSinglePageZoom' : 'lockSinglePageZoom').tr,
+                    isSelected: locked,
+                    icon: const Icon(Icons.lock_open, color: UIConfig.readPageButtonColor),
+                    selectedIcon: Icon(Icons.lock, color: UIConfig.readPageActiveButtonColor(context)),
+                    onPressed: logic.singlePageZoom.toggleLock,
+                  );
+                }),
               if (GetPlatform.isDesktop &&
                   state.readPageInfo.gid != null &&
                   (state.readPageInfo.mode == ReadMode.downloaded || state.readPageInfo.mode == ReadMode.archive) &&

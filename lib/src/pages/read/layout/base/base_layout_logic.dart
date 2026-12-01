@@ -30,7 +30,6 @@ import 'package:jhentai/src/widget/eh_action_sheet_text.dart';
 import 'package:pasteboard/pasteboard.dart';
 import 'package:path/path.dart';
 import 'package:permission_handler/permission_handler.dart';
-import 'package:photo_view/photo_view.dart';
 import 'package:saver_gallery/saver_gallery.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -54,24 +53,23 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
   final ReadPageState readPageState = Get.find<ReadPageLogic>().state;
 
   Timer? autoModeTimer;
-  Worker? doubleTapGestureSwitcherListener;
-  Worker? tapDragGestureSwitcherListener;
-  Worker? showScrollBarListener;
+  Worker? pageSettingsListener;
 
   @override
   void onInit() {
-    doubleTapGestureSwitcherListener = ever(readSetting.enableDoubleTapToScaleUp, (value) => updateSafely([pageId]));
-    tapDragGestureSwitcherListener = ever(readSetting.enableTapDragToScaleUp, (value) => updateSafely([pageId]));
-    showScrollBarListener = ever(readSetting.showScrollBar, (value) => updateSafely([pageId]));
+    pageSettingsListener = everAll([
+      readSetting.enableDoubleTapToScaleUp,
+      readSetting.doubleTapZoomFactor,
+      readSetting.enableTapDragToScaleUp,
+      readSetting.showScrollBar,
+    ], (_) => updateSafely([pageId]));
     super.onInit();
   }
 
   @override
   void onClose() {
     autoModeTimer?.cancel();
-    doubleTapGestureSwitcherListener?.dispose();
-    tapDragGestureSwitcherListener?.dispose();
-    showScrollBarListener?.dispose();
+    pageSettingsListener?.dispose();
     super.onClose();
   }
 
@@ -112,15 +110,6 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
     readPageLogic.update([readPageLogic.sliderId]);
   }
 
-  PhotoViewScaleState scaleStateCycle(PhotoViewScaleState actual) {
-    switch (actual) {
-      case PhotoViewScaleState.initial:
-        return PhotoViewScaleState.zoomedIn;
-      default:
-        return PhotoViewScaleState.initial;
-    }
-  }
-
   void toggleDisplayFirstPageAlone() {}
 
   void enterAutoMode();
@@ -131,8 +120,7 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
   }
 
   void onPointerScroll(PointerScrollEvent value) {
-    final ctrlPressed = HardwareKeyboard.instance.logicalKeysPressed.any((key) => key == LogicalKeyboardKey.controlLeft || key == LogicalKeyboardKey.controlRight);
-    if (ctrlPressed) {
+    if (!readPageLogic.allowsWheelScroll(value)) {
       return;
     }
 
@@ -143,10 +131,19 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
     }
   }
 
-  /// Unified entry point for online image context menus.
-  /// Dispatches to [showOnlineDesktopContextMenu] on desktop or [showOnlineMobileBottomMenu] on mobile.
+  bool get usesMacTabletMenu => Platform.isMacOS && styleSetting.isInTabletLayout;
+
+  RelativeRect _menuPosition(BuildContext context, Offset globalPosition) {
+    if (usesMacTabletMenu) {
+      final overlay = Navigator.of(context).overlay!.context.findRenderObject()! as RenderBox;
+      return RelativeRect.fromSize(overlay.globalToLocal(globalPosition) & Size.zero, overlay.size);
+    }
+    // Preserve the existing desktop and external-file menu placement.
+    return RelativeRect.fromLTRB(globalPosition.dx, globalPosition.dy, globalPosition.dx, globalPosition.dy);
+  }
+
   void showOnlineImageContextMenu(int index, BuildContext context, {Offset? position}) {
-    if (styleSetting.isInDesktopLayout && position != null) {
+    if (position != null && (styleSetting.isInDesktopLayout || usesMacTabletMenu)) {
       showOnlineDesktopContextMenu(index: index, context: context, position: position);
     } else {
       showOnlineMobileBottomMenu(index, context);
@@ -158,9 +155,10 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
     final selected = await showMenu<String>(
       context: context,
       popUpAnimationStyle: AnimationStyle.noAnimation,
-      position: RelativeRect.fromLTRB(position.dx, position.dy, position.dx, position.dy),
+      position: _menuPosition(context, position),
       items: [
         PopupMenuItem(value: 'reload', child: Text('reload'.tr)),
+        if (usesMacTabletMenu) PopupMenuItem(value: 'share', child: Text('share'.tr)),
         PopupMenuItem(value: 'copyImage', child: Text('copyImage'.tr)),
         PopupMenuItem(value: 'copy_eh_page_url', child: Text('copyEHPageUrl'.tr)),
         PopupMenuItem(value: 'save', child: Text('${'save'.tr}(${'resampleImage'.tr})')),
@@ -177,6 +175,9 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
     switch (selected) {
       case 'reload':
         readPageLogic.reloadImage(index);
+        break;
+      case 'share':
+        await shareOnlineImage(index);
         break;
       case 'copyImage':
         copyOnlineImage(index);
@@ -274,10 +275,6 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
     return join(pathService.getVisibleDir().path, readPageState.images[index]!.path!);
   }
 
-  /// Unified entry point for local image context menus.
-  /// Handles [ReadMode.downloaded] and [ReadMode.archive].
-  /// Dispatches to desktop context menus or mobile bottom sheets based on current layout.
-  /// [ReadMode.online] images use [showOnlineImageContextMenu] instead.
   void showLocalImageContextMenu(int index, BuildContext context, {Offset? position}) {
     final mode = readPageState.readPageInfo.mode;
     if (mode == ReadMode.local && MacosReaderLanguage.isSupported && position != null) {
@@ -290,7 +287,7 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
 
     final showDownloadedMenu = mode == ReadMode.downloaded;
 
-    if (styleSetting.isInDesktopLayout && position != null) {
+    if (position != null && (styleSetting.isInDesktopLayout || usesMacTabletMenu)) {
       if (showDownloadedMenu) {
         showDownloadedDesktopContextMenu(index: index, context: context, position: position);
       } else {
@@ -410,8 +407,9 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
     final selected = await showMenu<String>(
       context: context,
       popUpAnimationStyle: AnimationStyle.noAnimation,
-      position: RelativeRect.fromLTRB(position.dx, position.dy, position.dx, position.dy),
+      position: _menuPosition(context, position),
       items: [
+        if (usesMacTabletMenu) PopupMenuItem(value: 'share', child: Text('share'.tr)),
         PopupMenuItem(value: 'copyImage', child: Text('copyImage'.tr)),
         PopupMenuItem(value: 'copy_eh_page_url', child: Text('copyEHPageUrl'.tr)),
         PopupMenuItem(value: 'save', child: Text('save'.tr)),
@@ -423,6 +421,9 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
     );
 
     switch (selected) {
+      case 'share':
+        shareDownloadedImageFile(index);
+        break;
       case 'copyImage':
         copyDownloadedImageFile(index);
         break;
@@ -467,8 +468,9 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
     final selected = await showMenu<String>(
       context: context,
       popUpAnimationStyle: AnimationStyle.noAnimation,
-      position: RelativeRect.fromLTRB(position.dx, position.dy, position.dx, position.dy),
+      position: _menuPosition(context, position),
       items: [
+        if (usesMacTabletMenu) PopupMenuItem(value: 'share', child: Text('share'.tr)),
         PopupMenuItem(value: 'copyImage', child: Text('copyImage'.tr)),
         PopupMenuItem(value: 'save', child: Text('save'.tr)),
         if (Platform.isMacOS) PopupMenuItem(value: 'saveImageAs', child: Text('saveImageAs'.tr)),
@@ -478,6 +480,9 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
     );
 
     switch (selected) {
+      case 'share':
+        shareArchiveImageFile(index);
+        break;
       case 'copyImage':
         copyArchiveImageFile(index);
         break;
@@ -510,7 +515,7 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
     final action = await showMenu<String>(
       context: context,
       popUpAnimationStyle: AnimationStyle.noAnimation,
-      position: RelativeRect.fromLTRB(position.dx, position.dy, position.dx, position.dy),
+      position: _menuPosition(context, position),
       items: [_pageTextMenuItem()],
     );
     if (action == 'pageText') {

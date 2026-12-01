@@ -50,6 +50,7 @@ void main() {
     tester.view.physicalSize = const Size(390, 740);
     int reloads = 0;
     int backs = 0;
+    int turns = 0;
     bool allowReload = true;
     await tester.pumpWidget(GetMaterialApp(
       locale: const Locale('en', 'US'),
@@ -58,7 +59,7 @@ void main() {
         body: ReaderShortcuts(
           focusNode: readerFocus,
           allowReload: () => allowReload,
-          actions: {ReadAction.back: () => backs++, reload: () => reloads++},
+          actions: {ReadAction.back: () => backs++, ReadAction.toPrev: () => turns++, reload: () => reloads++},
           child: Builder(
               builder: (context) => Column(children: [
                     TextButton(
@@ -116,11 +117,17 @@ void main() {
     await side(bodyPoint, kBackMouseButton);
     expect(reloads, 2);
     expect(backs, 1);
+    await tester.sendKeyEvent(LogicalKeyboardKey.pageUp);
+    expect(turns, 1);
     editorFocus.requestFocus();
     await tester.pump();
     await tester.sendKeyEvent(LogicalKeyboardKey.keyR);
     await side(bodyPoint, kForwardMouseButton);
     expect(reloads, 2);
+    await tester.sendKeyEvent(LogicalKeyboardKey.pageUp);
+    await side(bodyPoint, kBackMouseButton);
+    expect(turns, 1);
+    expect(backs, 1);
     readerFocus.requestFocus();
     allowReload = false;
     await tester.pump();

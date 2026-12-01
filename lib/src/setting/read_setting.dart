@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:ui';
 
+import 'package:flutter/painting.dart' show Alignment;
 import 'package:get/get.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
 import 'package:jhentai/src/model/tap_zone_config.dart';
@@ -26,6 +27,12 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
   RxBool enablePageTurnByVolumeKeys = (GetPlatform.isIOS ? false : true).obs;
   RxBool enablePageTurnAnime = true.obs;
   RxBool enableDoubleTapToScaleUp = false.obs;
+  static const defaultDoubleTapZoomFactor = 2.5;
+  static const doubleTapZoomFactors = [1.5, 2.0, defaultDoubleTapZoomFactor];
+  final doubleTapZoomFactor = defaultDoubleTapZoomFactor.obs;
+  final wheelZoomModifier = ReaderWheelZoomModifier.control.obs;
+  final holdToZoom = false.obs;
+  final singlePageStartCorner = ReaderStartCorner.automatic.obs;
   RxBool enableTapDragToScaleUp = false.obs;
   RxBool enableBottomMenu = false.obs;
   RxBool enableAutoSwitchGallery = false.obs;
@@ -147,6 +154,11 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
     enablePageTurnByVolumeKeys.value = map['enablePageTurnByVolumeKeys'] ?? enablePageTurnByVolumeKeys.value;
     enablePageTurnAnime.value = map['enablePageTurnAnime'];
     enableDoubleTapToScaleUp.value = map['enableDoubleTapToScaleUp'] ?? enableDoubleTapToScaleUp.value;
+    final factor = map['doubleTapZoomFactor'];
+    doubleTapZoomFactor.value = factor is num && doubleTapZoomFactors.contains(factor) ? factor.toDouble() : defaultDoubleTapZoomFactor;
+    wheelZoomModifier.value = ReaderWheelZoomModifier.values.asNameMap()[map['wheelZoomModifier']] ?? ReaderWheelZoomModifier.control;
+    holdToZoom.value = map['holdToZoom'] == true;
+    singlePageStartCorner.value = ReaderStartCorner.values.asNameMap()[map['singlePageStartCorner']] ?? ReaderStartCorner.automatic;
     enableTapDragToScaleUp.value = map['enableTapDragToScaleUp'] ?? enableTapDragToScaleUp.value;
     enableBottomMenu.value = map['enableBottomMenu'] ?? enableBottomMenu.value;
     enableAutoSwitchGallery.value = map['enableAutoSwitchGallery'] ?? enableAutoSwitchGallery.value;
@@ -201,6 +213,10 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
       'enablePageTurnByVolumeKeys': enablePageTurnByVolumeKeys.value,
       'enablePageTurnAnime': enablePageTurnAnime.value,
       'enableDoubleTapToScaleUp': enableDoubleTapToScaleUp.value,
+      'doubleTapZoomFactor': doubleTapZoomFactor.value,
+      'wheelZoomModifier': wheelZoomModifier.value.name,
+      'holdToZoom': holdToZoom.value,
+      'singlePageStartCorner': singlePageStartCorner.value.name,
       'enableTapDragToScaleUp': enableTapDragToScaleUp.value,
       'enableBottomMenu': enableBottomMenu.value,
       'enableAutoSwitchGallery': enableAutoSwitchGallery.value,
@@ -406,6 +422,26 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
     await saveBeanConfig();
   }
 
+  Future<void> saveDoubleTapZoomFactor(double value) async {
+    doubleTapZoomFactor.value = value;
+    await saveBeanConfig();
+  }
+
+  Future<void> saveWheelZoomModifier(ReaderWheelZoomModifier value) async {
+    wheelZoomModifier.value = value;
+    await saveBeanConfig();
+  }
+
+  Future<void> saveHoldToZoom(bool value) async {
+    holdToZoom.value = value;
+    await saveBeanConfig();
+  }
+
+  Future<void> saveSinglePageStartCorner(ReaderStartCorner value) async {
+    singlePageStartCorner.value = value;
+    await saveBeanConfig();
+  }
+
   Future<void> saveEnableTapDragToScaleUp(bool value) async {
     log.debug('saveEnableTapDragToScaleUp:$value');
     enableTapDragToScaleUp.value = value;
@@ -522,6 +558,20 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
 }
 
 enum DeviceDirection { followSystem, landscape, portrait }
+
+enum ReaderWheelZoomModifier { control, alt, shift, meta, disabled }
+
+enum ReaderStartCorner {
+  automatic('default', null),
+  topLeft('readerTopLeft', Alignment.topLeft),
+  topRight('readerTopRight', Alignment.topRight),
+  bottomLeft('readerBottomLeft', Alignment.bottomLeft),
+  bottomRight('readerBottomRight', Alignment.bottomRight);
+
+  const ReaderStartCorner(this.label, this.alignment);
+  final String label;
+  final Alignment? alignment;
+}
 
 enum ReaderBackground {
   black(Color(0xFF000000), 'readerBackgroundBlack'),

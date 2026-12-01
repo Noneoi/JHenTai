@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:collection/collection.dart';
 import 'package:dio/dio.dart';
 import 'package:executor/executor.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
@@ -21,6 +22,7 @@ import 'package:jhentai/src/pages/read/layout/base/reader_viewport.dart';
 import 'package:jhentai/src/pages/read/layout/horizontal_double_column/horizontal_double_column_layout_logic.dart';
 import 'package:jhentai/src/pages/read/layout/horizontal_list/horizontal_list_layout_logic.dart';
 import 'package:jhentai/src/pages/read/layout/horizontal_page/horizontal_page_layout_logic.dart';
+import 'package:jhentai/src/pages/read/layout/horizontal_page/reader_single_page.dart';
 import 'package:jhentai/src/pages/read/layout/vertical_list/vertical_list_layout_logic.dart';
 import 'package:jhentai/src/pages/read/read_page_state.dart';
 import 'package:jhentai/src/service/super_resolution_service.dart';
@@ -255,6 +257,9 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
     readDirectionLister = ever(readSetting.readDirection, (_) => onEffectiveSettingChanged());
 
     imageSpaceLister = ever(readSetting.imageSpace, (_) {
+      if (isInDoubleColumnReadDirection) {
+        clearImageContainerSized();
+      }
       updateSafely([layoutId]);
     });
 
@@ -947,6 +952,30 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
     return readSetting.landscapeReadDirection.value;
   }
 
+  bool get _hasReaderInputFocus {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    return state.focusNode.hasPrimaryFocus && _onlineRouteCurrent && !_onlineReaderClosed &&
+        (lifecycle == null || lifecycle == AppLifecycleState.resumed);
+  }
+
+  bool handlesWheelZoom(PointerScrollEvent event) => _hasReaderInputFocus && _isZoomWheel(event);
+  bool allowsWheelScroll(PointerScrollEvent event) => _hasReaderInputFocus && !_isZoomWheel(event);
+
+  bool _isZoomWheel(PointerScrollEvent event) {
+    if (event.scrollDelta.dy == 0) {
+      return false;
+    }
+    final keys = HardwareKeyboard.instance;
+    final modifier = switch ((keys.isControlPressed, keys.isAltPressed, keys.isShiftPressed, keys.isMetaPressed)) {
+      (true, false, false, false) => ReaderWheelZoomModifier.control,
+      (false, true, false, false) => ReaderWheelZoomModifier.alt,
+      (false, false, true, false) => ReaderWheelZoomModifier.shift,
+      (false, false, false, true) => ReaderWheelZoomModifier.meta,
+      _ => null,
+    };
+    return modifier == readSetting.wheelZoomModifier.value;
+  }
+
   void saveReadDirection(ReadDirection value) {
     state.readPageInfo.readDirection = null;
 
@@ -988,6 +1017,9 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   void toggleMenu() {
     closePageText();
     state.isMenuOpen = !state.isMenuOpen;
+    if (!state.isMenuOpen) {
+      state.focusNode.requestFocus();
+    }
     update([topMenuId, bottomMenuId, rightBottomInfoId]);
   }
 
@@ -1016,7 +1048,7 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
     layoutLogic.closeAutoMode();
   }
 
-  void handleTapZone(int index) {
+  void handleTapZone(int index, BuildContext context) {
     if (!inited) {
       return;
     }
@@ -1038,6 +1070,10 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
         toLeft();
       case TapZoneAction.flipRight:
         toRight();
+      case TapZoneAction.back:
+        if (!state.showTapZoneGuide && pageText == null && ModalRoute.isCurrentOf(context) == true) {
+          Navigator.of(context).maybePop();
+        }
     }
   }
 
@@ -1258,6 +1294,29 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
 
   int? _lastReadImageIndex;
   late final readerViewport = ReaderViewport(pageCount: state.readPageInfo.pageCount, onChanged: _recordVisiblePages);
+  late final singlePageZoom = ReaderSinglePageZoom();
+
+  bool panZoomedPage(AxisDirection direction) {
+    if (isInSinglePageReadDirection) {
+      return singlePageZoom.pan(direction);
+    }
+    int? spreadIndex;
+    if (isInDoubleColumnReadDirection) {
+      if (!Get.isRegistered<HorizontalDoubleColumnLayoutLogic>()) {
+        return true;
+      }
+      final layout = Get.find<HorizontalDoubleColumnLayoutLogic>();
+      if (!layout.initCompleter.isCompleted || !layout.state.pageController.hasClients) {
+        return true;
+      }
+      final page = layout.state.pageController.page;
+      if (page == null) {
+        return false;
+      }
+      spreadIndex = page.round();
+    }
+    return readerViewport.panVisible(state.readPageInfo.currentImageIndex, direction, spreadIndex: spreadIndex);
+  }
 
   void _recordVisiblePages(List<int> visible, int? readIndex) {
     if (isClosed) {

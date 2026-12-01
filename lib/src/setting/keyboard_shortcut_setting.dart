@@ -123,6 +123,10 @@ class KeyboardShortcutSetting with JHLifeCircleBeanWithConfigStorage implements 
     ReadAction.toggleFirstPageAlone: [ReadActionBinding.keyboard(LogicalKeyboardKey.keyM.keyId), null],
     ReadAction.toggleFullScreen: [ReadActionBinding.keyboard(LogicalKeyboardKey.f11.keyId), null],
     ReadAction.reloadCurrentOnlinePage: [null, null],
+    ReadAction.panUp: [null, null],
+    ReadAction.panDown: [null, null],
+    ReadAction.panLeft: [null, null],
+    ReadAction.panRight: [null, null],
   };
 
   /// Two binding slots per action (keyboard key or mouse side button, or null).
@@ -192,6 +196,9 @@ class KeyboardShortcutSetting with JHLifeCircleBeanWithConfigStorage implements 
 
   ReadAction? _getActionForBindingWithExclude(ReadActionBinding binding, ReadAction excludeAction, int? excludeSlot) {
     for (final MapEntry<ReadAction, List<ReadActionBinding?>> entry in bindings.entries) {
+      if (entry.key.sharesBindingWith(excludeAction) || (!GetPlatform.isMacOS && entry.key.panDirection != null)) {
+        continue;
+      }
       final bool isExcludedAction = entry.key == excludeAction;
       for (int i = 0; i < entry.value.length; i++) {
         if (isExcludedAction && i == excludeSlot) continue;
@@ -232,9 +239,8 @@ class KeyboardShortcutSetting with JHLifeCircleBeanWithConfigStorage implements 
   // Handler map builders (consumed by ReadPage)
   // ---------------------------------------------------------------------------
 
-  /// Keyboard handler map for [EHKeyboardListener].
-  Map<LogicalKeyboardKey, VoidCallback> buildHandlerMap(Map<ReadAction, VoidCallback> callbacks) {
-    final Map<LogicalKeyboardKey, VoidCallback> result = {};
+  Map<LogicalKeyboardKey, T> buildHandlerMap<T>(Map<ReadAction, T> callbacks) {
+    final Map<LogicalKeyboardKey, T> result = {};
     for (final MapEntry<ReadAction, List<ReadActionBinding?>> entry in bindings.entries) {
       for (final ReadActionBinding? b in entry.value) {
         if (b == null || !b.isKeyboard) {
@@ -250,9 +256,8 @@ class KeyboardShortcutSetting with JHLifeCircleBeanWithConfigStorage implements 
     return result;
   }
 
-  /// Mouse handler map for [EHMouseButtonListener].
-  Map<int, VoidCallback> buildMouseHandlerMap(Map<ReadAction, VoidCallback> callbacks) {
-    final Map<int, VoidCallback> result = {};
+  Map<int, T> buildMouseHandlerMap<T>(Map<ReadAction, T> callbacks) {
+    final Map<int, T> result = {};
     for (final MapEntry<ReadAction, List<ReadActionBinding?>> entry in bindings.entries) {
       for (final ReadActionBinding? b in entry.value) {
         if (b == null) {
