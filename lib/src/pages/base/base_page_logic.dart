@@ -520,15 +520,19 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
   Future<void> handleTapFilterButton([EHSearchConfigDialogType searchConfigDialogType = EHSearchConfigDialogType.filter]) async {
     await state.searchConfigInitCompleter.future;
 
+    final original = state.searchConfig;
     Map<String, dynamic>? result = await Get.dialog(
-      EHSearchConfigDialog(searchConfig: state.searchConfig, type: searchConfigDialogType),
+      EHSearchConfigDialog(searchConfig: original, type: searchConfigDialogType),
     );
 
-    if (result == null) {
+    if (result == null || (supportsGallerySelection && (isClosed || !identical(original, state.searchConfig)))) {
       return;
     }
 
-    SearchConfig searchConfig = result['searchConfig'];
+    await applySearchFilters(result['searchConfig'] as SearchConfig);
+  }
+
+  Future<void> applySearchFilters(SearchConfig searchConfig) async {
     state.searchConfig = searchConfig;
 
     if (supportsGallerySelection) {
@@ -607,7 +611,7 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
       searchConfig: config,
       parser: parser ?? galleryPageParser,
     );
-    if (!UIConfig.isMacOS || url != null || config.searchType != SearchType.favorite || folder == null || folder < 0) {
+    if (!UIConfig.isMacOS || config.searchType != SearchType.favorite || folder == null || folder < 0) {
       return request;
     }
     return request.then((page) {

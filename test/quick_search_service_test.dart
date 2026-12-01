@@ -11,6 +11,7 @@ import 'package:jhentai/src/enum/config_enum.dart';
 import 'package:jhentai/src/enum/config_type_enum.dart';
 import 'package:jhentai/src/model/config.dart';
 import 'package:jhentai/src/model/search_config.dart';
+import 'package:jhentai/src/model/search_tag.dart';
 import 'package:jhentai/src/network/jh_request.dart';
 import 'package:jhentai/src/service/cloud_service.dart';
 import 'package:jhentai/src/service/isolate_service.dart';
@@ -169,6 +170,70 @@ void main() {
     expect(searches.quickSearchEntries.first.id, grouped.id);
     expect(searches.quickSearchGroups.single.id, isNot(staleTarget.id));
     expect(searches.quickSearchEntries.last.group, isNull);
+  });
+
+  test('tag operators survive editing, export and import with the legacy query intact', () async {
+    const manual = r'title:"Map Atlas" -group:"hand typed$"';
+    const artist = TagData(namespace: 'artist', key: 'river sketch');
+    const originalTag = TagData(namespace: 'a', key: 'river sketch', tagName: '河流素描');
+    const rawTag = TagData(namespace: '', key: r'tag:"wood cut$"');
+    final legacy = SearchConfig(
+      keyword: manual,
+      tags: const [originalTag, rawTag, artist],
+      language: 'english',
+      includeManga: false,
+      pageAtLeast: 20,
+    ).toJson()
+      ..remove('publishDateOrder');
+    final favorite = SearchConfig(searchType: SearchType.favorite, keyword: 'notes', searchFavoriteCategoryIndex: 3);
+    await searches.applyQuickSearchSnapshot(jsonEncode({'Atlas': legacy, 'Folder': favorite}));
+    final entry = searches.quickSearchEntries.first;
+    expect(entry.config.toQueryParameters(), {
+      'f_search': r'title:"Map Atlas" -group:"hand typed$" a:"river sketch$" tag:"wood cut$" artist:"river sketch$" language:"english"',
+      'f_cats': 4,
+      'f_spf': 20,
+    });
+
+    final draft = entry.config.copyWith(publishDateOrder: PublishDateOrder.oldestFirst);
+    draft.setSearchTag(artist, SearchTagOperator.exclude);
+    draft.setSearchTag(const TagData(namespace: 'group', key: 'paper makers'), SearchTagOperator.anyOf);
+    draft.setSearchTag(const TagData(namespace: 'character', key: 'map reader'), SearchTagOperator.anyOf);
+    expect(draft.tags!.map((tag) => tag.searchOperator), [
+      SearchTagOperator.exclude,
+      SearchTagOperator.include,
+      SearchTagOperator.anyOf,
+      SearchTagOperator.anyOf,
+    ]);
+    expect(draft.tags!.first.tagName, originalTag.tagName);
+    expect(entry.config.tags, const [originalTag, rawTag, artist]);
+    const wire = r'title:"Map Atlas" -group:"hand typed$" -a:"river sketch$" tag:"wood cut$" ~group:"paper makers$" ~character:"map reader$"';
+    final params = {...entry.config.toQueryParameters(), 'f_search': '$wire language:"english"'};
+    expect(draft.toQueryParameters(), params);
+    expect(SearchConfig.fromJson(draft.toJson()).isSameQueryAs(draft), isTrue);
+    final switched = draft.copyWith()..setSearchTag(artist, SearchTagOperator.include);
+    expect(switched.tags!.first.searchOperator, SearchTagOperator.include);
+    expect(switched.isSameQueryAs(draft), isFalse);
+    expect(draft.tags!.first.searchOperator, SearchTagOperator.exclude);
+
+    await checkEdit(queries, searches.updateQuickSearch(entry, name: entry.name, config: draft));
+    final exported = (await cloudConfigService.getLocalConfig(CloudConfigTypeEnum.quickSearch))!;
+    final imported = quickSearchService = QuickSearchService(await connect(File('${root.path}/with-operators.sqlite')));
+    await cloudConfigService.importFile(jsonEncode([exported]));
+    final copy = imported.quickSearchEntries.first.config;
+    expect(copy.toQueryParameters(), params);
+    expect(copy.publishDateOrder, PublishDateOrder.oldestFirst);
+    expect(copy.tags!.first.searchOperator, SearchTagOperator.exclude);
+    final reopened = QuickSearchService(await connect(database));
+    await reopened.refreshBean();
+    expect(reopened.quickSearchEntries.first.config.toQueryParameters(), params);
+    expect(imported.quickSearchEntries.last.config.toQueryParameters(), {'f_search': 'notes', 'favcat': 3});
+
+    // Model what an older reader sends after decoding the original TagData fields.
+    final flat = jsonDecode(exported.config)['Atlas'] as Map<String, dynamic>;
+    final legacyTags = (flat['tags'] as List).map((json) => TagData.fromJson(json)).toList();
+    final oldReader = draft.copyWith(tags: legacyTags);
+    expect(oldReader.toQueryParameters(), params);
+    expect(oldReader.tags!.first.namespace, isEmpty);
   });
 
   test('a legacy writer can replace an unstamped row with the same contents without reviving stale selections', () async {

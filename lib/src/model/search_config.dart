@@ -3,6 +3,8 @@ import 'package:jhentai/src/consts/eh_consts.dart';
 import 'package:jhentai/src/database/database.dart';
 import 'package:json_annotation/json_annotation.dart';
 
+import 'search_tag.dart';
+
 enum SearchType {
   gallery,
   popular,
@@ -33,7 +35,8 @@ class SearchConfig {
 
   String? keyword;
 
-  /// i have to admit this field is an awful design
+  /// A namespaced tag is a structured condition. Namespace-less tags contain
+  /// verbatim text from older search editors.
   List<TagData>? tags;
 
   String? language;
@@ -234,25 +237,61 @@ class SearchConfig {
   }
 
   String computeTagKeywords({required bool withTranslation, required String separator}) {
-    List<String> strs = [];
-
-    tags?.forEach((tag) {
-      /// manual input
-      if (tag.namespace.isEmpty) {
-        strs.add(tag.key);
-        return;
-      }
-
-      if (withTranslation && tag.tagName != null) {
-        strs.add('${tag.translatedNamespace}:${tag.tagName}');
-        return;
-      }
-
-      strs.add('${tag.namespace}:"${tag.key}\$"');
-    });
-
-    return strs.join(separator);
+    return tags?.map((tag) => tag.toSearchKeyword(withTranslation: withTranslation)).join(separator) ?? '';
   }
+
+  int searchTagIndex(TagData tag) {
+    final identity = tag.searchIdentity;
+    return identity == null ? -1 : tags?.indexWhere((existing) => existing.searchIdentity == identity) ?? -1;
+  }
+
+  /// Inserts or changes a structured condition, retaining its position in the query.
+  void setSearchTag(TagData tag, SearchTagOperator operator) {
+    final identity = tag.searchIdentity;
+    if (identity == null) {
+      return;
+    }
+    final list = tags?.toList() ?? <TagData>[];
+    final index = searchTagIndex(tag);
+    if (index < 0) {
+      list.add(tag.withSearchOperator(operator));
+    } else {
+      list[index] = list[index].withSearchOperator(operator);
+      for (var duplicate = list.length - 1; duplicate > index; duplicate--) {
+        if (list[duplicate].searchIdentity == identity) {
+          list.removeAt(duplicate);
+        }
+      }
+    }
+    tags = list;
+  }
+
+  /// Converts a suggestion for the active suffix into a structured condition.
+  /// Offsets are UTF-16 offsets in the original field text.
+  bool applySearchTagSuggestion({
+    required String searchText,
+    required int matchStart,
+    required TagData tag,
+    String? operatorPrefix,
+    SearchTagOperator defaultOperator = SearchTagOperator.include,
+  }) {
+    if (keyword != searchText || matchStart < 0 || matchStart >= searchText.length || tag.searchIdentity == null) {
+      return false;
+    }
+    final typed = SearchTagOperator.fromPrefix(operatorPrefix);
+    setSearchTag(tag, typed == SearchTagOperator.include ? defaultOperator : typed);
+    keyword = searchText.substring(0, matchStart);
+    return true;
+  }
+
+  /// Retains the text, site path, sort and favorite folder when relaxing filters.
+  SearchConfig withoutStructuredFilters() => SearchConfig(
+        searchType: searchType,
+        publishDateOrder: publishDateOrder,
+        keyword: keyword,
+        tags: tags?.where((tag) => tag.namespace.isEmpty).toList(),
+        searchFavoriteCategoryIndex: searchFavoriteCategoryIndex,
+      );
 
   int _computeFCats() {
     int fCats = 0;
@@ -304,7 +343,7 @@ class SearchConfig {
       includeAsianPorn: json["includeAsianPorn"],
       includeMisc: json["includeMisc"],
       keyword: json["keyword"],
-      tags: (json["tags"] as List?)?.map((e) => TagData.fromJson(e)).toList(),
+      tags: (json["tags"] as List?)?.map((e) => searchTagFromJson(e)).toList(),
       language: json["language"],
       onlySearchExpungedGalleries: json["searchExpungedGalleries"],
       onlyShowGalleriesWithTorrents: json["onlyShowGalleriesWithTorrents"],
@@ -333,7 +372,7 @@ class SearchConfig {
       "includeAsianPorn": includeAsianPorn,
       "includeMisc": includeMisc,
       "keyword": keyword,
-      "tags": tags,
+      "tags": tags?.map((tag) => tag.toSearchTagJson()).toList(),
       "language": language,
       "searchExpungedGalleries": onlySearchExpungedGalleries,
       "onlyShowGalleriesWithTorrents": onlyShowGalleriesWithTorrents,
@@ -386,7 +425,7 @@ class SearchConfig {
       includeAsianPorn: includeAsianPorn ?? this.includeAsianPorn,
       includeMisc: includeMisc ?? this.includeMisc,
       keyword: keyword ?? this.keyword,
-      tags: tags ?? this.tags?.map((tag) => tag.copyWith()).toList(),
+      tags: (tags ?? this.tags)?.toList(),
       language: language ?? this.language,
       onlySearchExpungedGalleries: searchExpungedGalleries ?? onlySearchExpungedGalleries,
       onlyShowGalleriesWithTorrents: onlyShowGalleriesWithTorrents ?? this.onlyShowGalleriesWithTorrents,
@@ -396,7 +435,7 @@ class SearchConfig {
       disableFilterForLanguage: disableFilterForLanguage ?? this.disableFilterForLanguage,
       disableFilterForUploader: disableFilterForUploader ?? this.disableFilterForUploader,
       disableFilterForTags: disableFilterForTags ?? this.disableFilterForTags,
-      searchFavoriteCategoryIndex: searchFavoriteCategoryIndex ?? searchFavoriteCategoryIndex,
+      searchFavoriteCategoryIndex: searchFavoriteCategoryIndex,
     );
   }
 
