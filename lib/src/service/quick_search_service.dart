@@ -328,8 +328,9 @@ class QuickSearchService extends GetxController with JHLifeCircleBeanErrorCatch 
       if (entry.value is! Map<String, dynamic>) {
         throw const FormatException('Expected a saved search object');
       }
-      final query = Map<String, dynamic>.of(entry.value);
-      final hasMetadata = query.containsKey(_metadataKey);
+      final fields = entry.value as Map<String, dynamic>;
+      final hasMetadata = fields.containsKey(_metadataKey);
+      final query = hasMetadata ? fields : Map<String, dynamic>.of(fields);
       final metadata = query.remove(_metadataKey);
       String? storedId;
       QuickSearchGroup? group;
