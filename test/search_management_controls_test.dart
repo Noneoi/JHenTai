@@ -341,6 +341,32 @@ void main() {
         await click(_row(groupedName));
         await pumpUntil(tester, () => searches.length == 2);
         expect(searches.last, wide ? 'query 63' : 'query 42');
+        if (!wide) {
+          await menu();
+          await _jump(tester, 1500);
+          tester.view.physicalSize = const Size(1240, 800);
+          await _frames(tester);
+          await _frames(tester);
+          expect(rightRouting.current, Routes.quickSearch);
+          final pane = _scroll(tester);
+          final firstPaneOffset = pane.offset;
+          await _jump(tester, 2880);
+          // The same route can also cover a wide window while its right pane stays mounted.
+          toRoute(Routes.quickSearch, id: fullScreen, preventDuplicates: false);
+          await _frames(tester);
+          final wideRootOffset = _scroll(tester).offset;
+          await backManager();
+          expect(_scroll(tester), same(pane));
+          expect(pane.offset, 2880);
+          tester.view.physicalSize = const Size(380, 800);
+          await _frames(tester);
+          await _frames(tester);
+          expect(Get.currentRoute, Routes.quickSearch);
+          await pumpUntil(tester, () => SearchPageMobileV2Logic.current?.state.galleries.isNotEmpty == true);
+          expect(firstPaneOffset, 0);
+          expect(wideRootOffset, 1500);
+          expect(_scroll(tester).offset, 1500);
+        }
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
         await pumpOperation(tester, site.close());

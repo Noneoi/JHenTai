@@ -8,6 +8,7 @@ import 'package:jhentai/src/service/quick_search_service.dart';
 import 'package:jhentai/src/utils/search_util.dart';
 
 import '../../../config/ui_config.dart';
+import '../../home_page.dart' show fullScreen, right, rightV2;
 import '../search_resume_controls.dart';
 import 'quick_search_group_actions.dart';
 
@@ -41,8 +42,8 @@ class _ViewMemory {
 }
 
 class _QuickSearchPageState extends State<QuickSearchPage> {
-  // The manager lives for the app session. A drawer belongs to its enclosing route's page storage.
-  static final _views = Expando<_ViewMemory>();
+  static final _managerViews = Expando<Map<int, _ViewMemory>>();
+  static final _drawerViews = Expando<_ViewMemory>();
   late final _ViewMemory _memory;
   late final Set<String?> _collapsed;
   late final _scroll = ScrollController(keepScrollOffset: false, onDetach: _remember);
@@ -56,8 +57,15 @@ class _QuickSearchPageState extends State<QuickSearchPage> {
   @override
   void initState() {
     super.initState();
-    final Object owner = widget.inDrawer ? PageStorage.maybeOf(context) ?? this : quickSearchService;
-    _memory = _views[owner] ??= _ViewMemory();
+    if (widget.inDrawer) {
+      _memory = _drawerViews[PageStorage.maybeOf(context) ?? this] ??= _ViewMemory();
+    } else {
+      // Relayout can move the same named route between navigators while its old page is still closing.
+      final navigator = Navigator.of(context);
+      final host = const [right, rightV2].firstWhere((id) => Get.keys[id]?.currentState == navigator, orElse: () => fullScreen);
+      final views = _managerViews[quickSearchService] ??= {};
+      _memory = views[host] ??= _ViewMemory();
+    }
     _collapsed = {..._memory.collapsed};
   }
 

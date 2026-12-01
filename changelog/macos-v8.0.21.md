@@ -3,7 +3,7 @@ JHenTai 8.0.21（构建 348）适用于搭载 Apple 芯片的 Mac。
 ### 从首页打开和整理快速搜索
 
 - 在宽窗图库首页点顶栏的书签按钮，右栏会列出已存的快速搜索。点一条预设，结果会在左栏搜索页签打开。窄窗的普通首页和简洁首页都可以从右上角的三点按钮打开快速搜索抽屉。
-- 在快速搜索清单给预设选择分组，可以新建组、折叠组、改组名和拖动条目调整组内顺序。旧预设保留原有顺序，解散组会把成员移回「未分组」。在同一次启动中关闭再打开独立管理页，会回到刚才浏览的条目附近。条目已删除时会寻找相邻项，移入折叠组时会定位到组标题。
+- 在快速搜索清单给预设选择分组，可以新建组、折叠组、改组名和拖动条目调整组内顺序。旧预设保留原有顺序，解散组会把成员移回「未分组」。同一次启动中，独立管理页和桌面右栏分别记住上次浏览的条目和折叠的分组。改变窗宽后首次打开另一处会从头显示，回到原处仍能接着浏览。条目已删除时会寻找相邻项，移入折叠组时会定位到组标题。
 - 点搜索历史会把内容填回输入框。进入编辑后，删一条就会退出编辑，再点下一条即可填入。要删多条，点「选择搜索历史」勾选，再核对本次要删的记录。清空全部历史会单独确认。
 
 ### 在搜索结果中继续浏览
@@ -29,4 +29,4 @@ JHenTai 8.0.21（构建 348）适用于搭载 Apple 芯片的 Mac。
 
 --------------------
 
-JHenTai 8.0.21 (build 348) for Apple Silicon Macs lets you open saved searches from Home, organize them into groups, and resume a search from a gallery you choose. Resuming respects current block rules and keeps site-requested pauses across restarts. Page Up and Page Down scroll the active results pane. The results menu moves between adjacent batches. This version also adds local Read Later and tag lists, filters for loaded favorites, and batch favorite actions with note checks. The app is ad hoc signed and has not been notarized by Apple.
+JHenTai 8.0.21 (build 348) for Apple Silicon Macs lets you open saved searches from Home, organize them into groups, and resume a search from a gallery you choose. The standalone manager and the desktop right pane each remember their own list position and folded groups for the current session. Resuming a search respects current block rules and keeps site-requested pauses across restarts. Page Up and Page Down scroll the active results pane. The results menu moves between adjacent batches. This version also adds local Read Later and tag lists, filters for loaded favorites, and batch favorite actions with note checks. The app is ad hoc signed and has not been notarized by Apple.
