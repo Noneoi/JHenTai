@@ -44,6 +44,8 @@ import 'package:jhentai/src/widget/eh_gallery_list_card_.dart';
 import 'package:jhentai/src/widget/eh_gallery_waterflow_card.dart';
 import 'package:jhentai/src/widget/loading_state_indicator.dart';
 import 'package:jhentai/src/widget/eh_search_config_dialog.dart';
+import 'package:jhentai/src/widget/eh_tag.dart';
+import 'package:jhentai/src/widget/eh_tag_dialog.dart';
 import 'package:jhentai/src/widget/search_tag_library_dialog.dart';
 
 import 'fixtures/favorite_pages.dart';
@@ -115,6 +117,9 @@ void main() {
 
 Future<void> _searchCategoryFromDetails(_Window w) async {
   final t = w.t;
+  final opened = _captureBrowser(t);
+  w.site.detail = (gallery) => '${detailPageHtml(gallery, pages: 20)}'
+      '<div id="taglist"><table><tbody><tr><td class="tc">other:</td><td><div id="td_other:paper_foil" class="gt"><a>paper foil</a></div></td></tr></tbody></table></div>';
   final queries = <Map<String, String>>[];
   final hosts = <String>[];
   await pumpUntil(t, () => (w.wide ? Get.find<GalleryPageLogic>().state.galleries : Get.find<DashboardPageLogic>().state.galleries).isNotEmpty);
@@ -163,6 +168,27 @@ Future<void> _searchCategoryFromDetails(_Window w) async {
   await w.frames();
   final detail = DetailsPageLogic.current!;
   final badge = w.key('details-search-category');
+  expect(detail.state.galleryDetails!.tags['other']?.single.tagData.key, 'paper foil');
+  final tag = find.byWidgetPredicate((widget) => widget is EHTag && widget.tag.tagData.key == 'paper foil', skipOffstage: false);
+  await t.ensureVisible(tag);
+  await w.frames();
+  await t.tap(tag, buttons: kSecondaryMouseButton);
+  await pumpUntil(t, () => find.byType(EHTagDialog).evaluate().isNotEmpty);
+  final guide = find.text('openTagTranslationGuide'.tr);
+  expect(guide, findsNothing);
+  expect(find.text('copyOriginalTagKey'.tr), findsOneWidget);
+  await pumpOperation(t, appDb.into(appDb.tag).insert(const TagData(namespace: 'artist', key: 'paper foil', tagName: '纸')));
+  await pumpUntil(t, () => guide.evaluate().isNotEmpty);
+  expect(opened, isEmpty);
+  await t.ensureVisible(guide);
+  await w.click(guide);
+  await pumpUntil(t, () => opened.isNotEmpty);
+  expect(opened.single, Uri.parse('https://github.com/EhTagTranslation/Database#参与翻译'));
+  await pumpOperation(t, appDb.into(appDb.tag).insert(const TagData(namespace: 'other', key: 'Paper Foil', tagName: '纸箔')));
+  await pumpUntil(t, () => guide.evaluate().isEmpty);
+  await w.click(find.descendant(of: find.byType(EHTagDialog), matching: find.byIcon(Icons.close)));
+  detail.state.scrollController.jumpTo(0);
+  await w.frames();
   final oldTabCount = w.wide ? Get.find<DesktopSearchPageLogic>().state.tabs.length : null;
   if (w.wide) {
     Focus.of(t.element(find.descendant(of: badge, matching: find.text('Non-H')))).requestFocus();
@@ -223,8 +249,26 @@ Future<void> _searchCategoryFromDetails(_Window w) async {
   expect(w.site.details.map((detail) => detail.isEH), [true, true]);
 }
 
+List<Uri> _captureBrowser(WidgetTester t) {
+  const channel = MethodChannel('plugins.flutter.io/url_launcher');
+  final messenger = t.binding.defaultBinaryMessenger;
+  final opened = <Uri>[];
+  messenger.setMockMethodCallHandler(channel, (call) async {
+    expect(call.method, 'launch');
+    expect(call.arguments['headers'], isEmpty);
+    expect(call.arguments['useWebView'], isFalse);
+    expect(call.arguments['useSafariVC'], isFalse);
+    opened.add(Uri.parse(call.arguments['url'] as String));
+    return true;
+  });
+  addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+  return opened;
+}
+
 Future<void> _searchWithSuggestions(_Window w) async {
   final t = w.t;
+  final opened = _captureBrowser(t);
+  const rawKey = 'River C++ & /?x#% 水';
   await pumpOperation(t, appDb.batch((batch) => batch.insertAll(appDb.tag, [
         const TagData(namespace: 'artist', key: 'slate'),
         const TagData(namespace: 'artist', key: 'river map', tagName: '河图'),
@@ -251,7 +295,7 @@ Future<void> _searchWithSuggestions(_Window w) async {
       oldReplySent.complete();
       return true;
     } else if (text == 'rive') {
-      request.response.write('{"tags":{"1":{"ns":"a","tn":"River Map"},"2":{"ns":"group","tn":"river folio"}}}');
+      request.response.write('{"tags":{"1":{"ns":"a","tn":"River Map"},"2":{"ns":"group","tn":"river folio"},"3":{"ns":"a","tn":"$rawKey"}}}');
     } else if (text == 'plate') {
       request.response.statusCode = HttpStatus.serviceUnavailable;
     }
@@ -286,6 +330,37 @@ Future<void> _searchWithSuggestions(_Window w) async {
   expect(row('artist', 'river map'), findsOneWidget);
   expect(find.descendant(of: row('artist', 'river map'), matching: find.text('~河图', findRichText: true)), findsOneWidget);
   expect(row('group', 'river map'), findsOneWidget);
+  expect(find.descendant(of: row('artist', 'river map'), matching: find.byTooltip('originalSearchTag'.tr)), findsNothing);
+  final originalTag = find.descendant(of: row('artist', rawKey.toLowerCase()), matching: find.byTooltip('originalSearchTag'.tr));
+  await t.ensureVisible(originalTag);
+  await w.click(originalTag);
+  final editorLink = find.text('openTagTranslationEditor'.tr);
+  await pumpUntil(t, () => editorLink.evaluate().isNotEmpty);
+  expect(opened, isEmpty);
+  String? copied;
+  final messenger = t.binding.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+    if (call.method == 'Clipboard.setData') {
+      copied = call.arguments['text'] as String;
+    }
+    return null;
+  });
+  addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+  final copy = find.text('copyOriginalTagKey'.tr);
+  await t.ensureVisible(copy);
+  await w.click(copy);
+  expect(copied, rawKey);
+  expect(opened, isEmpty);
+  await t.ensureVisible(editorLink);
+  await pumpUntil(t, () => editorLink.hitTestable().evaluate().isNotEmpty);
+  await w.click(editorLink);
+  await pumpUntil(t, () => opened.isNotEmpty);
+  final url = opened.single;
+  expect((url.origin, url.path, url.fragment), ('https://ehtt.vercel.app', '/edit/artist/*new', ''));
+  expect(url.queryParameters, {'namespace': 'artist', 'raw': rawKey});
+  await t.ensureVisible(originalTag);
+  await w.click(originalTag);
+  expect(t.widget<EditableText>(w.input).controller.text, draft);
   await t.ensureVisible(row('group', 'river folio'));
   await w.click(row('group', 'river folio'));
   final editor = t.widget<EditableText>(w.input).controller;
@@ -464,11 +539,32 @@ Future<void> _searchWithTags(_Window w) async {
   final remaining = '$_manual $tail';
   expect(t.widget<TextField>(keyword).controller!.value, TextEditingValue(text: remaining, selection: const TextSelection.collapsed(offset: _manual.length + 1)));
   expect(w.site.requests, hasLength(firstRequestCount));
+  final ai = find.byKey(const ValueKey('macos-exclude-ai-generated'));
+  await t.ensureVisible(ai);
+  await w.click(ai);
+  expect(t.widget<SwitchListTile>(ai).value, isTrue);
+  await w.click(ai);
+  expect(t.widget<SwitchListTile>(ai).value, isFalse);
+  expect(t.widget<TextField>(keyword).controller!.text, remaining);
+  final manualExclusion = '$remaining  -O:ai_generated\$';
+  await t.enterText(keyword, manualExclusion);
+  await w.frames();
+  expect(t.widget<SwitchListTile>(ai).value, isTrue);
+  expect(t.widget<SwitchListTile>(ai).onChanged, isNull);
+  expect(t.widget<TextField>(keyword).controller!.text, manualExclusion);
+  await t.enterText(keyword, remaining);
+  await w.frames();
+  expect(t.widget<SwitchListTile>(ai).onChanged, isNotNull);
+  await Scrollable.ensureVisible(t.element(ai), alignment: .5);
+  await t.pump();
+  await w.click(ai);
+  expect(t.widget<SwitchListTile>(ai).value, isTrue);
   await w.click(confirm);
   await results(2);
   final suggested = typedOperator + r'artist:"river view$"';
-  final original = '$remaining $_selectedTerms $suggested';
-  final edited = '$remaining $_editedTerms $suggested';
+  const exclusion = r'-other:"ai generated$"';
+  final original = '$remaining $_selectedTerms $suggested $exclusion';
+  final edited = '$remaining $_editedTerms $suggested $exclusion';
   expect(w.requests.last['f_search'], original);
   expect(w.wide ? find.text('-${'artist'.tr}:paper 52') : find.textContaining(r'-artist:"paper 52$"'), findsWidgets);
 
@@ -556,6 +652,16 @@ Future<void> _searchWithTags(_Window w) async {
   expect(w.logic.state.galleries.first, same(firstGallery));
   expect(w.logic.state.nextGid, cursor);
   expect(w.site.requests, hasLength(beforeShortcut));
+  await w.click(filter);
+  await Scrollable.ensureVisible(t.element(ai), alignment: .5);
+  await w.frames();
+  expect(t.widget<SwitchListTile>(ai).value, isTrue);
+  await w.click(ai.hitTestable());
+  await w.click(confirm);
+  await results(10);
+  expect(w.requests.last['f_search'], '$remaining $_editedTerms $suggested');
+  expect(w.logic.state.searchConfig.keyword, remaining);
+  expect(quickSearchService.quickSearchConfigs[name]!.toQueryParameters()['f_search'], edited);
   expect(await pumpOperation(t, localConfigService.readSnapshot(configKey: ConfigEnum.quickSearch)), saved);
   expect(t.takeException(), isNull);
 }

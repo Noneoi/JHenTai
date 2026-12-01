@@ -381,14 +381,12 @@ class MacosTagSuggestionsController extends ChangeNotifier {
   }
 }
 
-// Partial quoted terms retain their UTF-16 offsets in the editor.
-final _searchTerms = RegExp(r'(?:"[^"]*"?|[^\s"])+');
 final _tagText = RegExp(r'[\p{L}\p{N}]', unicode: true);
 
 bool _hasTagText(String query) => _tagText.hasMatch(query.substring(query.indexOf(':') + 1));
 
 _SiteTerm? _siteTerm(String text) {
-  final term = _searchTerms.allMatches(text).lastOrNull;
+  final term = searchTerms.allMatches(text).lastOrNull;
   if (term == null || term.end != text.length) {
     return null;
   }
@@ -418,7 +416,7 @@ _Input? _activeInput(TextEditingValue value) {
   if (term == null && caret != text.length) {
     return null;
   }
-  final replaceEnd = caret != text.length && term != null ? _searchTerms.matchAsPrefix(text, term.start)?.end ?? caret : caret;
+  final replaceEnd = caret != text.length && term != null ? searchTerms.matchAsPrefix(text, term.start)?.end ?? caret : caret;
   return (text: text, query: query, replaceEnd: replaceEnd, term: term);
 }
 

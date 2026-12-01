@@ -33,8 +33,9 @@ class EHSearchConfigDialog extends StatefulWidget {
   final EHSearchConfigDialogType type;
   final String? quickSearchName;
   final SearchConfig? searchConfig;
+  final bool currentSearch;
 
-  const EHSearchConfigDialog({Key? key, required this.type, this.quickSearchName, this.searchConfig}) : super(key: key);
+  const EHSearchConfigDialog({Key? key, required this.type, this.quickSearchName, this.searchConfig, this.currentSearch = false}) : super(key: key);
 
   @override
   _EHSearchConfigDialogState createState() => _EHSearchConfigDialogState();
@@ -359,11 +360,38 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
           Wrap(
             spacing: 4,
             runSpacing: 2,
-            children: [for (int i = 0; i < tags.length; i++) _tagChip(tags[i], i)],
+            children: [
+              for (int i = 0; i < tags.length; i++)
+                if (!_showsAiSwitch || !tags[i].isAiExclusionShortcut) _tagChip(tags[i], i),
+            ],
           ),
+        if (_showsAiSwitch) TextFieldTapRegion(groupId: _keywordController, child: _aiExclusionSwitch()),
       ],
     );
   }
+
+  bool get _showsAiSwitch => widget.currentSearch || widget.type != EHSearchConfigDialogType.filter;
+
+  Widget _aiExclusionSwitch() => ValueListenableBuilder<TextEditingValue>(
+        valueListenable: _keywordController,
+        builder: (context, _, __) {
+          final handwritten = searchConfig.hasHandwrittenAiExclusion;
+          return SwitchListTile(
+            key: const ValueKey('macos-exclude-ai-generated'),
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: Text('excludeAiGenerated'.tr),
+            subtitle: Text((handwritten ? 'handwrittenAiExclusion' : 'excludeAiGeneratedHint').tr),
+            value: handwritten || searchConfig.hasStructuredAiExclusion,
+            onChanged: handwritten
+                ? null
+                : (value) {
+                    hideSuggestions();
+                    setState(() => searchConfig.setAiExclusion(value));
+                  },
+          );
+        },
+      );
 
   String _conditionLabel(SearchTagOperator op) {
     final label = switch (op) {
@@ -902,7 +930,12 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
     if (searchConfig.keyword?.isNotEmpty ?? false) {
       return;
     }
-    if (searchConfig.tags?.isEmpty ?? true) {
+    final tags = searchConfig.tags;
+    if (tags == null || tags.isEmpty) {
+      return;
+    }
+    final index = UIConfig.isMacOS && _showsAiSwitch ? tags.lastIndexWhere((tag) => !tag.isAiExclusionShortcut) : tags.length - 1;
+    if (index < 0) {
       return;
     }
     if (!isDoubleBackspace) {
@@ -910,7 +943,7 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
       return;
     }
     isDoubleBackspace = false;
-    setState(() => searchConfig.tags!.removeLast());
+    setState(() => tags.removeAt(index));
   }
 
   bool get _composing => _keywordController.value.isComposingRangeValid && !_keywordController.value.composing.isCollapsed;
@@ -1031,16 +1064,12 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
 
   void checkAndBack() {
     hideSuggestions();
-    if (widget.type == EHSearchConfigDialogType.filter) {
-      backRoute(result: {'searchConfig': searchConfig, 'quickSearchName': quickSearchName});
-      return;
-    }
-
-    if (quickSearchName?.isEmpty ?? true) {
+    if (widget.type != EHSearchConfigDialogType.filter && (quickSearchName?.isEmpty ?? true)) {
       toast('pleaseInputValidName'.tr);
       return;
     }
 
+    searchConfig.commitTagConditions();
     backRoute(result: {'searchConfig': searchConfig, 'quickSearchName': quickSearchName});
   }
 }

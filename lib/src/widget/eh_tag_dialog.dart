@@ -6,6 +6,7 @@ import '../database/database.dart';
 import '../model/gallery_tag.dart';
 import 'eh_tag_dialog_shared.dart';
 import 'local_tag_subscription_button.dart';
+import 'tag_translation_actions.dart';
 
 /// Centered tag dialog for desktop / wide screens.
 class EHTagDialog extends StatefulWidget {
@@ -80,6 +81,7 @@ class _EHTagDialogState extends State<EHTagDialog> with EHTagVoteLogicMixin<EHTa
               Flexible(
                 child: SingleChildScrollView(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                    TagTranslationActions(key: ValueKey((tagData.namespace, tagData.key)), tag: tagData),
                     LocalTagSubscriptionButton(tag: tagData),
                     _buildSiteActions(),
                   ]),

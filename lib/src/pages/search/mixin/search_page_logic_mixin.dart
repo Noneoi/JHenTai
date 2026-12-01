@@ -62,6 +62,9 @@ mixin SearchPageLogicMixin on BasePageLogic {
   bool get useSearchConfig => true;
 
   @override
+  bool get editsCurrentSearch => true;
+
+  @override
   String get searchConfigKey => searchPageConfigKey;
   static const searchPageConfigKey = 'search';
 
@@ -791,6 +794,7 @@ mixin SearchPageLogicMixin on BasePageLogic {
 
   void _prepareSearchResults({required bool recordHistory}) {
     clearMacosTagSuggestions();
+    state.searchConfig.commitTagConditions();
     state.hasSearched = true;
     if (state.bodyType == SearchPageBodyType.suggestionAndHistory) {
       toggleBodyType();

@@ -267,11 +267,59 @@ class SearchConfig {
   }
 
   String computeFullKeywords() {
-    return '${keyword ?? ''} ${computeTagKeywords(withTranslation: false, separator: ' ')}'.trim();
+    final text = StringBuffer(keyword ?? '');
+    var prependShortcut = false;
+    for (final tag in _submittedTags ?? const <TagData>[]) {
+      // Appending inside an unfinished phrase would change the user's text and swallow the exclusion.
+      if (tag.isAiExclusionShortcut && hasUnclosedSearchQuote(text.toString())) {
+        prependShortcut = true;
+      } else {
+        text.write(' ${tag.toSearchKeyword()}');
+      }
+    }
+    final query = text.toString().trim();
+    return prependShortcut ? '${aiGeneratedExclusion.toSearchKeyword()} $query' : query;
   }
 
   String computeTagKeywords({required bool withTranslation, required String separator}) {
-    return tags?.map((tag) => tag.toSearchKeyword(withTranslation: withTranslation)).join(separator) ?? '';
+    return _submittedTags?.map((tag) => tag.toSearchKeyword(withTranslation: withTranslation)).join(separator) ?? '';
+  }
+
+  bool get hasHandwrittenAiExclusion {
+    final rawTags = tags?.where((tag) => tag.namespace.isEmpty);
+    final text = keyword ?? '';
+    if (rawTags == null || rawTags.isEmpty) {
+      return containsHandwrittenAiExclusion(text);
+    }
+    return containsHandwrittenAiExclusion([text, ...rawTags.map((tag) => tag.key)].join(' '));
+  }
+
+  bool get hasStructuredAiExclusion => tags?.any((tag) => tag.isAiExclusion) ?? false;
+
+  void setAiExclusion(bool enabled) {
+    if (hasHandwrittenAiExclusion || enabled == hasStructuredAiExclusion) {
+      return;
+    }
+    tags = enabled ? [...?tags, aiGeneratedExclusion] : tags?.where((tag) => !tag.isAiExclusion).toList();
+  }
+
+  // A later handwritten exclusion owns the term, including in snapshots read by older clients.
+  // Leave imported terms alone when the shortcut never added anything to this query.
+  Iterable<TagData>? get _submittedTags {
+    final list = tags;
+    if (list == null || !list.any((tag) => tag.isAiExclusionShortcut)) {
+      return list;
+    }
+    final userTags = list.where((tag) => !tag.isAiExclusionShortcut);
+    return hasHandwrittenAiExclusion || userTags.any((tag) => tag.isAiExclusion) ? userTags : list;
+  }
+
+  /// When a query is accepted, keep the same owner in memory and in its saved snapshot.
+  void commitTagConditions() {
+    final submitted = _submittedTags;
+    if (submitted != null && !identical(submitted, tags)) {
+      tags = submitted.toList();
+    }
   }
 
   int searchTagIndex(TagData tag) {
@@ -379,7 +427,7 @@ class SearchConfig {
       includeAsianPorn: json["includeAsianPorn"],
       includeMisc: json["includeMisc"],
       keyword: json["keyword"],
-      tags: (json["tags"] as List?)?.map((e) => searchTagFromJson(e)).toList(),
+      tags: (json["tags"] as List?)?.cast<Map<String, dynamic>>().map(searchTagFromJson).toList(),
       language: json["language"],
       onlySearchExpungedGalleries: json["searchExpungedGalleries"],
       onlyShowGalleriesWithTorrents: json["onlyShowGalleriesWithTorrents"],
@@ -408,7 +456,7 @@ class SearchConfig {
       "includeAsianPorn": includeAsianPorn,
       "includeMisc": includeMisc,
       "keyword": keyword,
-      "tags": tags?.map((tag) => tag.toSearchTagJson()).toList(),
+      "tags": _submittedTags?.map((tag) => tag.toSearchTagJson()).toList(),
       "language": language,
       "searchExpungedGalleries": onlySearchExpungedGalleries,
       "onlyShowGalleriesWithTorrents": onlyShowGalleriesWithTorrents,
@@ -472,7 +520,7 @@ class SearchConfig {
       disableFilterForUploader: disableFilterForUploader ?? this.disableFilterForUploader,
       disableFilterForTags: disableFilterForTags ?? this.disableFilterForTags,
       searchFavoriteCategoryIndex: searchFavoriteCategoryIndex,
-    );
+    )..commitTagConditions();
   }
 
   @override

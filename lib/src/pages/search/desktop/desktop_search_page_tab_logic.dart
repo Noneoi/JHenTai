@@ -261,7 +261,7 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
     final original = state.searchConfig;
     final input = draftController.text;
     final draft = input == (original.keyword ?? '') ? original : original.copyWith(keyword: input);
-    final result = await Get.dialog<Map<String, dynamic>>(EHSearchConfigDialog(searchConfig: draft, type: searchConfigDialogType));
+    final result = await Get.dialog<Map<String, dynamic>>(EHSearchConfigDialog(searchConfig: draft, type: searchConfigDialogType, currentSearch: true));
     if (result == null || isClosed || !identical(original, state.searchConfig)) {
       return;
     }

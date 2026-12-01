@@ -49,6 +49,8 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
 
   bool get useSearchConfig;
 
+  bool get editsCurrentSearch => false;
+
   /// Search and personal favorites can own a selection of the currently loaded rows on macOS.
   bool get supportsGallerySelection => false;
   late final gallerySelectionEpoch = ValueNotifier(0);
@@ -523,7 +525,7 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
 
     final original = state.searchConfig;
     Map<String, dynamic>? result = await Get.dialog(
-      EHSearchConfigDialog(searchConfig: original, type: searchConfigDialogType),
+      EHSearchConfigDialog(searchConfig: original, type: searchConfigDialogType, currentSearch: editsCurrentSearch),
     );
 
     if (result == null || (supportsGallerySelection && (isClosed || !identical(original, state.searchConfig)))) {

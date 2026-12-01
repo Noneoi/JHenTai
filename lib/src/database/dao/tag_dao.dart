@@ -4,6 +4,17 @@ import 'package:jhentai/src/database/database.dart';
 typedef TagLibraryPage = ({List<TagData> tags, String? nextKey});
 
 class TagDao {
+  /// Check the installed table and this tag in the same SQLite snapshot.
+  /// An empty/replaced library must never make every site tag look untranslated.
+  static Selectable<bool> missingTranslation(String namespace, String key) => appDb.customSelect(
+        '''
+        SELECT EXISTS (SELECT 1 FROM tag WHERE namespace > '' AND namespace <> 'rows')
+           AND NOT EXISTS (SELECT 1 FROM tag WHERE namespace = ? AND _key = ? COLLATE NOCASE AND trim(tagName) <> '') AS missing
+        ''',
+        variables: [Variable.withString(namespace), Variable.withString(key)],
+        readsFrom: {appDb.tag},
+      ).map((row) => row.read<bool>('missing'));
+
   static Future<List<String>> browseNamespaces() async {
     final table = appDb.tag;
     final query = appDb.selectOnly(table, distinct: true)

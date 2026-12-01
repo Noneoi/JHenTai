@@ -6,6 +6,7 @@ import '../../model/search_tag.dart';
 import '../../service/tag_translation_service.dart';
 import '../../setting/preference_setting.dart';
 import '../../widget/search_tag_highlight.dart';
+import '../../widget/tag_translation_actions.dart';
 import 'search_tag_suggestions.dart';
 
 /// Desktop text fields may select all on focus. Finish that change before placing the caret.
@@ -35,6 +36,7 @@ class MacosTagSuggestionList extends StatefulWidget {
 
 class _MacosTagSuggestionListState extends State<MacosTagSuggestionList> {
   bool _choosingNamespace = false;
+  TagAutoCompletionMatch? _inspectedTag;
   final _actionsKey = GlobalKey();
 
   @override
@@ -152,7 +154,9 @@ class _MacosTagSuggestionListState extends State<MacosTagSuggestionList> {
     final subtitle = theme.textTheme.bodySmall;
     final highlight = theme.colorScheme.primary;
     final local = row.source == TagSuggestionSource.local;
-    return ListTile(
+    final canInspect = tag.tagName?.trim().isNotEmpty != true && TagTranslationActions.canInspect(tag);
+    final inspecting = canInspect && _inspectedTag == match;
+    final tile = ListTile(
       key: ValueKey('macos-search-tag-${identity.namespace}:${identity.key}'),
       focusNode: firstMatchFocus,
       dense: true,
@@ -165,7 +169,31 @@ class _MacosTagSuggestionListState extends State<MacosTagSuggestionList> {
       subtitle: tag.tagName?.isNotEmpty == true
           ? highlightTranslatedTag(context, match, subtitle, subtitle?.copyWith(color: highlight, fontWeight: FontWeight.bold), singleLine: true)
           : null,
+      trailing: canInspect
+          ? IconButton(
+              tooltip: 'originalSearchTag'.tr,
+              icon: const Icon(Icons.info_outline, size: 18),
+              isSelected: inspecting,
+              onPressed: () => setState(() => _inspectedTag = inspecting ? null : match),
+            )
+          : null,
       onTap: () => widget.onSelect(match),
+    );
+    if (!canInspect) {
+      return tile;
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        tile,
+        if (inspecting) ...[
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: SelectableText(tag.key),
+          ),
+          TagTranslationActions(key: ValueKey(tag.libraryIdentity), tag: tag),
+        ],
+      ],
     );
   }
 }

@@ -19,6 +19,18 @@ enum SearchTagOperator {
 
 typedef SearchTagIdentity = ({String namespace, String key});
 
+final aiGeneratedExclusion = const TagData(namespace: 'other', key: 'ai generated').withSearchOperator(SearchTagOperator.exclude);
+
+// A quote can start after a namespace. Keep quoted phrases (including unfinished ones) together.
+final searchTerms = RegExp(r'(?:"(?:\\.|[^"\\])*"?|[^\s"])+');
+final _exactAiExclusion = RegExp(r'^,*-(?:o|other):(?:ai_generated\$|"ai[ _]generated\$"|"ai[ _]generated"\$),*$', caseSensitive: false);
+final _quotedCharacter = RegExp(r'\\.|"');
+
+bool containsHandwrittenAiExclusion(String text) =>
+    text.contains('-') && searchTerms.allMatches(text).any((term) => _exactAiExclusion.hasMatch(term[0]!));
+
+bool hasUnclosedSearchQuote(String text) => _quotedCharacter.allMatches(text).where((match) => match[0] == '"').length.isOdd;
+
 extension SearchTagData on TagData {
   /// The composite SQLite key. Use the original values across library pages.
   SearchTagIdentity get libraryIdentity => (namespace: namespace, key: key);
@@ -44,6 +56,16 @@ extension SearchTagData on TagData {
         _OperatedSearchTag(:final operator) => operator,
         _ => SearchTagOperator.include,
       };
+
+  bool get isAiExclusion {
+    if (searchOperator != SearchTagOperator.exclude) {
+      return false;
+    }
+    final identity = searchIdentity;
+    return identity != null && identity.namespace == 'other' && identity.key.replaceAll('_', ' ') == 'ai generated';
+  }
+
+  bool get isAiExclusionShortcut => identical(this, aiGeneratedExclusion);
 
   String toSearchKeyword({bool withTranslation = false}) {
     if (namespace.isEmpty) {
@@ -75,7 +97,12 @@ extension SearchTagData on TagData {
       ...data,
       'namespace': '',
       '_key': toSearchKeyword(),
-      'searchTagCondition': {'namespace': namespace, '_key': key, 'operator': searchOperator.prefix},
+      'searchTagCondition': {
+        'namespace': namespace,
+        '_key': key,
+        'operator': searchOperator.prefix,
+        if (isAiExclusionShortcut) 'shortcut': 'excludeAiGenerated',
+      },
     };
   }
 }
@@ -105,6 +132,9 @@ TagData searchTagFromJson(Map<String, dynamic> json) {
       final structured = TagData.fromJson({...json, 'namespace': namespace, '_key': key}).withSearchOperator(operator);
       // Preserve the actual query when older software edits the raw term.
       if (tag.key == structured.toSearchKeyword()) {
+        if (json['searchTagCondition']['shortcut'] == 'excludeAiGenerated' && tag.key == aiGeneratedExclusion.toSearchKeyword()) {
+          return aiGeneratedExclusion;
+        }
         return structured;
       }
     }
