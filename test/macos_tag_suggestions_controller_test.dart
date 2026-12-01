@@ -155,6 +155,7 @@ void main() {
     view.setInput(active);
     await _untilChanged(view, () => view.hasMoreLocal);
     expect(view.matches.single.match.tagData.tagName, '河岸');
+    expect(reads.tags, 1); // The explicit ~ starts the active suffix.
     expect(posts, isEmpty);
 
     final lookup = view.lookupSite();
@@ -165,6 +166,8 @@ void main() {
     expect(view.siteStatus, TagSuggestionSiteStatus.complete);
     expect(view.canLookupSite, isFalse);
     expect(posts, [('api.e-hentai.org', 'river sk')]);
+    final readsAfterLookup = reads.tags;
+    expect(readsAfterLookup, 3); // One additional translation batch each for artist and group.
     expect(
       view.matches.map((row) => (row.match.tagData.namespace, row.match.tagData.key, row.match.tagData.tagName, row.source)),
       [
@@ -194,7 +197,7 @@ void main() {
     view.showMoreLocal();
     expect(view.matches.where((row) => row.source == TagSuggestionSource.local).map((row) => row.match.tagData.tagName), ['河岸', '河湾']);
     expect(view.hasMoreLocal, isFalse);
-    expect(reads.tags, 4); // Two suffix searches and two indexed translation batches.
+    expect(reads.tags, readsAfterLookup); // Reuse the local ranking when expanding.
     expect(posts, hasLength(1));
 
     view.setInput(const TextEditingValue(text: '-"offline river"'));
