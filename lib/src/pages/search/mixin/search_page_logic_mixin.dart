@@ -37,7 +37,10 @@ import '../../../setting/eh_setting.dart';
 import '../../../utils/eh_spider_parser.dart';
 import '../../../utils/snack_util.dart';
 import '../../../widget/loading_state_indicator.dart';
+import '../search_tag_suggestions.dart';
 import 'gallery_search_results.dart';
+
+export '../search_tag_suggestions.dart' show fetchOfficialSearchTagSuggestions, fetchSearchTagSuggestions;
 
 typedef SearchPageAnchor = ({int generation, int position, Gallery? gallery});
 typedef _SearchResumeIntent = ({SearchResumePosition position, bool fromStart, int siteRevision});
@@ -64,6 +67,19 @@ mixin SearchPageLogicMixin on BasePageLogic {
   final String suggestionBodyId = 'suggestionBodyId';
   final String galleryBodyId = 'galleryBodyId';
   final String searchFieldId = 'searchFieldId';
+
+  MacosTagSuggestionsController? _macosTagSuggestions;
+
+  MacosTagSuggestionsController get macosTagSuggestions => _macosTagSuggestions ??= MacosTagSuggestionsController(
+        automaticSiteFallback: true,
+        initialLocalLimit: initialMacosTagSuggestionLimit,
+        canPublish: () => !isClosed && _canUseResumePane,
+      );
+
+  @protected
+  int? get initialMacosTagSuggestionLimit => null;
+
+  void clearMacosTagSuggestions() => _macosTagSuggestions?.clear();
 
   GallerySearchResults? _gallerySearch;
   ({SearchConfig config, String url})? _nonGallerySearchSource;
@@ -158,6 +174,7 @@ mixin SearchPageLogicMixin on BasePageLogic {
 
   /// A new linked search can inherit the ordinary filters of this pane.
   void endTemporarySearchFiltersForReplacement() {
+    clearMacosTagSuggestions();
     if (hasTemporarySearchFilters) {
       state.searchConfig = _configuredSearchWithCurrentInput();
       _forgetTemporarySearchFilters();
@@ -447,6 +464,7 @@ mixin SearchPageLogicMixin on BasePageLogic {
   }
 
   void leaveSearchResumePane() {
+    clearMacosTagSuggestions();
     _resumePaneHasDeparted = true;
     if (_pendingResume != null) {
       _cancelSearchResume();
@@ -685,6 +703,7 @@ mixin SearchPageLogicMixin on BasePageLogic {
     leaveGallerySelection();
     _pendingResume = null;
     _resumeSiteWatcher?.dispose();
+    _macosTagSuggestions?.dispose();
     state.searchFieldFocusNode.dispose();
     state.searchInputController?.dispose();
     suggestDebouncing.close();
@@ -736,6 +755,7 @@ mixin SearchPageLogicMixin on BasePageLogic {
   }
 
   void _prepareSearchResults({required bool recordHistory}) {
+    clearMacosTagSuggestions();
     state.hasSearched = true;
     if (state.bodyType == SearchPageBodyType.suggestionAndHistory) {
       toggleBodyType();
@@ -870,7 +890,9 @@ mixin SearchPageLogicMixin on BasePageLogic {
 
     state.inputGalleryUrl = null;
     state.inputGalleryImagePageUrl = null;
-    waitAndSearchTags();
+    if (_macosTagSuggestions == null) {
+      waitAndSearchTags();
+    }
   }
 
   /// search only if there's no timer active (300ms)
@@ -886,12 +908,12 @@ mixin SearchPageLogicMixin on BasePageLogic {
   Future<void> searchTags() async {
     final keyword = state.searchConfig.keyword;
     bool editing() => state.bodyType == SearchPageBodyType.suggestionAndHistory && state.searchFieldFocusNode.hasFocus;
-    if (keyword == null || keyword.isEmpty || (UIConfig.isMacOS && !editing())) {
+    if (keyword == null || keyword.isEmpty || _macosTagSuggestions != null || (UIConfig.isMacOS && !editing())) {
       return;
     }
 
     final matches = await fetchTagSuggestions(keyword);
-    if (isClosed || (UIConfig.isMacOS && (!editing() || state.searchConfig.keyword != keyword))) {
+    if (isClosed || _macosTagSuggestions != null || (UIConfig.isMacOS && (!editing() || state.searchConfig.keyword != keyword))) {
       return;
     }
     state.suggestions = matches;
@@ -1024,6 +1046,9 @@ mixin SearchPageLogicMixin on BasePageLogic {
 
   void toggleBodyType() {
     leaveGallerySelection();
+    if (state.bodyType == SearchPageBodyType.suggestionAndHistory) {
+      clearMacosTagSuggestions();
+    }
     state.bodyType = (state.bodyType == SearchPageBodyType.galleries ? SearchPageBodyType.suggestionAndHistory : SearchPageBodyType.galleries);
     if (state.bodyType == SearchPageBodyType.suggestionAndHistory && _pendingResume != null) {
       leaveSearchResumePane();
@@ -1042,56 +1067,5 @@ mixin SearchPageLogicMixin on BasePageLogic {
     state.enableSearchHistoryTranslation = !state.enableSearchHistoryTranslation;
     await localConfigService.write(configKey: ConfigEnum.enableSearchHistoryTranslation, value: state.enableSearchHistoryTranslation.toString());
     update([suggestionBodyId]);
-  }
-}
-
-Future<List<TagAutoCompletionMatch>> fetchSearchTagSuggestions(String keyword) async {
-  log.info('search for $keyword');
-  if (tagTranslationService.isReady) {
-    return tagTranslationService.searchTags(keyword, limit: 100);
-  }
-
-  return fetchOfficialSearchTagSuggestions(keyword);
-}
-
-// The site accepts partial quoted terms. Keep their spans in the original text.
-final _searchTerms = RegExp(r'(?:"[^"]*"?|[^\s"])+');
-
-Future<List<TagAutoCompletionMatch>> fetchOfficialSearchTagSuggestions(String keyword) async {
-  final term = _searchTerms.allMatches(keyword).lastOrNull;
-  if (term == null || term.end != keyword.length) {
-    return [];
-  }
-  final lastPart = term.group(0)!;
-  final operator = lastPart.startsWith('-') || lastPart.startsWith('~') ? lastPart[0] : null;
-  var effectivePart = lastPart.substring(operator == null ? 0 : 1).replaceAll('"', '');
-  if (effectivePart.endsWith(r'$')) {
-    effectivePart = effectivePart.substring(0, effectivePart.length - 1);
-  }
-  if (effectivePart.isEmpty) {
-    return [];
-  }
-
-  try {
-    final tags = await ehRequest.requestTagSuggestion(effectivePart, EHSpiderParser.tagSuggestion2TagList);
-    return tags
-        .map((tag) => (
-              searchText: keyword,
-              matchStart: term.start,
-              matchEnd: keyword.length,
-              tagData: TagData(namespace: tag.namespace, key: tag.key),
-              operator: operator,
-              score: 0.0,
-              namespaceMatch: tag.namespace.contains(effectivePart)
-                  ? (start: tag.namespace.indexOf(effectivePart), end: tag.namespace.indexOf(effectivePart) + effectivePart.length)
-                  : null,
-              translatedNamespaceMatch: null,
-              keyMatch: tag.key.contains(effectivePart) ? (start: tag.key.indexOf(effectivePart), end: tag.key.indexOf(effectivePart) + effectivePart.length) : null,
-              tagNameMatch: null,
-            ))
-        .toList();
-  } on DioException catch (e) {
-    log.error('Request tag suggestion failed', e);
-    return [];
   }
 }

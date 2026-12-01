@@ -20,6 +20,7 @@ import 'package:retry/retry.dart';
 import '../database/database.dart';
 import '../enum/config_enum.dart';
 import '../model/gallery_tag.dart';
+import '../model/search_tag.dart';
 import 'jh_service.dart';
 import 'log.dart';
 
@@ -228,6 +229,27 @@ class TagTranslationService with JHLifeCircleBeanErrorCatch implements JHLifeCir
     return list.isNotEmpty ? list.first : null;
   }
 
+  /// Looks up original keys in batches when the site finds a different match.
+  Future<Map<SearchTagIdentity, TagData>> findTagTranslations(Set<SearchTagIdentity> identities) async {
+    if (!isReady) {
+      return const {};
+    }
+    final keysByNamespace = <String, List<String>>{};
+    for (final identity in identities) {
+      (keysByNamespace[identity.namespace] ??= []).add(identity.key);
+    }
+    final translations = <SearchTagIdentity, TagData>{};
+    for (final entry in keysByNamespace.entries) {
+      for (final keys in entry.value.slices(500)) {
+        final tags = await TagDao.selectTagsByNamespaceAndKeys(entry.key, keys);
+        for (final tag in tags) {
+          translations[tag.libraryIdentity] = tag;
+        }
+      }
+    }
+    return translations;
+  }
+
   Future<List<String>> browseTagNamespaces() => TagDao.browseNamespaces();
 
   /// Reads the installed library even when displaying translated tags is disabled.
@@ -262,6 +284,7 @@ class TagTranslationService with JHLifeCircleBeanErrorCatch implements JHLifeCir
       String sKey = match.group(2) ?? match.group(3) ?? match.group(5) ?? match.group(6) ?? match.group(0)!;
       return (sNamespace: sNamespace, sKey: sKey.toLowerCase(), matchStart: matchStart);
     }).toList();
+    final seen = searchList.length > 1 ? <SearchTagIdentity>{} : null;
 
     for (int i = 0; i < searchList.length; i++) {
       String searchTextMerged = searchList.sublist(i).map((e) => e.sNamespace != null ? '${e.sNamespace}:${e.sKey}' : e.sKey).join(' ');
@@ -288,7 +311,9 @@ class TagTranslationService with JHLifeCircleBeanErrorCatch implements JHLifeCir
         matches = await _markTagDatasByScore(searchText, searchList[i].matchStart, sNameSpaceMerged, sKeyMerged, tagDatas);
       }
 
-      matches.removeWhere((match) => results.any((result) => result.tagData == match.tagData));
+      if (seen != null) {
+        matches.removeWhere((match) => !seen.add(match.tagData.libraryIdentity));
+      }
       matches.sort((a, b) {
         return b.score.compareTo(a.score);
       });

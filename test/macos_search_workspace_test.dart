@@ -26,6 +26,7 @@ import 'package:jhentai/src/model/gallery_page.dart';
 import 'package:jhentai/src/model/gallery_url.dart';
 import 'package:jhentai/src/model/jh_layout.dart';
 import 'package:jhentai/src/model/search_config.dart';
+import 'package:jhentai/src/model/search_resume_position.dart';
 import 'package:jhentai/src/network/eh_request.dart';
 import 'package:jhentai/src/pages/home_page.dart' show right;
 import 'package:jhentai/src/pages/search/desktop/desktop_search_page.dart';
@@ -1271,7 +1272,7 @@ class _GalleryRequests extends EHRequest {
   }
 
   @override
-  Future<T> requestTagSuggestion<T>(String keyword, HtmlParser<T> parser) async {
+  Future<T> requestTagSuggestion<T>(String keyword, HtmlParser<T> parser, {SearchResumeSite? searchSite, bool allowRedirects = true}) async {
     requestedTags.add(keyword);
     final pending = pendingTags[keyword];
     if (pending != null) {

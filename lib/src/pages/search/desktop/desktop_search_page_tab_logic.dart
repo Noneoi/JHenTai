@@ -52,8 +52,16 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
   DesktopSearchPageTabLogic(this.newSearchArgument, this.loadImmediately, {this.savedSearchName}) {
     if (usesMacosSearchWorkspace) {
       state.bodyType = SearchPageBodyType.galleries;
+      suggestionsOpen.addListener(() {
+        if (!suggestionsOpen.value) {
+          clearMacosTagSuggestions();
+        }
+      });
     }
   }
+
+  @override
+  int get initialMacosTagSuggestionLimit => 3;
 
   @override
   Future<void> onReady() => initialQueryReady;

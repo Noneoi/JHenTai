@@ -271,16 +271,18 @@ class SearchConfig {
   bool applySearchTagSuggestion({
     required String searchText,
     required int matchStart,
+    int? matchEnd,
     required TagData tag,
     String? operatorPrefix,
     SearchTagOperator defaultOperator = SearchTagOperator.include,
   }) {
-    if (keyword != searchText || matchStart < 0 || matchStart >= searchText.length || tag.searchIdentity == null) {
+    final end = matchEnd ?? searchText.length;
+    if (keyword != searchText || matchStart < 0 || matchStart >= end || end > searchText.length || tag.searchIdentity == null) {
       return false;
     }
     final typed = SearchTagOperator.fromPrefix(operatorPrefix);
     setSearchTag(tag, typed == SearchTagOperator.include ? defaultOperator : typed);
-    keyword = searchText.substring(0, matchStart);
+    keyword = searchText.replaceRange(matchStart, end, '');
     return true;
   }
 

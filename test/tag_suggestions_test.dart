@@ -5,6 +5,7 @@ import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jhentai/src/database/database.dart';
 import 'package:jhentai/src/model/search_config.dart';
+import 'package:jhentai/src/model/search_resume_position.dart';
 import 'package:jhentai/src/model/search_tag.dart';
 import 'package:jhentai/src/network/eh_request.dart';
 import 'package:jhentai/src/pages/search/mixin/search_page_logic_mixin.dart';
@@ -142,7 +143,7 @@ class _Suggestions extends EHRequest {
   final words = <String>[];
 
   @override
-  Future<T> requestTagSuggestion<T>(String keyword, HtmlParser<T> parser) async {
+  Future<T> requestTagSuggestion<T>(String keyword, HtmlParser<T> parser, {SearchResumeSite? searchSite, bool allowRedirects = true}) async {
     words.add(keyword);
     return parser(Headers(), '{"tags":{"1":{"ns":"artist","tn":"river sketch"}}}');
   }
