@@ -306,7 +306,8 @@ void main() {
 
   testWidgets('editing above scrolled results keeps the page and paginates the submitted query', (tester) async {
     requests.hasNextPage = true;
-    await searchHistoryService.applyBeanConfig(jsonEncode(['watercolor']));
+    await localConfigService.write(configKey: ConfigEnum.searchHistory, value: jsonEncode(['watercolor']));
+    await searchHistoryService.refreshBean();
     await _pumpWorkspace(tester);
     expect(_control('close-tab-0'), findsNothing);
     expect(requests.pages, isEmpty);
@@ -380,7 +381,7 @@ void main() {
       pageAtLeast: 20,
       pageAtMost: 80,
     );
-    quickSearchService.applyBeanConfig(jsonEncode({'River archive': original}));
+    await _seedQuickSearch({'River archive': original});
     await _pumpWorkspace(tester, width: 530, brightness: Brightness.dark);
     await _tap(tester, 'input');
     await _tap(tester, 'saved-River archive');
@@ -408,7 +409,7 @@ void main() {
 
   testWidgets('saving a draft and reopening it reuses a clean tab and preserves an edited one', (tester) async {
     final original = SearchConfig(keyword: 'atlas', tags: [const TagData(namespace: 'artist', key: 'river')], pageAtLeast: 20);
-    quickSearchService.applyBeanConfig(jsonEncode({'Original': original}));
+    await _seedQuickSearch({'Original': original});
     await _pumpWorkspace(tester);
     await _tap(tester, 'input');
     await _tap(tester, 'saved-Original');
@@ -463,7 +464,7 @@ void main() {
 
   testWidgets('tag completion, pasted URLs and the existing search tools are reachable', (tester) async {
     final routes = <RouteSettings>[];
-    quickSearchService.applyBeanConfig(jsonEncode({'Sketches': SearchConfig(keyword: 'sketch', language: 'chinese')}));
+    await _seedQuickSearch({'Sketches': SearchConfig(keyword: 'sketch', language: 'chinese')});
     await _pumpWorkspace(tester, width: 1200, routes: routes);
     await tester.enterText(_control('input'), 'riv');
     await tester.pump();
@@ -516,7 +517,7 @@ void main() {
 
   testWidgets('the publish menu traverses filtered HTML results from Last to the newest page and back', (tester) async {
     final config = SearchConfig.nonHOnly(keyword: 'atlas', minimumRating: 4);
-    quickSearchService.applyBeanConfig(jsonEncode({'Atlas': config}));
+    await _seedQuickSearch({'Atlas': config});
     requests.html = _datedPage;
     await _pumpWorkspace(tester);
     await _tap(tester, 'input');
@@ -621,7 +622,7 @@ void main() {
         return '${day.toIso8601String().substring(0, 10)} 12:${time[1]}';
       });
     };
-    quickSearchService.applyBeanConfig(jsonEncode({'Atlas': SearchConfig.nonHOnly(keyword: 'atlas', minimumRating: 4)}));
+    await _seedQuickSearch({'Atlas': SearchConfig.nonHOnly(keyword: 'atlas', minimumRating: 4)});
     await _pumpWorkspace(tester);
     await _tap(tester, 'input');
     await _tap(tester, 'saved-Atlas');
@@ -794,7 +795,7 @@ void main() {
 
   testWidgets('opposite publish orders save and reopen as two different named searches', (tester) async {
     final legacy = SearchConfig(keyword: 'atlas', language: 'chinese').toJson()..remove('publishDateOrder');
-    quickSearchService.applyBeanConfig(jsonEncode({'Original': legacy}));
+    await _seedQuickSearch({'Original': legacy});
     requests.html = _datedPage;
     await _pumpWorkspace(tester);
     await _tap(tester, 'input');
@@ -804,8 +805,7 @@ void main() {
     await _selectOrder(tester, 'oldest');
     final oldestTab = tabs.currentTabLogic;
     await _save(tester, 'From the start');
-    final persisted = await localConfigService.read(configKey: ConfigEnum.quickSearch);
-    quickSearchService.applyBeanConfig(persisted!);
+    await quickSearchService.refreshBean();
     expect(quickSearchService.quickSearchConfigs['Original']!.publishDateOrder, PublishDateOrder.newestFirst);
     expect(quickSearchService.quickSearchConfigs['From the start']!.publishDateOrder, PublishDateOrder.oldestFirst);
     await tester.pump(const Duration(seconds: 3));
@@ -863,9 +863,9 @@ void main() {
   testWidgets('saved non-gallery searches keep their original order and pagination', (tester) async {
     requests.html = _datedPage;
     final types = [SearchType.popular, SearchType.favorite, SearchType.watched];
-    quickSearchService.applyBeanConfig(jsonEncode({
+    await _seedQuickSearch({
       for (final type in types) type.name: SearchConfig(keyword: 'atlas', searchType: type, publishDateOrder: PublishDateOrder.oldestFirst),
-    }));
+    });
     await _pumpWorkspace(tester);
     for (final type in types) {
       final reads = requests.pages.length;
@@ -939,7 +939,7 @@ void main() {
   }, variant: macOS);
 
   testWidgets('a failed image search cannot replace an unfiltered saved search', (tester) async {
-    quickSearchService.applyBeanConfig(jsonEncode({'Atlas': SearchConfig(keyword: 'atlas'), 'Everything': SearchConfig()}));
+    await _seedQuickSearch({'Atlas': SearchConfig(keyword: 'atlas'), 'Everything': SearchConfig()});
     await _pumpWorkspace(tester);
     await _tap(tester, 'input');
     await _tap(tester, 'saved-Atlas');
@@ -962,7 +962,7 @@ void main() {
 
   testWidgets('an equivalent inline query reuses its results and restores the saved structured language', (tester) async {
     final saved = SearchConfig(keyword: 'atlas', language: 'chinese');
-    quickSearchService.applyBeanConfig(jsonEncode({'Chinese atlas': saved}));
+    await _seedQuickSearch({'Chinese atlas': saved});
     await _pumpWorkspace(tester);
     await tester.enterText(_control('input'), 'atlas language:"chinese"');
     await _tap(tester, 'submit');
@@ -984,7 +984,7 @@ void main() {
   testWidgets('the full filter discards stale suggestions and removes a hidden tag at 320 pixels', (tester) async {
     final tags = ['A', 'B', 'C', 'D'].map((key) => TagData(namespace: 'artist', key: key)).toList();
     final saved = SearchConfig(keyword: 'atlas', tags: tags, pageAtLeast: 20, pageAtMost: 80);
-    quickSearchService.applyBeanConfig(jsonEncode({'Artists': saved}));
+    await _seedQuickSearch({'Artists': saved});
     await _pumpWorkspace(tester, width: 320);
     await _tap(tester, 'input');
     await _tap(tester, 'saved-Artists');
@@ -1030,7 +1030,7 @@ void main() {
   }, variant: macOS);
 
   testWidgets('an empty saved search gets real results after a date jump or an unfinished image search', (tester) async {
-    quickSearchService.applyBeanConfig(jsonEncode({'Everything': SearchConfig()}));
+    await _seedQuickSearch({'Everything': SearchConfig()});
     await _pumpWorkspace(tester);
     final tabs = Get.find<DesktopSearchPageLogic>();
     await _tap(tester, 'input');
@@ -1275,16 +1275,41 @@ class _GalleryRequests extends EHRequest {
   }
 }
 
+Future<void> _seedQuickSearch(Map<String, Object> entries) async {
+  await localConfigService.write(configKey: ConfigEnum.quickSearch, value: jsonEncode(entries));
+  await quickSearchService.refreshBean();
+}
+
 class _MemoryConfig extends LocalConfigService {
-  final _values = <(ConfigEnum, String), String>{};
+  final _values = <(ConfigEnum, String), LocalConfigSnapshot>{};
+  int _revision = 0;
 
   @override
-  Future<String?> read({required ConfigEnum configKey, String subConfigKey = ''}) async => _values[(configKey, subConfigKey)];
+  Future<LocalConfigSnapshot?> readSnapshot({required ConfigEnum configKey, String subConfigKey = ''}) async => _values[(configKey, subConfigKey)];
 
   @override
   Future<int> write({required ConfigEnum configKey, String subConfigKey = '', required String value}) async {
-    _values[(configKey, subConfigKey)] = value;
+    _values[(configKey, subConfigKey)] = (value: value, utime: (++_revision).toString());
     return 1;
+  }
+
+  @override
+  Future<LocalConfigSnapshot?> replaceSnapshot(ConfigEnum configKey, LocalConfigSnapshot? expected, String value) async {
+    if (_values[(configKey, '')] != expected) {
+      return null;
+    }
+    final next = (value: value, utime: (++_revision).toString());
+    _values[(configKey, '')] = next;
+    return next;
+  }
+
+  @override
+  Future<bool> deleteSnapshot(ConfigEnum configKey, LocalConfigSnapshot expected) async {
+    if (_values[(configKey, '')] != expected) {
+      return false;
+    }
+    _values.remove((configKey, ''));
+    return true;
   }
 }
 

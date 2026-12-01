@@ -7,10 +7,12 @@ import 'package:jhentai/src/widget/loading_state_indicator.dart';
 import '../config/ui_config.dart';
 import '../model/jh_layout.dart';
 import '../model/search_config.dart';
+import '../model/search_resume_position.dart';
 import '../pages/search/desktop/desktop_search_page_logic.dart';
 import '../pages/search/desktop/desktop_search_page_tab_logic.dart';
 import '../pages/search/mobile_v2/search_page_mobile_v2_logic.dart';
 import '../routes/routes.dart';
+import '../setting/eh_setting.dart';
 import '../setting/preference_setting.dart';
 import '../setting/style_setting.dart';
 import '../widget/eh_search_config_dialog.dart';
@@ -95,6 +97,30 @@ Future<void> newSearch({String? keyword, SearchConfig? rewriteSearchConfig, bool
         preventDuplicates: false,
       );
       return;
+    default:
+      return;
+  }
+}
+
+void openSearchResumePosition(SearchResumePosition position) {
+  if (!UIConfig.isMacOS) {
+    return;
+  }
+  switch (styleSetting.actualLayout) {
+    case LayoutMode.desktop:
+      if (!isRouteAtTop(Routes.desktopSearch)) {
+        toRoute(Routes.desktopSearch);
+      }
+      final workspace = Get.find<DesktopSearchPageLogic>();
+      workspace.addNewTab(resumePosition: position);
+      workspace.currentTabLogic.workspaceFocus.requestFocus();
+    case LayoutMode.mobileV2:
+    case LayoutMode.tabletV2:
+      toRoute(
+        Routes.mobileV2Search,
+        arguments: NewSearchArgument(resumePosition: position, resumeSiteRevision: ehSetting.siteRevision),
+        preventDuplicates: false,
+      );
     default:
       return;
   }

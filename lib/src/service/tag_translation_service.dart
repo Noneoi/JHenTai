@@ -1,6 +1,7 @@
 import 'dart:io' as io;
 import 'dart:collection';
 import 'dart:convert';
+import 'package:collection/collection.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:get/get.dart';
@@ -186,6 +187,29 @@ class TagTranslationService with JHLifeCircleBeanErrorCatch implements JHLifeCir
     });
 
     await Future.wait(futures);
+  }
+
+  Future<void> translateTagsInBatchIfNeeded(Iterable<GalleryTag> tags) async {
+    if (!isReady) {
+      return;
+    }
+    final byNamespace = <String, Map<String, List<GalleryTag>>>{};
+    for (final tag in tags) {
+      final data = tag.tagData;
+      final byKey = byNamespace.putIfAbsent(data.namespace, () => {});
+      byKey.putIfAbsent(data.key, () => []).add(tag);
+    }
+    for (final entry in byNamespace.entries) {
+      // Keep each indexed lookup within SQLite's parameter limit.
+      for (final keys in entry.value.keys.slices(500)) {
+        final translated = await TagDao.selectTagsByNamespaceAndKeys(entry.key, keys);
+        for (final data in translated) {
+          for (final tag in entry.value[data.key]!) {
+            tag.tagData = data;
+          }
+        }
+      }
+    }
   }
 
   Future<List<TagData>> translateTagDatasIfNeeded(List<TagData> tags) async {

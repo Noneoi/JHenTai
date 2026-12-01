@@ -4,12 +4,14 @@ import 'package:flutter/cupertino.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/extension/get_logic_extension.dart';
 import 'package:jhentai/src/model/search_config.dart';
+import 'package:jhentai/src/model/search_resume_position.dart';
 import 'package:jhentai/src/pages/search/desktop/desktop_search_page_state.dart';
 import 'package:jhentai/src/pages/search/mixin/new_search_argument.dart';
 
 import '../../../config/ui_config.dart';
 import '../../../mixin/scroll_to_top_logic_mixin.dart';
 import '../../../mixin/scroll_to_top_state_mixin.dart';
+import '../../../setting/eh_setting.dart';
 import '../../../setting/preference_setting.dart';
 import '../../../utils/uuid_util.dart';
 import 'desktop_search_page_tab_logic.dart';
@@ -48,9 +50,11 @@ class DesktopSearchPageLogic extends GetxController with Scroll2TopLogicMixin {
     }
 
     if (usesMacosSearchWorkspace) {
+      currentTabLogic.setWorkspaceTabActive(false);
       currentTabLogic.leaveGallerySelection();
       currentTabLogic.dismissSuggestions();
       state.currentTabIndex = index;
+      currentTabLogic.setWorkspaceTabActive(true);
       _showCurrentTab();
       return;
     }
@@ -66,33 +70,44 @@ class DesktopSearchPageLogic extends GetxController with Scroll2TopLogicMixin {
   }
 
   Future<void> openSavedSearch(String name, SearchConfig config) async {
-    final snapshot = config.copyWith();
-    final source = currentTabLogic;
-    source.dismissSuggestions();
-    if (source.initialized) {
-      await source.initialQueryReady;
-    }
-    if (isClosed || source.isClosed) {
+    if (isClosed || currentTabLogic.isClosed) {
       return;
     }
+    final snapshot = config.copyWith();
+    currentTabLogic.dismissSuggestions();
 
     for (final tab in [currentTabLogic, ...state.tabLogics.where((tab) => tab != currentTabLogic)]) {
       if (tab.canReuseFor(snapshot)) {
         tab.restoreSavedSearch(name, snapshot);
         handleTapTab(state.tabLogics.indexOf(tab));
+        tab.workspaceFocus.requestFocus();
         return;
       }
     }
     addNewTab(rewriteSearchConfig: snapshot, savedSearchName: name);
+    currentTabLogic.workspaceFocus.requestFocus();
   }
 
-  void addNewTab({String? keyword, SearchConfig? rewriteSearchConfig, bool loadImmediately = true, String? savedSearchName}) {
+  void addNewTab({
+    String? keyword,
+    SearchConfig? rewriteSearchConfig,
+    bool loadImmediately = true,
+    String? savedSearchName,
+    SearchResumePosition? resumePosition,
+  }) {
     if (usesMacosSearchWorkspace) {
+      currentTabLogic.setWorkspaceTabActive(false);
       currentTabLogic.leaveGallerySelection();
       currentTabLogic.dismissSuggestions();
     }
     DesktopSearchPageTabLogic newTabLogic = DesktopSearchPageTabLogic(
-      NewSearchArgument(keyword: keyword, keywordSearchBehaviour: preferenceSetting.searchBehaviour.value, rewriteSearchConfig: rewriteSearchConfig),
+      NewSearchArgument(
+        keyword: keyword,
+        keywordSearchBehaviour: preferenceSetting.searchBehaviour.value,
+        rewriteSearchConfig: rewriteSearchConfig,
+        resumePosition: resumePosition,
+        resumeSiteRevision: resumePosition == null ? null : ehSetting.siteRevision,
+      ),
       loadImmediately,
       savedSearchName: savedSearchName,
     );
@@ -122,6 +137,7 @@ class DesktopSearchPageLogic extends GetxController with Scroll2TopLogicMixin {
 
     if (usesMacosSearchWorkspace) {
       state.currentTabIndex = index < state.currentTabIndex ? state.currentTabIndex - 1 : min(state.currentTabIndex, state.tabs.length - 1);
+      currentTabLogic.setWorkspaceTabActive(true);
       _showCurrentTab();
       return;
     }

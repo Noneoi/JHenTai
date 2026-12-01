@@ -8,18 +8,20 @@ import 'package:jhentai/src/setting/preference_setting.dart';
 import 'package:jhentai/src/utils/route_util.dart';
 import 'package:jhentai/src/utils/uuid_util.dart';
 
-import '../../../service/quick_search_service.dart';
 import '../../base/base_page.dart';
+import '../../layout/macos_page_scroll.dart';
 import '../mixin/search_page_mixin.dart';
+import '../mixin/new_search_argument.dart';
 import '../mixin/search_page_state_mixin.dart';
 import '../quick_search/quick_search_page.dart';
+import '../search_resume_controls.dart';
 
 class SearchPageMobileV2 extends BasePage<SearchPageMobileV2Logic, SearchPageMobileV2State>
     with SearchPageMixin<SearchPageMobileV2Logic, SearchPageMobileV2State> {
   final String tag = newUUID();
   final GlobalKey<ScaffoldState> scaffoldKey = GlobalKey();
-  SearchPageMobileV2({Key? key}) : super(key: key, showJumpButton: true, showScroll2TopButton: true) {
-    logic = Get.put(SearchPageMobileV2Logic(), tag: tag);
+  SearchPageMobileV2({Key? key, NewSearchArgument? argument}) : super(key: key, showJumpButton: true, showScroll2TopButton: true) {
+    logic = Get.put(SearchPageMobileV2Logic(argument), tag: tag);
     state = logic.state;
   }
 
@@ -34,18 +36,20 @@ class SearchPageMobileV2 extends BasePage<SearchPageMobileV2Logic, SearchPageMob
     return GetBuilder<SearchPageMobileV2Logic>(
       global: false,
       init: logic,
-      builder: (_) => Obx(
-        () => Scaffold(
+      builder: (_) => Obx(() {
+        final page = Scaffold(
           key: scaffoldKey,
           appBar: buildAppBar(context),
           drawerEdgeDragWidth: preferenceSetting.drawerGestureEdgeWidth.value.toDouble(),
-          endDrawer: Drawer(width: 278, child: QuickSearchPage(scrollController: quickSearchService.drawerScrollController)),
+          endDrawer: const Drawer(width: 278, child: QuickSearchPage(inDrawer: true)),
           endDrawerEnableOpenDragGesture: preferenceSetting.enableQuickSearchDrawerGesture.isTrue,
-          body: SafeArea(child: buildBody(context)),
+          // The result tree becomes accessible again when a stacked manager and its drawer close.
+          body: Semantics(container: UIConfig.isMacOS, child: SafeArea(child: buildBody(context))),
           floatingActionButton: buildFloatingActionButton(),
           resizeToAvoidBottomInset: false,
-        ),
-      ),
+        );
+        return UIConfig.isMacOS ? SearchResumePane(logic: logic, child: page) : page;
+      }),
     );
   }
 
@@ -63,7 +67,7 @@ class SearchPageMobileV2 extends BasePage<SearchPageMobileV2Logic, SearchPageMob
       titleSpacing: 0,
       titleTextStyle: Theme.of(context).textTheme.titleLarge?.copyWith(fontSize: 16),
       bottom: PreferredSize(child: buildSearchField(), preferredSize: const Size(double.infinity, UIConfig.mobileV2SearchBarHeight)),
-      actions: buildActionButtons(visualDensity: const VisualDensity(horizontal: -4)),
+      actions: buildActionButtons(context, visualDensity: const VisualDensity(horizontal: -4)),
     );
   }
 
@@ -86,7 +90,18 @@ class SearchPageMobileV2 extends BasePage<SearchPageMobileV2Logic, SearchPageMob
               id: logic.galleryBodyId,
               global: false,
               init: logic,
-              builder: (_) => super.buildBody(context),
+              builder: (_) {
+                final results = super.buildBody(context);
+                return UIConfig.isMacOS && logic.isGalleryQuery
+                    ? MacosPageScroll(
+                        controller: state.scrollController,
+                        route: state.route,
+                        enabled: () => !state.searchFieldFocusNode.hasFocus,
+                        onPageScroll: logic.userScrolledResults,
+                        child: results,
+                      )
+                    : results;
+              },
             ),
           ),
       ],

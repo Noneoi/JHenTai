@@ -70,11 +70,79 @@ class EHSpiderParser {
     return _galleryPageDocument2GalleryPageInfo(parse(data as String));
   }
 
+  static GalleryPageInfo searchCursorPage2GalleryPageInfo(Headers headers, dynamic data) {
+    final document = parse(data as String);
+    _rejectSearchLogin(document);
+    return _galleryPageDocument2GalleryPageInfo(document);
+  }
+
+  static GalleryPageInfo resumeSearchPage2GalleryPageInfo(Headers headers, dynamic data) {
+    final html = data as String;
+    final document = parse(html);
+    _rejectSearchLogin(document);
+    final page = _galleryPageDocument2GalleryPageInfo(document);
+    const fatalMessage = 'Page load has been aborted due to a fatal error';
+    if (page.galleries.isNotEmpty && !html.contains(fatalMessage)) {
+      return page;
+    }
+    final listing = document.querySelector('.itg.gltm, .itg.gltc, .itg.glte, .itg.gld');
+    final emptyNotice = document.querySelectorAll('p, .itg, .searchtext').any((element) => _emptySearchNotice.hasMatch(element.text.trim()));
+    final emptyListing = listing != null && listing.text.trim().isEmpty && document.querySelector('.searchnav') != null;
+    if (page.galleries.isNotEmpty || emptyListing) {
+      listing?.remove();
+    }
+    for (final element in document.querySelectorAll('script, style, template, textarea, select')) {
+      element.remove();
+    }
+    final bodyText = document.body!.text.trim().replaceAll(RegExp(r'\s+'), ' ');
+    final fatalFailure = bodyText.contains(fatalMessage);
+    if (!fatalFailure && (page.galleries.isNotEmpty || emptyNotice || _emptySearchNotice.hasMatch(bodyText))) {
+      return page;
+    }
+    if (_expiredSearchCursor.hasMatch(bodyText)) {
+      throw const SearchCursorExpired();
+    }
+    if (!fatalFailure && emptyListing) {
+      // Some layouts return an empty results table and navigation without the no-hits message.
+      for (final element in document.querySelectorAll('.searchnav, .nosel, a#ufirst, a#uprev, a#unext, a#ulast, a#dfirst, a#dprev, a#dnext, a#dlast')) {
+        element.remove();
+      }
+      if (document.body!.text.trim().isEmpty) {
+        return page;
+      }
+    }
+    throw EHSiteException(type: EHSiteExceptionType.ehServerError, message: 'ehServerError'.tr, shouldPauseAllDownloadTasks: false);
+  }
+
+  static void _rejectSearchLogin(Document document) {
+    if (_isLoginPage(document)) {
+      throw EHSiteException(type: EHSiteExceptionType.internalError, message: 'needLoginToOperate'.tr, shouldPauseAllDownloadTasks: false);
+    }
+  }
+
+  static bool _isLoginPage(Document document) => document.querySelector('input[type="password"], form[name="ipb_login_form"]') != null;
+
+  static final _expiredSearchCursor = RegExp(
+    r'^(?:(?:invalid|expired) (?:(?:search|page) )?cursor|(?:the )?(?:(?:search|page) )?cursor (?:has expired|is expired|is invalid)|'
+    r'(?:the )?(?:search )?page (?:has )?expired)[.!]?$',
+    caseSensitive: false,
+  );
+  static final _emptySearchNotice = RegExp(r'^No hits found[.!]?$', caseSensitive: false);
+
+  static bool isExpiredSearchCursor(String? data, {required bool gone}) {
+    final raw = data?.trim() ?? '';
+    if (gone && (raw.isEmpty || raw == 'Gone' || raw == '410 Gone')) {
+      return true;
+    }
+    final document = parse(raw);
+    return !_isLoginPage(document) && _expiredSearchCursor.hasMatch(document.body!.text.trim().replaceAll(RegExp(r'\s+'), ' '));
+  }
+
   static GalleryPageInfo favoriteGalleryPage2GalleryPageInfo(Headers headers, dynamic data) {
     final document = parse(data as String);
     // A signed-out redirect can return login HTML with status 200 and no cursors.
     if (document.querySelector('.nosel > .fp') == null) {
-      final needsLogin = document.querySelector('input[type="password"], form[name="ipb_login_form"]') != null;
+      final needsLogin = _isLoginPage(document);
       throw EHSiteException(
         type: EHSiteExceptionType.internalError,
         message: (needsLogin ? 'needLoginToOperate' : 'ehServerError').tr,
@@ -188,8 +256,6 @@ class EHSpiderParser {
     );
   }
 
-  static final _galleryPageCursorPattern = RegExp(r'^-*\d[\d-]*$');
-
   static String? _galleryPageDocument2Cursor(Document document, String direction) {
     final parameter = direction == 'last' ? 'prev' : direction;
     for (final link in document.querySelectorAll('a#u$direction[href], a#d$direction[href]')) {
@@ -199,9 +265,9 @@ class EHSpiderParser {
       }
 
       try {
-        final values = uri.queryParametersAll[parameter];
-        if (values != null && values.length == 1 && _galleryPageCursorPattern.hasMatch(values.single)) {
-          return values.single;
+        final cursor = validGalleryPageCursor(uri.queryParametersAll[parameter]?.singleOrNull);
+        if (cursor != null) {
+          return cursor;
         }
       } on FormatException {
         // The other navigation bar may still contain a usable link.

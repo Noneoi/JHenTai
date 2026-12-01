@@ -1,4 +1,5 @@
 import '../../../model/search_config.dart';
+import '../../../model/search_resume_position.dart';
 import '../../../setting/preference_setting.dart';
 
 class NewSearchArgument {
@@ -6,10 +7,14 @@ class NewSearchArgument {
   final SearchBehaviour? keywordSearchBehaviour;
 
   final SearchConfig? rewriteSearchConfig;
+  final SearchResumePosition? resumePosition;
+  final int? resumeSiteRevision;
 
   const NewSearchArgument({
     this.keyword,
     this.keywordSearchBehaviour,
     this.rewriteSearchConfig,
-  }) : assert((keyword != null && keywordSearchBehaviour != null) || rewriteSearchConfig != null);
+    this.resumePosition,
+    this.resumeSiteRevision,
+  }) : assert((keyword != null && keywordSearchBehaviour != null) || rewriteSearchConfig != null || resumePosition != null);
 }

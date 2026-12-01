@@ -26,3 +26,8 @@ enum EHSiteExceptionType {
   internalError,
   ehServerError,
 }
+
+/// The gallery index explicitly rejected a search cursor.
+class SearchCursorExpired implements Exception {
+  const SearchCursorExpired();
+}

@@ -390,7 +390,7 @@ String? siteRateLimitWarning(Object? data, {String? extraExcludedElements}) {
   return warning == null ? null : text.substring(warning.start);
 }
 
-final _warningKeywords = RegExp(r'\b(?:banned|opening\s+pages)\b', caseSensitive: false);
+final _warningKeywords = RegExp(r'\b(?:banned|opening(?:\s|</?[\w-]+[^>]*>)+pages)\b', caseSensitive: false);
 
 DateTime? _parseRetryAfter(String value, DateTime now) {
   if (RegExp(r'^\d+$').hasMatch(value)) {

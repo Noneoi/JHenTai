@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:get/get.dart';
 import 'package:jhentai/src/database/database.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
@@ -11,13 +12,11 @@ import 'package:jhentai/src/extension/dio_exception_extension.dart';
 import 'package:jhentai/src/extension/get_logic_extension.dart';
 import 'package:jhentai/src/model/gallery_image_page_url.dart';
 import 'package:jhentai/src/model/gallery_url.dart';
-import 'package:jhentai/src/model/search_history.dart';
 import 'package:jhentai/src/pages/base/base_page_logic.dart';
 import 'package:jhentai/src/pages/search/mixin/search_page_state_mixin.dart';
 import 'package:jhentai/src/service/search_history_service.dart';
 import 'package:jhentai/src/utils/check_util.dart';
 import 'package:jhentai/src/utils/string_uril.dart';
-import 'package:jhentai/src/utils/toast_util.dart';
 import 'package:throttling/throttling.dart';
 
 import '../../../config/ui_config.dart';
@@ -25,14 +24,21 @@ import '../../../exception/eh_site_exception.dart';
 import '../../../model/gallery.dart';
 import '../../../model/gallery_page.dart';
 import '../../../model/search_config.dart';
+import '../../../model/search_resume_position.dart';
 import '../../../network/eh_request.dart';
+import '../../../service/local_block_rule_service.dart';
 import '../../../service/local_config_service.dart';
-import '../../../service/tag_translation_service.dart';
-import '../../../utils/eh_spider_parser.dart';
 import '../../../service/log.dart';
+import '../../../service/search_resume_service.dart';
+import '../../../service/tag_translation_service.dart';
+import '../../../setting/eh_setting.dart';
+import '../../../utils/eh_spider_parser.dart';
 import '../../../utils/snack_util.dart';
-import '../../../widget/eh_alert_dialog.dart';
 import '../../../widget/loading_state_indicator.dart';
+import 'gallery_search_results.dart';
+
+typedef SearchPageAnchor = ({int generation, int position, Gallery? gallery});
+typedef _SearchResumeIntent = ({SearchResumePosition position, bool fromStart, int siteRevision});
 
 mixin SearchPageLogicMixin on BasePageLogic {
   @override
@@ -57,6 +63,482 @@ mixin SearchPageLogicMixin on BasePageLogic {
   final String galleryBodyId = 'galleryBodyId';
   final String searchFieldId = 'searchFieldId';
 
+  GallerySearchResults? _gallerySearch;
+  _SearchResumeIntent? _resumeIntent;
+  Object? _pendingResume;
+  Worker? _resumeSiteWatcher;
+  bool _resumePaneVisible = true;
+  bool _resumePaneHasDeparted = false;
+  final _searchResumeResult = ValueNotifier<SearchResumeResult?>(null);
+  bool _resumeScrollStarted = false;
+  Object? _pageMove;
+  bool _waitingForPageScroll = false;
+  ({SearchPageAnchor anchor, double offset})? _pageLanding;
+
+  ValueListenable<SearchResumeResult?> get searchResumeResult => _searchResumeResult;
+
+  bool get waitingForResumeScroll => _resumeIntent != null && !_resumeScrollStarted;
+
+  bool get waitingForSearchScroll => waitingForResumeScroll || _waitingForPageScroll;
+
+  void userScrolledResults(bool forward) {
+    if (_pageMove == null && !waitingForSearchScroll) {
+      return;
+    }
+    // A late cursor reply may extend the list, but the reader now owns its position.
+    _pageMove = null;
+    if (forward) {
+      startResultScroll();
+    }
+  }
+
+  void startResultScroll() {
+    if (_pageMove == null && (_waitingForPageScroll || (waitingForResumeScroll && _searchResumeResult.value != null))) {
+      _waitingForPageScroll = false;
+      _resumeScrollStarted = true;
+      // A short page may already have its last card in the cache.
+      updateSafely([bodyId]);
+      final scroll = state.scrollController;
+      if (scroll.positions.length == 1 && scroll.position.extentAfter <= 1) {
+        final load = autoLoadSearchPage;
+        if (load != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) => load());
+        }
+      }
+    }
+  }
+
+  VoidCallback? get autoLoadSearchPage {
+    final cursor = state.nextGid;
+    if (waitingForSearchScroll || cursor == null || state.loadingState != LoadingState.idle) {
+      return null;
+    }
+    final generation = resultGeneration;
+    return () {
+      // A callback scheduled by the old last card can run after a menu selection.
+      if (acceptsResultGeneration(generation) && !waitingForSearchScroll && state.nextGid == cursor && state.loadingState == LoadingState.idle) {
+        loadMore();
+      }
+    };
+  }
+
+  /// Capture the row when the menu opens. Its logical position survives prepends.
+  /// An empty site page can still advertise a cursor. It has no gallery anchor.
+  SearchPageAnchor? get visiblePageAnchor {
+    if (!_canNavigateSearch) {
+      return null;
+    }
+    if (!_gallerySearch!.hasLoadedPages) {
+      if ((state.nextGid == null && state.prevGid == null) || (state.loadingState == LoadingState.error && !_waitingForPageScroll)) {
+        return null;
+      }
+      return (generation: resultGeneration, position: state.firstGalleryIndex, gallery: null);
+    }
+    if (state.scrollController.positions.length != 1) {
+      return null;
+    }
+    final viewport = state.galleryViewport;
+    final landing = _pageLanding;
+    final position = state.scrollController.position;
+    if (!position.hasPixels || !position.hasContentDimensions) {
+      return null;
+    }
+    // At the end of a short page (or in a masonry row), a preceding card
+    // can still peek into view even after aligning the requested page.
+    if (landing != null &&
+        (landing.offset.clamp(position.minScrollExtent, position.maxScrollExtent) - position.pixels).abs() < .01 &&
+        _validPageAnchor(landing.anchor) &&
+        viewport.visibleGalleries.contains(landing.anchor.gallery)) {
+      return landing.anchor;
+    }
+    final row = viewport.firstVisibleRow;
+    return row == null ? null : (generation: resultGeneration, position: state.firstGalleryIndex + row.index, gallery: row.gallery);
+  }
+
+  bool _validPageAnchor(SearchPageAnchor anchor) {
+    if (!acceptsResultGeneration(anchor.generation)) {
+      return false;
+    }
+    final gallery = anchor.gallery;
+    return gallery == null ? _gallerySearch?.hasLoadedPages == false : isLoadedGalleryAt(anchor.position, gallery);
+  }
+
+  bool canMoveSearchPage(SearchPageAnchor? anchor, {required bool forward}) {
+    if (anchor == null || _pageMove != null || state.loadingState == LoadingState.loading || !_canNavigateSearch || !_validPageAnchor(anchor)) {
+      return false;
+    }
+    return _gallerySearch!.pageAt(anchor.position, offset: forward ? 1 : -1) != null || (forward ? state.nextGid : state.prevGid) != null;
+  }
+
+  /// Reveal the first displayed row of the neighboring batch. An unloaded
+  /// neighbor costs exactly one site cursor request, even if it adds no rows.
+  Future<void> moveSearchPage(SearchPageAnchor anchor, {required bool forward, required bool Function() isActive}) async {
+    if (!isActive() || !canMoveSearchPage(anchor, forward: forward)) {
+      return;
+    }
+    final search = _gallerySearch!;
+    LoadedGalleryPage? neighbor() => anchor.gallery == null ? search.firstLoadedPage : search.pageAt(anchor.position, offset: forward ? 1 : -1);
+    final operation = _pageMove = Object();
+    _waitingForPageScroll = true;
+    _resumeScrollStarted = true;
+    bool current() => _pageMove == operation &&
+        identical(search, _gallerySearch) &&
+        acceptsResultGeneration(anchor.generation) &&
+        (anchor.gallery == null || isLoadedGalleryAt(anchor.position, anchor.gallery!)) &&
+        isActive();
+    try {
+      var adjacent = neighbor();
+      if (adjacent == null) {
+        if (forward) {
+          await loadMore();
+        } else {
+          await loadBefore();
+        }
+        adjacent = neighbor();
+      }
+      if (adjacent == null || !current()) {
+        return;
+      }
+      final position = adjacent.firstVisible;
+      final gallery = state.galleries[position - state.firstGalleryIndex];
+      bool targetIsCurrent() => current() && isLoadedGalleryAt(position, gallery);
+      // The new sliver delegate and its childCount must be mounted before seeking.
+      await WidgetsBinding.instance.endOfFrame;
+      if (!targetIsCurrent()) {
+        return;
+      }
+      final landed = await state.galleryViewport.reveal(gallery, index: position - state.firstGalleryIndex, isCurrent: targetIsCurrent);
+      if (landed && targetIsCurrent() && state.scrollController.hasClients) {
+        _pageLanding = (anchor: (generation: anchor.generation, position: position, gallery: gallery), offset: state.scrollController.offset);
+      }
+    } finally {
+      if (_pageMove == operation) {
+        _pageMove = null;
+      }
+    }
+  }
+
+  @override
+  int replaceGalleryResultSource() {
+    _pageMove = null;
+    _pageLanding = null;
+    _waitingForPageScroll = false;
+    return super.replaceGalleryResultSource();
+  }
+
+  /// The desktop workspace also coalesces duplicate addresses inside one response.
+  @protected
+  bool get deduplicateWithinSearchPage => false;
+
+  List<Gallery> _distinctSearchGalleries(List<Gallery> galleries) {
+    if (state.galleries.isEmpty && !deduplicateWithinSearchPage) {
+      return galleries;
+    }
+    final seen = {for (final gallery in state.galleries) gallery.galleryUrl.url};
+    return deduplicateWithinSearchPage
+        ? galleries.where((gallery) => seen.add(gallery.galleryUrl.url)).toList()
+        : galleries.where((gallery) => !seen.contains(gallery.galleryUrl.url)).toList();
+  }
+
+  @override
+  Future<List<Gallery>> postHandleNewGalleries(List<Gallery> galleries, {bool cleanDuplicate = true}) {
+    if (UIConfig.isMacOS && isGalleryQuery && cleanDuplicate) {
+      return super.postHandleNewGalleries(_distinctSearchGalleries(galleries), cleanDuplicate: false);
+    }
+    return super.postHandleNewGalleries(galleries, cleanDuplicate: cleanDuplicate);
+  }
+
+  Future<void> returnToResumeQuery() async {
+    final intent = _resumeIntent;
+    if (intent != null && _canRepeatResume(intent)) {
+      await _requestSearchResume(intent.position, fromStart: true);
+    }
+  }
+
+  @protected
+  bool get hasSearchResumeTarget => _resumeIntent != null;
+
+  bool get _hasFailedSearchResume =>
+      state.loadingState == LoadingState.error && _searchResumeResult.value?.outcome == SearchResumeOutcome.unavailable;
+
+  @protected
+  bool get shouldRetrySearchResume => _hasFailedSearchResume || _searchResumeResult.value?.outcome == SearchResumeOutcome.noVisibleResults;
+
+  DateTime? get searchResumeRetryAfter {
+    final intent = _resumeIntent;
+    return intent == null ? null : ehRequest.searchResumeCooldownUntil(intent.position.site);
+  }
+
+  @protected
+  bool get gallerySearchUsesCurrentSite => _gallerySearch == null || _gallerySearch!.site == SearchResumeSite.current;
+
+  bool get _canNavigateSearch =>
+      UIConfig.isMacOS &&
+      acceptsGalleryPage &&
+      isGalleryQuery &&
+      state.bodyType == SearchPageBodyType.galleries &&
+      state.refreshState != LoadingState.loading &&
+      _gallerySearch != null;
+
+  bool get canSaveSearchResumePosition => _canNavigateSearch && state.galleries.isNotEmpty && _gallerySearch!.hasLoadedPages;
+
+  /// The caller supplies the currently visible row selected by an explicit action.
+  Future<SearchResumePosition?> saveSearchResumePosition(Gallery gallery) async {
+    if (!canSaveSearchResumePosition || gallery.gid <= 0 || !GalleryUrl.isValidToken(gallery.token)) {
+      return null;
+    }
+    final index = state.firstGalleryIndex + state.galleries.indexOf(gallery);
+    final search = _gallerySearch!;
+    final request = search.requestAt(index);
+    if (!isLoadedGalleryAt(index, gallery) || request == null) {
+      return null;
+    }
+
+    final position = SearchResumePosition.capture(config: search.config, site: search.site, target: gallery, request: request);
+    await searchResumeService.savePosition(position);
+    return position;
+  }
+
+  Future<void> restoreSearchResumePosition(SearchResumePosition position) => _requestSearchResume(position, fromStart: false);
+
+  @protected
+  bool get isSearchResumeTabActive => true;
+
+  bool get _canUseResumePane => _resumePaneVisible && isSearchResumeTabActive;
+
+  @protected
+  Future<void> openInitialSearchResume(SearchResumePosition position, int? siteRevision) async {
+    if (!_resumePaneHasDeparted && (siteRevision == null || ehSetting.siteRevision == siteRevision)) {
+      await restoreSearchResumePosition(position);
+    }
+  }
+
+  void setSearchResumePaneVisible(bool visible) {
+    if (_resumePaneVisible != visible) {
+      _resumePaneVisible = visible;
+      if (!visible) {
+        leaveSearchResumePane();
+      }
+    }
+  }
+
+  void leaveSearchResumePane() {
+    _resumePaneHasDeparted = true;
+    if (_pendingResume != null) {
+      _cancelSearchResume();
+    }
+  }
+
+  void _cancelSearchResume() {
+    final interrupted = _pendingResume != null || shouldRetrySearchResume;
+    _forgetSearchResume();
+    if (interrupted) {
+      state.loadingState = LoadingState.idle;
+      if (state.galleries.isEmpty) {
+        clearGalleryResults();
+        _gallerySearch = null;
+        state.hasSearched = false;
+      } else {
+        replaceGalleryResultSource();
+      }
+      updateSafelyInNextFrame();
+    }
+  }
+
+  Future<void> _requestSearchResume(SearchResumePosition position, {required bool fromStart}) async {
+    if (!UIConfig.isMacOS || isClosed || !_canUseResumePane) {
+      return;
+    }
+    final operation = _pendingResume = Object();
+    final intent = _resumeIntent = (position: position, fromStart: fromStart, siteRevision: ehSetting.siteRevision);
+    _resumeSiteWatcher ??= ever(ehSetting.site, (_) {
+      final current = _resumeIntent;
+      if (current != null && current.siteRevision != ehSetting.siteRevision) {
+        _cancelSearchResume();
+      }
+    });
+    bool active() => !isClosed && identical(_pendingResume, operation) && _canUseResumePane && ehSetting.siteRevision == intent.siteRevision;
+    try {
+      if (!state.searchConfigInitCompleter.isCompleted) {
+        await state.searchConfigInitCompleter.future;
+      }
+      if (active()) {
+        await scheduleSearchResume(
+          position,
+          isActive: active,
+          load: () async {
+            if (active() && acceptsGalleryPage) {
+              await _loadSearchResume(intent, active);
+            }
+          },
+        );
+      }
+    } finally {
+      if (identical(_pendingResume, operation)) {
+        _pendingResume = null;
+      }
+    }
+  }
+
+  @protected
+  Future<void> scheduleSearchResume(SearchResumePosition position, {required bool Function() isActive, required Future<void> Function() load}) => load();
+
+  bool _canRepeatResume(_SearchResumeIntent intent) =>
+      _pendingResume == null &&
+      acceptsGalleryPage &&
+      _canUseResumePane &&
+      state.bodyType == SearchPageBodyType.galleries &&
+      intent.siteRevision == ehSetting.siteRevision &&
+      (_gallerySearch?.config.isSameQueryAs(state.searchConfig) ?? false);
+
+  Future<void> retrySearchResume() {
+    final intent = _resumeIntent;
+    return intent == null || !_canRepeatResume(intent)
+        ? Future.value()
+        : _requestSearchResume(intent.position, fromStart: intent.fromStart);
+  }
+
+  Future<void> _loadSearchResume(_SearchResumeIntent intent, bool Function() isActive) async {
+    final position = intent.position;
+    state.searchFieldFocusNode.unfocus();
+    state.searchConfig = position.config;
+    state.shownResumeLocation = null;
+    _resumeScrollStarted = false;
+    _searchResumeResult.value = null;
+    _prepareSearchResults(recordHistory: false);
+    final search = _gallerySearch = GallerySearchResults(state.searchConfig, position.site);
+    bool currentQuery() =>
+        isActive() && isGalleryQuery && identical(search, _gallerySearch) && state.bodyType == SearchPageBodyType.galleries &&
+        search.config.isSameQueryAs(state.searchConfig);
+
+    SearchResumeResult? outcome;
+    StreamSubscription<GalleryBlockFilter>? rules;
+    GalleryBlockFilter? filter;
+    final rulesReady = Completer<void>();
+    final loading = loadGalleryPageReplacingResults(() async {
+      final generation = resultGeneration;
+      bool current() => currentQuery() && acceptsResultGeneration(generation);
+      void checkCurrent() {
+        if (!current()) {
+          throw StateError('Search is no longer active');
+        }
+      }
+
+      Future<List<Gallery>> visibleGalleries(List<Gallery> rows) async {
+        checkCurrent();
+        if (rows.isEmpty) {
+          return const [];
+        }
+        final unique = _distinctSearchGalleries(rows);
+        await tagTranslationService.translateTagsInBatchIfNeeded(unique.expand((row) => row.tags.values).expand((tags) => tags));
+        checkCurrent();
+        // Reuse the same rule snapshot across pages. Drift refreshes it if rules are edited during the request.
+        rules ??= localBlockRuleService.watchGalleryRules().listen((updated) {
+          filter = updated;
+          if (!rulesReady.isCompleted) {
+            rulesReady.complete();
+          }
+        }, onError: (Object error, StackTrace stack) {
+          filter = null;
+          if (!rulesReady.isCompleted) {
+            rulesReady.complete();
+          }
+        });
+        await rulesReady.future;
+        checkCurrent();
+        final applyRules = filter;
+        if (applyRules == null) {
+          throw StateError('Could not load gallery blocking rules');
+        }
+        return applyRules(unique);
+      }
+
+      var firstRequest = true;
+      final page = await search.resume(position, (request) {
+        checkCurrent();
+        final allowAfterCooldown = firstRequest;
+        firstRequest = false;
+        return ehRequest.requestSearchResumePage(
+          site: search.site,
+          config: search.config,
+          page: request,
+          isCurrent: current,
+          allowAfterCooldown: allowAfterCooldown,
+        );
+      }, fromStart: intent.fromStart, visibleGalleries: visibleGalleries);
+      checkCurrent();
+      outcome = page.result;
+      preloadGalleryCoversIfEnabled(page.galleries);
+      return (page.page, page.galleries);
+    }, reportFailure: false, isCurrent: currentQuery);
+    final generation = resultGeneration;
+    try {
+      await loading;
+    } finally {
+      await rules?.cancel();
+    }
+    if (!acceptsResultGeneration(generation)) {
+      return;
+    }
+    if (!currentQuery()) {
+      if (isActive()) {
+        _cancelSearchResume();
+      }
+      return;
+    }
+    if (state.loadingState == LoadingState.error) {
+      _searchResumeResult.value = (outcome: SearchResumeOutcome.unavailable, gallery: null);
+    } else if (intent.fromStart && state.galleries.isNotEmpty) {
+      _forgetSearchResume();
+    } else {
+      _searchResumeResult.value = outcome;
+      if (outcome?.outcome == SearchResumeOutcome.noVisibleResults) {
+        state.loadingState = LoadingState.noData;
+        updateSafely([bodyId, loadingStateId]);
+      }
+    }
+  }
+
+  void _forgetSearchResume() {
+    _resumeIntent = null;
+    _pendingResume = null;
+    state.shownResumeLocation = null;
+    _searchResumeResult.value = null;
+  }
+
+  @override
+  Future<void> loadMore({bool checkLoadingState = true}) {
+    if (checkLoadingState && shouldRetrySearchResume) {
+      return retrySearchResume();
+    }
+    return super.loadMore(checkLoadingState: checkLoadingState);
+  }
+
+  @override
+  Future<void> handleRefresh({String? updateId}) {
+    _forgetSearchResume();
+    return super.handleRefresh(updateId: updateId);
+  }
+
+  @override
+  int clearGalleryResults() {
+    _gallerySearch?.clearLoadedPages();
+    _searchResumeResult.value = null;
+    return super.clearGalleryResults();
+  }
+
+  @override
+  void didLoadGalleryPage(GalleryPageInfo page, List<Gallery> added, {required bool replacesResults}) {
+    super.didLoadGalleryPage(page, added, replacesResults: replacesResults);
+    _gallerySearch?.pageLoaded(
+      page,
+      added: added,
+      firstIndex: state.firstGalleryIndex,
+      total: state.galleries.length,
+      replacesResults: replacesResults,
+    );
+  }
+
   final Debouncing suggestDebouncing = Debouncing(duration: const Duration(milliseconds: 300));
   final Debouncing recordDebouncing = Debouncing(duration: const Duration(milliseconds: 1000));
 
@@ -74,9 +556,12 @@ mixin SearchPageLogicMixin on BasePageLogic {
   @override
   void onClose() {
     leaveGallerySelection();
+    _pendingResume = null;
+    _resumeSiteWatcher?.dispose();
     state.searchFieldFocusNode.dispose();
     suggestDebouncing.close();
     recordDebouncing.close();
+    _searchResumeResult.dispose();
   }
 
   @override
@@ -86,9 +571,30 @@ mixin SearchPageLogicMixin on BasePageLogic {
   }
 
   @protected
-  Future<void> refreshSearchResults({bool recordHistory = true}) {
-    state.hasSearched = true;
+  Future<void> refreshSearchResults({bool recordHistory = true, bool keepGallerySite = false}) {
+    final wasResuming = hasSearchResumeTarget;
+    _forgetSearchResume();
+    _prepareSearchResults(recordHistory: recordHistory);
 
+    if (UIConfig.isMacOS && isGalleryQuery) {
+      final previous = _gallerySearch;
+      final site = (keepGallerySite ? previous?.site : null) ?? SearchResumeSite.current;
+      final loading = state.loadingState == LoadingState.loading;
+      // The base refresh coalesces an identical in-flight query. Retain its own result source.
+      if (wasResuming || !loading || previous == null || previous.site != site || !previous.config.isSameQueryAs(state.searchConfig)) {
+        _gallerySearch = GallerySearchResults(state.searchConfig, site, lastGid: keepGallerySite ? previous?.lastGid : null);
+      }
+      if (loading && (wasResuming || (previous != null && previous.site != site))) {
+        state.loadingState = LoadingState.idle;
+      }
+    } else {
+      _gallerySearch = null;
+    }
+    return super.handleClearAndRefresh();
+  }
+
+  void _prepareSearchResults({required bool recordHistory}) {
+    state.hasSearched = true;
     if (state.bodyType == SearchPageBodyType.suggestionAndHistory) {
       toggleBodyType();
     }
@@ -98,10 +604,7 @@ mixin SearchPageLogicMixin on BasePageLogic {
       writeHistory();
     }
 
-    /// reset scroll offset
     state.pageStorageKey = PageStorageKey('$runtimeType::${Random().nextInt(9999999)}');
-
-    return super.handleClearAndRefresh();
   }
 
   Future<void> handleFileSearch() async {
@@ -132,6 +635,8 @@ mixin SearchPageLogicMixin on BasePageLogic {
       return;
     }
     log.info('File search');
+    _forgetSearchResume();
+    _gallerySearch = null;
 
     state.hasSearched = true;
 
@@ -252,27 +757,75 @@ mixin SearchPageLogicMixin on BasePageLogic {
 
   @override
   Future<void> jumpPage(DateTime dateTime) async {
+    _forgetSearchResume();
+    final search = _gallerySearch;
+    final fromDraft = search != null &&
+        state.bodyType == SearchPageBodyType.suggestionAndHistory &&
+        !search.config.isSameQueryAs(state.searchConfig);
     if (state.bodyType == SearchPageBodyType.suggestionAndHistory) {
       toggleBodyType();
     }
     state.hasSearched = true;
+    if (fromDraft) {
+      _gallerySearch = GallerySearchResults(state.searchConfig, SearchResumeSite.current);
+      return loadGalleryPageAtDate(dateTime, clearCursors: true);
+    }
     return super.jumpPage(dateTime);
   }
 
   @override
-  Future<GalleryPageInfo> getGalleryPage({String? prevGid, String? nextGid, DateTime? seek}) {
-    if (state.redirectUrl == null) {
+  Future<GalleryPageInfo> getGalleryPage({String? prevGid, String? nextGid, DateTime? seek}) async {
+    if (state.redirectUrl != null) {
+      log.info('Get galleries data with file search, prevGid:$prevGid, nextGid:$nextGid');
+      return ehRequest.requestGalleryPage(
+        prevGid: prevGid,
+        nextGid: nextGid,
+        seek: seek,
+        url: state.redirectUrl,
+        parser: EHSpiderParser.galleryPage2GalleryPageInfo,
+      );
+    }
+    if (!UIConfig.isMacOS || !isGalleryQuery) {
       return super.getGalleryPage(prevGid: prevGid, nextGid: nextGid, seek: seek);
     }
 
-    log.info('Get galleries data with file search, prevGid:$prevGid, nextGid:$nextGid');
-    return ehRequest.requestGalleryPage(
-      prevGid: prevGid,
-      nextGid: nextGid,
-      seek: seek,
-      url: state.redirectUrl,
-      parser: EHSpiderParser.galleryPage2GalleryPageInfo,
-    );
+    final generation = resultGeneration;
+    await state.searchConfigInitCompleter.future;
+    if (!acceptsResultGeneration(generation)) {
+      throw StateError('Search is no longer active');
+    }
+    final search = _gallerySearch ??= GallerySearchResults(state.searchConfig, SearchResumeSite.current);
+    // A signed-out redirect is retryable. It must not clear the user's cursor
+    // as if a requested neighboring page had returned an empty final result.
+    final parser = _pageMove == null ? null : EHSpiderParser.searchCursorPage2GalleryPageInfo;
+    return search.fetchPage(_sitePageFetcher(search, generation, parser: parser), prevGid: prevGid, nextGid: nextGid, seek: seek);
+  }
+
+  Future<GalleryPageInfo> Function(GalleryPageRequest) _sitePageFetcher(
+    GallerySearchResults search,
+    int generation, {
+    HtmlParser<GalleryPageInfo>? parser,
+  }) {
+    void checkActive() {
+      if (!acceptsResultGeneration(generation) || !identical(search, _gallerySearch)) {
+        throw StateError('Search is no longer active');
+      }
+    }
+
+    return (request) async {
+      checkActive();
+      final site = search.site.indexUrl;
+      final page = await getGalleryPageForConfig(
+        search.config,
+        url: site == search.config.toPath() ? null : site,
+        prevGid: request.prevGid,
+        nextGid: request.nextGid,
+        seek: request.seek,
+        parser: parser,
+      );
+      checkActive();
+      return page;
+    };
   }
 
   @override
@@ -292,34 +845,6 @@ mixin SearchPageLogicMixin on BasePageLogic {
     update([searchFieldId]);
   }
 
-  void toggleDeleteSearchHistoryMode() {
-    state.inDeleteSearchHistoryMode = !state.inDeleteSearchHistoryMode;
-    update([suggestionBodyId]);
-
-    if (state.inDeleteSearchHistoryMode) {
-      toast('tapChip2Delete'.tr);
-    }
-  }
-
-  Future<void> handleClearAllSearchHistories() async {
-    bool? result = await Get.dialog(EHDialog(title: 'deleteAll'.tr + '?'));
-
-    if (result == true) {
-      await searchHistoryService.clearHistory();
-      update([suggestionBodyId]);
-    }
-  }
-
-  Future<void> handleDeleteSearchHistory(SearchHistory history) async {
-    await searchHistoryService.deleteHistory(history);
-
-    /// exit delete mode if there's no history
-    if (searchHistoryService.histories.isEmpty) {
-      state.inDeleteSearchHistoryMode = false;
-    }
-    update([suggestionBodyId]);
-  }
-
   void writeHistory() {
     /// do not record file search
     if (state.redirectUrl != null) {
@@ -337,6 +862,9 @@ mixin SearchPageLogicMixin on BasePageLogic {
   void toggleBodyType() {
     leaveGallerySelection();
     state.bodyType = (state.bodyType == SearchPageBodyType.galleries ? SearchPageBodyType.suggestionAndHistory : SearchPageBodyType.galleries);
+    if (state.bodyType == SearchPageBodyType.suggestionAndHistory && _pendingResume != null) {
+      leaveSearchResumePane();
+    }
     update();
   }
 

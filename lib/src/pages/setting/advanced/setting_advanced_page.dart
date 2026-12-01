@@ -362,11 +362,7 @@ class _SettingAdvancedPageState extends State<SettingAdvancedPage> {
     String string = await file.readAsString();
 
     try {
-      List list = await isolateService.jsonDecodeAsync(string);
-      List<CloudConfig> configs = list.map((e) => CloudConfig.fromJson(e)).toList();
-      for (CloudConfig config in configs) {
-        await cloudConfigService.importConfig(config);
-      }
+      await cloudConfigService.importFile(string);
 
       toast('success'.tr);
       setStateSafely(() => _importDataLoadingState = LoadingState.success);

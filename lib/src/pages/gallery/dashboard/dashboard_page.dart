@@ -13,6 +13,7 @@ import 'package:jhentai/src/widget/loading_state_indicator.dart';
 
 import '../../../config/ui_config.dart';
 import '../../layout/mobile_v2/mobile_layout_page_v2_state.dart';
+import '../../layout/macos_page_scroll.dart';
 import '../../layout/mobile_v2/notification/tap_tab_bat_button_notification.dart';
 import 'dashboard_page_logic.dart';
 
@@ -44,13 +45,18 @@ class DashboardPage extends BasePage {
       ),
       IconButton(
         icon: const Icon(Icons.more_vert),
-        onPressed: MobileLayoutPageV2State.scaffoldKey.currentState?.openEndDrawer,
+        tooltip: 'quickSearch'.tr,
+        onPressed: () => MobileLayoutPageV2State.scaffoldKey.currentState?.openEndDrawer(),
       ),
     ];
   }
 
   @override
   Widget buildBody(BuildContext context) {
+    return MacosPageScroll(controller: state.scrollController, route: state.route, child: _dashboard(context));
+  }
+
+  Widget _dashboard(BuildContext context) {
     return GetBuilder<DashboardPageLogic>(
       id: logic.bodyId,
       builder: (_) => NotificationListener<UserScrollNotification>(
@@ -200,14 +206,8 @@ class _RankListDesc extends StatelessWidget {
   Widget build(BuildContext context) {
     return Row(
       children: [
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text('🏆 ', style: TextStyle(fontSize: 16)),
-            Text('ranklistBoard'.tr, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-          ],
-        ),
-        const Expanded(child: SizedBox()),
+        const Text('🏆 ', style: TextStyle(fontSize: 16)),
+        Expanded(child: Text('ranklistBoard'.tr, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14))),
         TextButton(
           style: TextButton.styleFrom(padding: const EdgeInsets.only(left: 12), visualDensity: const VisualDensity(vertical: -4)),
           onPressed: () => const TapTabBarButtonNotification(Routes.ranklist).dispatch(context),

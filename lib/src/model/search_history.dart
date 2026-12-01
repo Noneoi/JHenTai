@@ -1,8 +1,8 @@
 class SearchHistory {
-  String rawKeyword;
-  String? translatedKeyword;
+  final String rawKeyword;
+  final String? translatedKeyword;
 
-  SearchHistory({
+  const SearchHistory({
     required this.rawKeyword,
     this.translatedKeyword,
   });

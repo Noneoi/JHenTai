@@ -14,6 +14,7 @@ import '../../model/gallery.dart';
 import '../../routes/routes.dart';
 import '../../widget/eh_gallery_collection.dart';
 import '../../widget/eh_gallery_list_card_.dart';
+import '../../widget/gallery_viewport.dart';
 import '../../widget/loading_state_indicator.dart';
 import 'mac_gallery_selection_picker.dart';
 import 'mac_gallery_favorites.dart';
@@ -44,6 +45,12 @@ abstract class BasePage<L extends BasePageLogic, S extends BasePageState> extend
   S get state;
 
   GalleryCoverBuilder? get decorateGalleryCover => null;
+
+  GalleryCardBuilder? get decorateGalleryCard => null;
+
+  GalleryViewportController? get galleryViewport => null;
+
+  VoidCallback? get autoLoadMore => logic.loadMore;
 
   @override
   Scroll2TopLogicMixin get scroll2TopLogic => logic;
@@ -176,7 +183,7 @@ abstract class BasePage<L extends BasePageLogic, S extends BasePageState> extend
   }
 
   Widget buildGalleryCollection(BuildContext context, {GalleryCardBuilder? decorateCard}) {
-    return Obx(() => buildGallerySliver(context, logic.visibleGalleries, logic.loadMore, decorateCard: decorateCard));
+    return Obx(() => buildGallerySliver(context, logic.visibleGalleries, autoLoadMore, decorateCard: decorateCard));
   }
 
   Widget buildGallerySliver(BuildContext context, List<Gallery> galleries, VoidCallback? handleLoadMore, {int? Function(Gallery)? rankOf, GalleryCardBuilder? decorateCard}) {
@@ -190,7 +197,8 @@ abstract class BasePage<L extends BasePageLogic, S extends BasePageState> extend
       rankOf: rankOf,
       handleTapCard: source.handleTapGalleryCard,
       decorateCover: decorateCard == null ? decorateGalleryCover : null,
-      decorateCard: decorateCard,
+      decorateCard: decorateCard ?? decorateGalleryCard,
+      viewport: galleryViewport,
       chooseFavorite: UIConfig.isMacOS && decorateCard == null && state.route != Routes.history
           ? (row, index) {
               final position = source.supportsGallerySelection ? source.gallerySelectionPosition(row, index) : null;

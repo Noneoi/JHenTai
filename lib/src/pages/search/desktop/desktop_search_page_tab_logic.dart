@@ -11,9 +11,8 @@ import 'package:jhentai/src/pages/search/desktop/desktop_search_page_tab_state.d
 import 'package:jhentai/src/pages/search/mixin/new_search_argument.dart';
 
 import '../../../enum/config_enum.dart';
-import '../../../model/gallery.dart';
-import '../../../model/gallery_page.dart';
 import '../../../model/search_config.dart';
+import '../../../model/search_resume_position.dart';
 import '../../../service/local_config_service.dart';
 import '../../../setting/preference_setting.dart';
 import '../../../widget/eh_search_config_dialog.dart';
@@ -31,18 +30,20 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
   @override
   final DesktopSearchPageTabState state = DesktopSearchPageTabState();
 
-  late final draftController = TextEditingController(text: newSearchArgument.rewriteSearchConfig?.keyword ?? newSearchArgument.keyword ?? '');
+  late final draftController = TextEditingController(
+    text: newSearchArgument.resumePosition?.config.keyword ?? newSearchArgument.rewriteSearchConfig?.keyword ?? newSearchArgument.keyword ?? '',
+  );
   final suggestionsOpen = ValueNotifier(false);
+  final workspaceFocus = FocusNode(skipTraversal: true);
   String? savedSearchName;
   late final Future<void> initialQueryReady = _initializeQuery();
-  late SearchConfig? _openingConfig = newSearchArgument.rewriteSearchConfig;
+  late SearchConfig? _openingConfig = newSearchArgument.resumePosition?.config ?? newSearchArgument.rewriteSearchConfig;
   bool _initialQueryApplied = false;
   DateTime? _selectedDate;
   ({DateTime date, String? prevGid, String? nextGid})? _failedDateJump;
   bool _searchingByImage = false;
   bool _imageQuery = false;
-  String? _galleryQueryUrl;
-  String? _galleryLastGid;
+  bool _workspaceTabActive = true;
   Future<void>? _pendingImageSearch;
   Future<void>? _resultRequest;
   int _queryRevision = 0;
@@ -85,7 +86,12 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
     _initialQueryApplied = true;
     _openingConfig = null;
     if (loadImmediately) {
-      unawaited(usesMacosSearchWorkspace ? _refreshCommittedSearch() : handleClearAndRefresh());
+      final position = newSearchArgument.resumePosition;
+      if (usesMacosSearchWorkspace) {
+        unawaited(position == null ? _refreshCommittedSearch() : openInitialSearchResume(position, newSearchArgument.resumeSiteRevision));
+      } else {
+        unawaited(handleClearAndRefresh());
+      }
     } else if (usesMacosSearchWorkspace) {
       updateSafely();
     }
@@ -94,12 +100,27 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
   bool get isImageQuery => _imageQuery;
 
   @override
+  bool get deduplicateWithinSearchPage => true;
+
+  @override
   bool get isGalleryQuery => !_imageQuery && super.isGalleryQuery;
 
   bool get canChoosePublishDateOrder => usesMacosSearchWorkspace && state.hasSearched && isGalleryQuery;
 
   @override
   bool get acceptsGalleryPage => super.acceptsGalleryPage && _activeRevision == _queryRevision;
+
+  @override
+  bool get isSearchResumeTabActive => _workspaceTabActive;
+
+  void setWorkspaceTabActive(bool active) {
+    if (_workspaceTabActive != active) {
+      _workspaceTabActive = active;
+      if (!active) {
+        leaveSearchResumePane();
+      }
+    }
+  }
 
   bool get hasComposingDraft {
     final value = draftController.value;
@@ -115,7 +136,9 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
         !_imageQuery &&
         state.redirectUrl == null &&
         query != null &&
-        (_galleryQueryUrl == null || _galleryQueryUrl == config.toPath()) &&
+        (newSearchArgument.resumePosition == null || state.hasSearched) &&
+        !hasSearchResumeTarget &&
+        gallerySearchUsesCurrentSite &&
         !hasComposingDraft &&
         draftController.text == (query.keyword ?? '') &&
         query.isSameQueryAs(config);
@@ -292,62 +315,29 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
     _selectedDate = null;
     _imageQuery = false;
     state.redirectUrl = null;
-    if (!orderOnly) {
-      _galleryQueryUrl = isGalleryQuery ? state.searchConfig.toPath() : null;
-      _galleryLastGid = null;
-    }
-    return _afterCurrentRequest(() => refreshSearchResults(recordHistory: !orderOnly), clearResults: true);
-  }
-
-  @override
-  Future<GalleryPageInfo> getGalleryPage({String? prevGid, String? nextGid, DateTime? seek}) async {
-    if (!usesMacosSearchWorkspace) {
-      return super.getGalleryPage(prevGid: prevGid, nextGid: nextGid, seek: seek);
-    }
-    final revision = _queryRevision;
-
-    void checkActive() {
-      if (!acceptsGalleryPage || revision != _queryRevision) {
-        throw StateError('Search is no longer active');
-      }
-    }
-
-    await state.searchConfigInitCompleter.future;
-    checkActive();
-    if (!isGalleryQuery) {
-      return super.getGalleryPage(prevGid: prevGid, nextGid: nextGid, seek: seek);
-    }
-
-    // Last and subsequent cursors belong to the site that served this query.
-    final query = state.searchConfig.copyWith();
-    final site = _galleryQueryUrl ??= query.toPath();
-    return fetchGalleryPageInPublishOrder(
-      order: query.publishDateOrder,
-      prevGid: prevGid,
-      nextGid: nextGid,
-      lastGid: _galleryLastGid,
-      seek: seek,
-      fetchPage: ({prevGid, nextGid, seek}) async {
-        checkActive();
-        final page = await getGalleryPageForConfig(query, url: site == query.toPath() ? null : site, prevGid: prevGid, nextGid: nextGid, seek: seek);
-        checkActive();
-        if (prevGid == null && nextGid == null && seek == null) {
-          _galleryLastGid = page.lastGid;
-        }
-        return page;
-      },
+    return _afterCurrentRequest(
+      () => refreshSearchResults(recordHistory: !orderOnly, keepGallerySite: orderOnly),
+      clearResults: true,
     );
   }
 
   @override
-  Future<List<Gallery>> postHandleNewGalleries(List<Gallery> galleries, {bool cleanDuplicate = true}) {
-    if (usesMacosSearchWorkspace && isGalleryQuery && cleanDuplicate) {
-      // Adjacent pages can overlap as the site's results change between requests.
-      final seen = state.galleries.map((gallery) => gallery.galleryUrl.url).toSet();
-      final unique = galleries.where((gallery) => seen.add(gallery.galleryUrl.url)).toList();
-      return super.postHandleNewGalleries(unique, cleanDuplicate: false);
+  Future<void> scheduleSearchResume(SearchResumePosition position, {required bool Function() isActive, required Future<void> Function() load}) async {
+    dismissSuggestions();
+    final previousDraft = draftController.value;
+    final revision = _queryRevision;
+    await initialQueryReady;
+    if (!isActive() || revision != _queryRevision) {
+      return;
     }
-    return super.postHandleNewGalleries(galleries, cleanDuplicate: cleanDuplicate);
+    final config = position.config;
+    if (state.searchConfig.keyword != config.keyword && draftController.value == previousDraft) {
+      setDraft(config.keyword ?? '');
+    }
+    savedSearchName = null;
+    _selectedDate = null;
+    _imageQuery = false;
+    return _afterCurrentRequest(load, clearResults: true);
   }
 
   @override
@@ -357,6 +347,9 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
     }
     if (!acceptsGalleryPage || (checkLoadingState && (_resultRequest != null || state.loadingState == LoadingState.noMore))) {
       return Future.value();
+    }
+    if (checkLoadingState && shouldRetrySearchResume) {
+      return retrySearchResume();
     }
     final retry = _failedDateJump;
     if (checkLoadingState && retry != null && state.loadingState == LoadingState.error) {
@@ -440,8 +433,6 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
       return;
     }
     _imageQuery = true;
-    _galleryQueryUrl = null;
-    _galleryLastGid = null;
     _selectedDate = null;
     savedSearchName = null;
     // Image requests have their own URL. Keep only the order for a later text search.
@@ -466,6 +457,7 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
   @override
   void onClose() {
     draftController.dispose();
+    workspaceFocus.dispose();
     suggestionsOpen.dispose();
     state.suggestionBodyController.dispose();
     scroll2TopSettingWorker?.dispose();

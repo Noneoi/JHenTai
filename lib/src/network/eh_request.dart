@@ -18,6 +18,7 @@ import 'package:jhentai/src/exception/eh_site_exception.dart';
 import 'package:jhentai/src/model/gallery_page.dart';
 import 'package:jhentai/src/model/gallery_url.dart';
 import 'package:jhentai/src/model/search_config.dart';
+import 'package:jhentai/src/model/search_resume_position.dart';
 import 'package:jhentai/src/network/eh_ip_provider.dart';
 import 'package:jhentai/src/network/eh_timeout_translator.dart';
 import 'package:jhentai/src/pages/ranklist/ranklist_page_state.dart';
@@ -61,6 +62,19 @@ class EHRequest with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
     siteWarning: _favoriteSiteRateWarning,
     endpointName: 'favorites',
   );
+  late final _searchResumeGates = {
+    for (final site in SearchResumeSite.values)
+      site: SiteRequestGate(
+        defaultTiming: const (requestInterval: Duration.zero, fallbackCooldown: Duration(minutes: 5)),
+        cooldownStore: RanklistCooldownStore(null, switch (site) {
+          SearchResumeSite.eh => ConfigEnum.searchResumeEhCooldown,
+          SearchResumeSite.ex => ConfigEnum.searchResumeExCooldown,
+        }),
+        siteWarning: _searchResumeRateWarning,
+        endpointName: 'saved search',
+      ),
+  };
+  final _searchResumeCooldownRestores = <SearchResumeSite, Future<void>>{};
   late final _favoriteCooldownRestore = _favoriteGate.restoreCooldown();
   late final favoriteWrites = FavoriteWriteService(this);
   final favoriteSessionRevision = 0.obs;
@@ -418,6 +432,73 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
       },
     );
     return _parseResponse(response, parser);
+  }
+
+  DateTime? searchResumeCooldownUntil(SearchResumeSite site) => _searchResumeGates[site]!.activeCooldownUntil;
+
+  Future<GalleryPageInfo> requestSearchResumePage({
+    required SearchResumeSite site,
+    required SearchConfig config,
+    required GalleryPageRequest page,
+    required bool Function() isCurrent,
+    required bool allowAfterCooldown,
+  }) async {
+    final gate = _searchResumeGates[site]!;
+    await _searchResumeCooldownRestores.putIfAbsent(site, gate.restoreCooldown);
+    final token = CancelToken();
+    void checkBeforeSend() {
+      if (!isCurrent() && !token.isCancelled) {
+        token.cancel();
+      }
+    }
+
+    final response = await gate.request<String>(
+      cancelToken: token,
+      canStart: isCurrent,
+      allowAfterCooldown: allowAfterCooldown,
+      send: () => _dio.get<String>(
+        site.indexUrl,
+        queryParameters: {
+          if (page.prevGid != null) 'prev': page.prevGid,
+          if (page.nextGid != null) 'next': page.nextGid,
+          if (page.seek != null) 'seek': DateFormat('yyyy-MM-dd').format(page.seek!),
+          ...config.toQueryParameters(),
+        },
+        cancelToken: token,
+        options: Options(
+          responseType: ResponseType.plain,
+          followRedirects: false,
+          validateStatus: (_) => true,
+          extra: {
+            EHCookieManager.preserveCookieJarExtraKey: true,
+            RanklistHttpAdapter.searchResumeGuardExtraKey: (beforeSend: checkBeforeSend, observeHeaders: gate.observeResponseHeaders),
+          },
+        ),
+      ),
+    );
+    checkBeforeSend();
+    if (token.isCancelled) {
+      throw token.cancelError!;
+    }
+
+    final positioned = !isFirstGalleryPageRequest(page);
+    final status = response.statusCode;
+    if (status != HttpStatus.ok) {
+      if (positioned &&
+          const {HttpStatus.badRequest, HttpStatus.notFound, HttpStatus.gone, HttpStatus.unprocessableEntity}.contains(status) &&
+          EHSpiderParser.isExpiredSearchCursor(response.data, gone: status == HttpStatus.gone)) {
+        throw const SearchCursorExpired();
+      }
+      throw EHSiteException(type: EHSiteExceptionType.ehServerError, message: 'ehServerError'.tr, shouldPauseAllDownloadTasks: false);
+    }
+    try {
+      return await _parseResponse(response, EHSpiderParser.resumeSearchPage2GalleryPageInfo);
+    } on SearchCursorExpired {
+      if (positioned) {
+        rethrow;
+      }
+      throw EHSiteException(type: EHSiteExceptionType.ehServerError, message: 'ehServerError'.tr, shouldPauseAllDownloadTasks: false);
+    }
   }
 
   Future<T> requestDetailPage<T>({
@@ -1344,4 +1425,13 @@ String? _favoriteSiteRateWarning(Object? data) {
     return text;
   }
   return siteRateLimitWarning(text, extraExcludedElements: 'textarea, select, .nosel');
+}
+
+String? _searchResumeRateWarning(Object? data) {
+  if (data is! String) {
+    return null;
+  }
+  final text = data.trimLeft();
+  return siteRateLimitWarning(text, extraExcludedElements: '.itg.gld, textarea, select') ??
+      (text.startsWith('Your IP address') || text.startsWith('This IP address') ? text : null);
 }

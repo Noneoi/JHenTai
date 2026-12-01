@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:animate_do/animate_do.dart';
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -10,7 +9,6 @@ import 'package:get/get.dart';
 import 'package:jhentai/src/extension/widget_extension.dart';
 import 'package:jhentai/src/model/search_config.dart';
 import 'package:jhentai/src/pages/search/mixin/search_page_mixin.dart';
-import 'package:jhentai/src/service/quick_search_service.dart';
 import 'package:jhentai/src/service/tag_translation_service.dart';
 import 'package:jhentai/src/setting/favorite_setting.dart';
 import 'package:jhentai/src/utils/route_util.dart';
@@ -55,8 +53,6 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
   final FocusNode focusNode = FocusNode();
   bool isDoubleBackspace = false;
 
-  bool get _macFilter => !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS && widget.type == EHSearchConfigDialogType.filter;
-
   @override
   void initState() {
     super.initState();
@@ -85,10 +81,10 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
   @override
   Widget build(BuildContext context) {
     return Dialog(
-      insetPadding: _macFilter ? const EdgeInsets.symmetric(horizontal: 16, vertical: 24) : null,
+      insetPadding: UIConfig.isMacOS ? const EdgeInsets.symmetric(horizontal: 16, vertical: 24) : null,
       child: Container(
         height: searchConfig.searchType == SearchType.favorite ? 400 : 500,
-        width: _macFilter ? 400 : 200,
+        width: UIConfig.isMacOS ? 400 : 200,
         padding: const EdgeInsets.only(top: 24, bottom: 24, left: 12, right: 12),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -120,7 +116,7 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
         if (widget.type == EHSearchConfigDialogType.update) IconButton(icon: const Icon(Icons.delete), onPressed: _handleDeleteConfig),
         if (widget.type == EHSearchConfigDialogType.filter) IconButton(icon: const Icon(Icons.refresh), onPressed: _resetAllConfig),
         if (widget.type == EHSearchConfigDialogType.add) const IconButton(icon: Icon(Icons.close), onPressed: backRoute),
-        _macFilter ? Flexible(child: heading) : heading,
+        UIConfig.isMacOS ? Flexible(child: heading) : heading,
         IconButton(icon: const Icon(Icons.check), onPressed: checkAndBack),
       ],
     );
@@ -168,14 +164,14 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
   }
 
   Widget _buildSearchConfigName() {
-    return TextField(
+    return TextFormField(
       decoration: InputDecoration(
         isDense: true,
         alignLabelWithHint: true,
         labelText: 'quickSearchName'.tr,
         labelStyle: const TextStyle(fontSize: 12),
       ),
-      controller: TextEditingController(text: quickSearchName),
+      initialValue: quickSearchName,
       onChanged: (title) => quickSearchName = title,
     );
   }
@@ -245,9 +241,9 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
             alignLabelWithHint: true,
             labelText: 'keyword'.tr,
             labelStyle: const TextStyle(fontSize: 12),
-            helperText: _macFilter ? null : searchConfig.computeTagKeywords(withTranslation: true, separator: '  /  '),
+            helperText: UIConfig.isMacOS ? null : searchConfig.computeTagKeywords(withTranslation: true, separator: '  /  '),
             helperMaxLines: 99,
-            hintText: _macFilter || (searchConfig.tags?.isEmpty ?? true) ? null : 'backspace2DeleteTag'.tr,
+            hintText: UIConfig.isMacOS || (searchConfig.tags?.isEmpty ?? true) ? null : 'backspace2DeleteTag'.tr,
             hintStyle: TextStyle(fontSize: 12, color: UIConfig.searchConfigDialogFieldHintTextColor(context)),
           ),
           controller: _keywordController,
@@ -271,7 +267,7 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
         ),
       ),
     );
-    if (!_macFilter) {
+    if (!UIConfig.isMacOS) {
       return field;
     }
     final tags = searchConfig.tags;
@@ -558,22 +554,22 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
   Widget _buildLanguageSelector() {
     final languages = LocaleConsts.language2Abbreviation.keys.where((language) => language != 'japanese').toList();
     final currentLanguage = searchConfig.language;
-    if (_macFilter && currentLanguage != null && !languages.contains(currentLanguage)) {
+    if (UIConfig.isMacOS && currentLanguage != null && !languages.contains(currentLanguage)) {
       languages.add(currentLanguage);
     }
     final dropdown = DropdownButton<String?>(
       value: currentLanguage,
       elevation: 4,
-      isExpanded: _macFilter,
+      isExpanded: UIConfig.isMacOS,
       alignment: AlignmentDirectional.centerEnd,
       onChanged: (String? value) => setState(() => searchConfig.language = value),
       menuMaxHeight: 200,
       items: [
-        DropdownMenuItem(value: null, child: Text((_macFilter ? 'none' : 'nope').tr)),
+        DropdownMenuItem(value: null, child: Text((UIConfig.isMacOS ? 'none' : 'nope').tr)),
         for (final language in languages)
           DropdownMenuItem(
             value: language,
-            child: Text(_macFilter ? macosSearchLanguageName(language) : language.capitalizeFirst!, maxLines: 1, overflow: TextOverflow.ellipsis),
+            child: Text(UIConfig.isMacOS ? macosSearchLanguageName(language) : language.capitalizeFirst!, maxLines: 1, overflow: TextOverflow.ellipsis),
           ),
       ],
     );
@@ -581,7 +577,7 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
       dense: true,
       contentPadding: EdgeInsets.zero,
       title: Text('language'.tr, style: const TextStyle(fontSize: 15)),
-      trailing: _macFilter ? FractionallySizedBox(widthFactor: 0.55, child: dropdown) : dropdown,
+      trailing: UIConfig.isMacOS ? FractionallySizedBox(widthFactor: 0.55, child: dropdown) : dropdown,
     );
   }
 
@@ -622,7 +618,7 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
       Text('to'.tr),
       _pageRangeField(searchConfig.pageAtMost, (value) => searchConfig.pageAtMost = value),
     ];
-    if (_macFilter) {
+    if (UIConfig.isMacOS) {
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 8),
         child: Wrap(
@@ -663,11 +659,11 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
       contentPadding: EdgeInsets.zero,
       title: Text('minimumRating'.tr, style: const TextStyle(fontSize: 15)),
       trailing: SizedBox(
-        width: _macFilter ? 32 + MediaQuery.textScalerOf(context).scale(18) : 50,
+        width: UIConfig.isMacOS ? 32 + MediaQuery.textScalerOf(context).scale(18) : 50,
         child: DropdownButton<int>(
           value: searchConfig.minimumRating,
           elevation: 4,
-          isExpanded: _macFilter,
+          isExpanded: UIConfig.isMacOS,
           onChanged: (int? newValue) {
             setState(() {
               searchConfig.minimumRating = newValue!;
@@ -730,9 +726,9 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
     VoidCallback? onSecondaryTap,
   }) {
     final tag = EHGalleryCategoryTag(
-      category: _macFilter && color == null ? category.tr : category,
-      width: _macFilter ? null : 115,
-      height: _macFilter ? null : 30,
+      category: UIConfig.isMacOS && color == null ? category.tr : category,
+      width: UIConfig.isMacOS ? null : 115,
+      height: UIConfig.isMacOS ? null : 30,
       enabled: enabled,
       color: color ?? UIConfig.galleryCategoryColor[category],
       textStyle: const TextStyle(height: 1, fontSize: 16, color: UIConfig.galleryCategoryTagTextColor),
@@ -740,7 +736,7 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
       onLongPress: onLongPress,
       onSecondaryTap: onSecondaryTap,
     );
-    if (!_macFilter) {
+    if (!UIConfig.isMacOS) {
       return tag;
     }
     return Expanded(
@@ -765,8 +761,7 @@ class _EHSearchConfigDialogState extends State<EHSearchConfigDialog> {
     bool? result = await Get.dialog(EHDialog(title: 'delete'.tr + '?'));
 
     if (mounted && result == true) {
-      quickSearchService.removeQuickSearch(quickSearchName!);
-      backRoute();
+      backRoute(result: <String, dynamic>{'delete': true});
     }
   }
 

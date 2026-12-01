@@ -64,6 +64,11 @@ enum ConfigEnum {
   /// cache
   isSpreadPage('isSpreadPage'),
   galleryImageHash('galleryImageHash'),
+
+  /// Local search result positions
+  searchResumePosition('searchResumePosition'),
+  searchResumeEhCooldown('searchResumeEhCooldown'),
+  searchResumeExCooldown('searchResumeExCooldown'),
   ;
 
   final String key;

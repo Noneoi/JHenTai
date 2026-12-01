@@ -3,10 +3,12 @@ import 'package:drift/drift.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
 import 'package:jhentai/src/enum/config_type_enum.dart';
 import 'package:jhentai/src/model/config.dart';
+import 'package:jhentai/src/network/jh_request.dart';
 import 'package:jhentai/src/service/isolate_service.dart';
 import 'package:jhentai/src/service/local_config_service.dart';
 import 'package:jhentai/src/service/quick_search_service.dart';
 import 'package:jhentai/src/service/search_history_service.dart';
+import 'package:jhentai/src/utils/jh_spider_parser.dart';
 
 import '../database/database.dart';
 import 'history_service.dart';
@@ -35,6 +37,14 @@ class CloudConfigService with JHLifeCircleBeanErrorCatch implements JHLifeCircle
   @override
   Future<void> doAfterBeanReady() async {}
 
+  Future<void> importFile(String contents) async {
+    final List data = await isolateService.jsonDecodeAsync(contents);
+    final configs = data.map((entry) => CloudConfig.fromJson(entry)).toList();
+    for (final config in configs) {
+      await importConfig(config);
+    }
+  }
+
   Future<void> importConfig(CloudConfig config) async {
     log.info('importConfig: ${config.type}');
 
@@ -52,12 +62,10 @@ class CloudConfigService with JHLifeCircleBeanErrorCatch implements JHLifeCircle
             .toList());
         break;
       case CloudConfigTypeEnum.quickSearch:
-        await localConfigService.write(configKey: ConfigEnum.quickSearch, value: config.config);
-        await quickSearchService.refreshBean();
+        await quickSearchService.applyQuickSearchSnapshot(config.config);
         break;
       case CloudConfigTypeEnum.searchHistory:
-        await localConfigService.write(configKey: ConfigEnum.searchHistory, value: config.config);
-        await searchHistoryService.refreshBean();
+        await searchHistoryService.importHistories(config.config);
         break;
       case CloudConfigTypeEnum.blockRules:
         List list = await isolateService.jsonDecodeAsync(config.config);
@@ -81,6 +89,21 @@ class CloudConfigService with JHLifeCircleBeanErrorCatch implements JHLifeCircle
         await historyService.batchRecord(histories);
         break;
     }
+  }
+
+  /// Null means none of the selected types have local data to upload.
+  Future<bool?> uploadLocalConfigs(Iterable<CloudConfigTypeEnum> types) async {
+    final configs = <({int type, String version, String config})>[];
+    for (final type in types) {
+      final local = await getLocalConfig(type);
+      if (local != null) {
+        configs.add((type: local.type.code, version: local.version, config: local.config));
+      }
+    }
+    if (configs.isEmpty) {
+      return null;
+    }
+    return jhRequest.requestBatchUploadConfig(configs: configs, parser: JHResponseParser.api2Success);
   }
 
   Future<CloudConfig?> getLocalConfig(CloudConfigTypeEnum type) async {

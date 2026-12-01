@@ -54,11 +54,12 @@ class DesktopLayoutPageLogic extends GetxController with DoubleTapToRefreshLogic
     int prevIndex = state.selectedTabIndex;
     state.selectedTabIndex = index;
 
-    if (!isRouteAtTop(Routes.desktopHome)) {
+    final homeCovered = !isRouteAtTop(Routes.desktopHome);
+    if (homeCovered) {
       untilRoute2DesktopHomePage();
     }
 
-    if (prevIndex != index) {
+    if (prevIndex != index || homeCovered) {
       leftRouting.args = null;
       Get.parameters = {};
       update([tabBarId, leftColumnId]);
