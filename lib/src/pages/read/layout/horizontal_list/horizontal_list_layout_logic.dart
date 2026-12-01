@@ -221,11 +221,5 @@ class HorizontalListLayoutLogic extends BaseLayoutLogic with ListLayoutLogicMixi
   }
 
   @override
-  FittedSizes getImageFittedSize(Size imageSize) {
-    return applyBoxFit(
-      BoxFit.contain,
-      Size(imageSize.width, imageSize.height),
-      Size(double.infinity, readPageState.displayRegionSize.height),
-    );
-  }
+  Size getImageLayoutLimit(Size originalSize) => Size(double.infinity, readPageState.displayRegionSize.height);
 }

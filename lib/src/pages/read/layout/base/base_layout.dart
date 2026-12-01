@@ -23,6 +23,8 @@ import 'base_layout_logic.dart';
 import 'download_page_placeholder.dart';
 import 'online_reader_body.dart';
 import 'reader_page_frame.dart';
+import 'reader_original_pages.dart';
+import 'reader_page_margins.dart';
 import 'reader_upscale_image.dart';
 import 'reader_viewport.dart';
 
@@ -202,18 +204,7 @@ abstract class BaseLayout extends StatelessWidget {
         image: image,
         reader: readPageLogic,
         index: index,
-        builder: (load) => EHImage(
-          onlineReaderLoad: load,
-          galleryImage: image,
-          containerWidth: logic.readPageState.imageContainerSizes[index]?.width ?? logic.getPlaceHolderSize(index).width,
-          containerHeight: logic.readPageState.imageContainerSizes[index]?.height ?? logic.getPlaceHolderSize(index).height,
-          loadingProgressWidgetBuilder: (double progress) => _loadingProgressWidgetBuilder(context, index, progress),
-          failedWidgetBuilder: (ExtendedImageState state) => _failedWidgetBuilder(context, index, state),
-          completedWidgetBuilder: (state) => _onImageDecoded(index, state, load: load),
-          decodedImageBuilder: _decodedImageBuilder(index, source: image, load: load),
-          animateOnlyWhenVisible: true,
-          maxBytes: readSetting.enableMaxImageKilobyte.isTrue ? readSetting.maxImageKilobyte.toInt() * 1024 : null,
-        ),
+        builder: (load) => _buildPageImage(context, index, image, load: load),
       ),
     );
   }
@@ -320,20 +311,9 @@ abstract class BaseLayout extends StatelessWidget {
         return GestureDetector(
           onLongPressStart: (details) => logic.showLocalImageContextMenu(index, context, position: details.globalPosition),
           onSecondaryTapDown: (details) => logic.showLocalImageContextMenu(index, context, position: details.globalPosition),
-          child: EHImage(
-            galleryImage: readPageState.images[index]!.copyWith(
-              path: superResolutionService.computeImageOutputRelativePath(readPageState.images[index]!.path!),
-            ),
-            containerWidth: logic.readPageState.imageContainerSizes[index]?.width ?? logic.getPlaceHolderSize(index).width,
-            containerHeight: logic.readPageState.imageContainerSizes[index]?.height ?? logic.getPlaceHolderSize(index).height,
-            clearMemoryCacheWhenDispose: true,
-            loadingWidgetBuilder: () => _loadingWidgetBuilder(context, index),
-            failedWidgetBuilder: (state) => _failedWidgetBuilderForLocalMode(context, index, state),
-            completedWidgetBuilder: (state) => _onImageDecoded(index, state),
-            decodedImageBuilder: _decodedImageBuilder(index),
-            animateOnlyWhenVisible: true,
-            maxBytes: readSetting.enableMaxImageKilobyte.isTrue ? readSetting.maxImageKilobyte.toInt() * 1024 : null,
-          ),
+          child: _buildPageImage(context, index, readPageState.images[index]!.copyWith(
+            path: superResolutionService.computeImageOutputRelativePath(readPageState.images[index]!.path!),
+          )),
         );
       },
     );
@@ -343,21 +323,54 @@ abstract class BaseLayout extends StatelessWidget {
     return GestureDetector(
       onLongPressStart: (details) => logic.showLocalImageContextMenu(index, context, position: details.globalPosition),
       onSecondaryTapDown: (details) => logic.showLocalImageContextMenu(index, context, position: details.globalPosition),
-      child: EHImage(
-        galleryImage: readPageState.images[index]!,
-        containerWidth: logic.readPageState.imageContainerSizes[index]?.width ?? logic.getPlaceHolderSize(index).width,
-        containerHeight: logic.readPageState.imageContainerSizes[index]?.height ?? logic.getPlaceHolderSize(index).height,
-        clearMemoryCacheWhenDispose: true,
-        pausedWidgetBuilder: () => _localFileStatus(context, index, paused: true),
-        downloadingWidgetBuilder: () => _localFileStatus(context, index, paused: false),
-        loadingWidgetBuilder: () => _loadingWidgetBuilder(context, index),
-        failedWidgetBuilder: (state) => _failedWidgetBuilderForLocalMode(context, index, state),
-        completedWidgetBuilder: (state) => _onImageDecoded(index, state),
-        decodedImageBuilder: _decodedImageBuilder(index, source: readPageState.useSuperResolution ? null : readPageState.images[index]),
+      child: _buildPageImage(context, index, readPageState.images[index]!),
+    );
+  }
+
+  Widget _buildPageImage(BuildContext context, int index, GalleryImage image, {OnlineReaderImageLoad? load}) {
+    final source = readPageState.images[index]!;
+    final fitted = readPageState.imageContainerSizes[index];
+    Widget build(ReaderMarginCrop? crop, void Function(Object?, Size)? decoded) {
+      final Size container;
+      if (crop == null || fitted == null) {
+        container = fitted ?? logic.getPlaceHolderSize(index);
+      } else {
+        final content = Size(crop.bounds.width * crop.original.width, crop.bounds.height * crop.original.height);
+        container = logic.getImageFittedSize(content, originalSize: crop.original).destination;
+      }
+      return EHImage(
+        onlineReaderLoad: load,
+        galleryImage: image,
+        readerCrop: crop == null ? null : (bounds: crop.bounds, streamKey: crop.streamKey),
+        containerWidth: container.width,
+        containerHeight: container.height,
+        clearMemoryCacheWhenDispose: load == null,
+        loadingProgressWidgetBuilder: load == null ? null : (progress) => _loadingProgressWidgetBuilder(context, index, progress),
+        pausedWidgetBuilder: load == null ? () => _localFileStatus(context, index, paused: true) : null,
+        downloadingWidgetBuilder: load == null ? () => _localFileStatus(context, index, paused: false) : null,
+        loadingWidgetBuilder: load == null ? () => _loadingWidgetBuilder(context, index) : null,
+        failedWidgetBuilder: (state) => load == null ? _failedWidgetBuilderForLocalMode(context, index, state) : _failedWidgetBuilder(context, index, state),
+        completedWidgetBuilder: (state) {
+          final pixels = state.extendedImageInfo?.image;
+          if (decoded != null && pixels != null) {
+            decoded(state.imageStreamKey, Size(pixels.width.toDouble(), pixels.height.toDouble()));
+          }
+          return _onImageDecoded(index, state, load: load);
+        },
+        decodedImageBuilder: _decodedImageBuilder(index, source: load != null || !readPageState.useSuperResolution ? source : null, load: load),
         animateOnlyWhenVisible: true,
         maxBytes: readSetting.enableMaxImageKilobyte.isTrue ? readSetting.maxImageKilobyte.toInt() * 1024 : null,
-      ),
-    );
+      );
+    }
+
+    if (!ReaderOriginalPages.isSupported) {
+      return build(null, null);
+    }
+    return Obx(() => ReaderPageMargins(
+          reader: readPageLogic, index: index, source: source, sourcePath: source.path, load: load,
+          enabled: readSetting.trimReaderMargins.value && !readPageLogic.keepPageMargins.contains(index),
+          builder: build,
+        ));
   }
 
   Widget _localFileStatus(BuildContext context, int index, {required bool paused}) {

@@ -819,13 +819,10 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
   }
 
   /// Compute image container size
-  FittedSizes getImageFittedSize(Size imageSize) {
-    return applyBoxFit(
-      BoxFit.contain,
-      Size(imageSize.width, imageSize.height),
-      Size(readPageState.displayRegionSize.width, double.infinity),
-    );
-  }
+  FittedSizes getImageFittedSize(Size contentSize, {Size? originalSize}) =>
+      applyBoxFit(BoxFit.contain, contentSize, getImageLayoutLimit(originalSize ?? contentSize));
+
+  Size getImageLayoutLimit(Size originalSize) => Size(readPageState.displayRegionSize.width, double.infinity);
 
   Alignment _computeAlignmentByTapOffset(Offset offset) {
     return Alignment((offset.dx - Get.size.width / 2) / (Get.size.width / 2), (offset.dy - Get.size.height / 2) / (Get.size.height / 2));

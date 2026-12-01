@@ -2,9 +2,10 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
-import 'package:extended_image/extended_image.dart' show ExtendedRawImage;
+import 'package:extended_image/extended_image.dart' show ExtendedRawImage, cacheImageFolderName, keyToMd5;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
@@ -13,11 +14,13 @@ import 'package:jhentai/src/model/gallery_image.dart';
 import 'package:jhentai/src/model/gallery_thumbnail.dart';
 import 'package:jhentai/src/model/jh_layout.dart';
 import 'package:jhentai/src/model/read_page_info.dart';
+import 'package:jhentai/src/pages/read/layout/base/online_reader_body.dart';
 import 'package:jhentai/src/pages/read/read_page.dart';
 import 'package:jhentai/src/pages/read/read_page_logic.dart';
 import 'package:jhentai/src/pages/setting/read/reader_appearance_settings.dart';
 import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
 import 'package:jhentai/src/service/local_config_service.dart';
+import 'package:jhentai/src/service/macos_reader_page_files.dart';
 import 'package:jhentai/src/service/path_service.dart';
 import 'package:jhentai/src/setting/read_setting.dart';
 import 'package:jhentai/src/setting/style_setting.dart';
@@ -28,6 +31,18 @@ import 'fixtures/reader_workflow.dart';
 
 const _screen = Key('reader-frame');
 const _green = Color(0xff1fb445);
+
+Future<Uint8List> _scan(int scale) async {
+  final recorder = ui.PictureRecorder();
+  final canvas = ui.Canvas(recorder)..scale(scale.toDouble())..drawColor(Colors.white, BlendMode.src);
+  canvas.drawRect(const Rect.fromLTRB(200, 200, 560, 800), Paint()..color = _green);
+  final picture = recorder.endRecording();
+  final image = await picture.toImage(800 * scale, 1000 * scale);
+  final bytes = (await image.toByteData(format: ui.ImageByteFormat.png))!.buffer.asUint8List();
+  image.dispose();
+  picture.dispose();
+  return bytes;
+}
 
 Future<List<Color>> _pixels(WidgetTester tester, List<Offset> points) async {
   final frame = tester.renderObject<RenderRepaintBoundary>(find.byKey(_screen));
@@ -173,6 +188,120 @@ void main() {
       expect(tester.takeException(), isNull);
     } finally {
       await fixture.close(tester);
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
+
+  testWidgets('reader crops a cached spread, restores one original and keeps the crop when enhanced or scrolling', (tester) async {
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const upscale = MethodChannel('jhentai/reader_super_resolution');
+    final originals = [for (final image in fixture.images) File('${pathService.tempDir.path}/$cacheImageFolderName/${keyToMd5(image.url)}')];
+    final output = File('${pathService.tempDir.path}/enhanced.png');
+    final detections = <String>[];
+    final copied = <String>[];
+    try {
+      final sourceBytes = (await tester.runAsync(() => _scan(1)))!;
+      for (final file in originals) {
+        file.writeAsBytesSync(sourceBytes);
+      }
+      output.writeAsBytesSync((await tester.runAsync(() => _scan(2)))!);
+      messenger.setMockMethodCallHandler(macosReaderPageOperations, (call) async {
+        if (call.method == 'fileStamps') {
+          return [for (final path in call.arguments as List) [path, path]];
+        }
+        if (call.method == 'prepareClipboard') {
+          copied.addAll([for (final page in call.arguments as List) page['path'] as String]);
+          return {'id': 'preview-copy'};
+        }
+        if (call.method == 'commitClipboard') {
+          return {'status': 'copied', 'count': copied.length};
+        }
+        expect(call.method, 'detectWhiteMargins');
+        detections.add(call.arguments['path'] as String);
+        return {'status': 'cropped', 'bounds': [0.25, 0.2, 0.7, 0.8], 'width': 800, 'height': 1000};
+      });
+      messenger.setMockMethodCallHandler(upscale, (call) async => call.method == 'request'
+          ? {'status': 'ready', 'path': output.path, 'width': 1600, 'height': 2000, 'sourceDigest': 'fixture', 'modelId': 'fixture'}
+          : null);
+      readSetting.enableMaxImageKilobyte.value = false;
+      await open(tester, ReadMode.online, ReadDirection.left2rightDoubleColumn);
+      final reader = Get.find<ReadPageLogic>();
+      Finder raw(int index) => find.descendant(
+          of: find.byWidgetPredicate((w) => w is OnlineReaderBody && w.index == index), matching: find.byType(ExtendedRawImage));
+      Rect? region(int index) => tester.widget<ExtendedRawImage>(raw(index)).sourceRect;
+      expect(detections, isEmpty);
+      final original = tester.getRect(raw(0));
+      expect(await _pixels(tester, [original.centerLeft.translate(12, 0)]), [Colors.white]);
+
+      await tester.tapAt(const Offset(320, 260));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('readSetting'.tr));
+      await tester.pumpAndSettle();
+      final toggle = find.widgetWithText(SwitchListTile, 'trimReaderMargins'.tr);
+      await tester.ensureVisible(toggle);
+      await tester.tap(toggle);
+      await pumpUntil(tester, () => region(0) != null && region(1) != null);
+      expect(detections.toSet(), originals.map((e) => e.path).toSet());
+      expect(region(0), const Rect.fromLTRB(200, 200, 560, 800));
+      final cropped = tester.getRect(raw(0));
+      expect(cropped.height, greaterThan(original.height));
+      expect(cropped.width / cropped.height, closeTo(360 / 600, 0.001));
+      final retain = find.widgetWithText(CheckboxListTile, 'keepReaderPageMargins'.trParams({'page': '1'}));
+      await tester.ensureVisible(retain);
+      await tester.tap(retain);
+      await tester.pump();
+      expect(region(0), isNull);
+      expect(tester.getSize(raw(0)), original.size);
+      expect(region(1), const Rect.fromLTRB(200, 200, 560, 800));
+      final settings = await pumpOperation(tester, localConfigService.read(configKey: ConfigEnum.readSetting));
+      expect((ReadSetting()..applyBeanConfig(settings!)).trimReaderMargins.value, isTrue);
+      await tester.tapAt(const Offset(12, 260));
+      await tester.pumpAndSettle();
+      await tester.tapAt(const Offset(320, 260));
+      await tester.pumpAndSettle();
+
+      final neighbor = tester.getRect(raw(1));
+      expect(await _pixels(tester, [original.centerLeft.translate(12, 0), neighbor.centerLeft.translate(12, 0)]), [Colors.white, _green]);
+      readSetting.readerUpscaleWidthLimit.value = 1080;
+      readSetting.autoUpscaleReaderPages.value = true;
+      await pumpUntil(tester, () => region(1) == const Rect.fromLTRB(400, 400, 1120, 1600));
+      expect(tester.getRect(raw(1)), neighbor);
+
+      // Selecting the enhanced, cropped second page still hands over its original.
+      reader.toggleMenu();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('readerCopyPages'.tr));
+      await pumpUntil(tester, () => find.text('readerCopyReady'.tr).evaluate().length == 2);
+      await tester.tap(find.text('readerPageNumber'.trParams({'page': '2'})));
+      await tester.pump();
+      await tester.tap(find.widgetWithText(FilledButton, 'readerCopySelection'.trParams({'count': '1'})));
+      await pumpUntil(tester, () => find.byType(AlertDialog).evaluate().isEmpty);
+      expect(copied, [originals[1].path]);
+      reader.toggleMenu();
+      await tester.pumpAndSettle();
+      readSetting.autoUpscaleReaderPages.value = false;
+      await pumpUntil(tester, () => region(1) == const Rect.fromLTRB(200, 200, 560, 800));
+
+      readSetting.readDirection.value = ReadDirection.top2bottomList;
+      await pumpUntil(tester, () => reader.state.imageContainerSizes[0]?.width == 640);
+      reader.jump2ImageIndex(1);
+      await pumpUntil(tester, () => raw(1).evaluate().isNotEmpty && region(1) != null);
+      expect(reader.state.visibleImageIndices.value, contains(1));
+      expect(tester.getSize(raw(1)).width, 640);
+      expect(tester.getSize(raw(1)).height, closeTo(640 * 600 / 360, 0.01));
+      readSetting.trimReaderMargins.value = false;
+      await tester.pump();
+      expect(region(1), isNull);
+      expect(tester.getSize(raw(1)).height, 800);
+      for (final file in originals) {
+        expect(file.readAsBytesSync(), orderedEquals(sourceBytes));
+      }
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(tester.takeException(), isNull);
+    } finally {
+      await fixture.close(tester);
+      messenger.setMockMethodCallHandler(macosReaderPageOperations, null);
+      messenger.setMockMethodCallHandler(upscale, null);
     }
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
 

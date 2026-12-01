@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
 import '../../../setting/read_setting.dart';
+import '../../read/layout/base/reader_original_pages.dart';
+import '../../read/read_page_logic.dart';
 
 class ReaderAppearanceSettings extends StatelessWidget {
   const ReaderAppearanceSettings({super.key});
@@ -65,9 +67,48 @@ class ReaderAppearanceSettings extends StatelessWidget {
               ],
             );
           }),
+          if (ReaderOriginalPages.isSupported) ...[
+            Obx(() => SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text('trimReaderMargins'.tr),
+                  subtitle: Text('trimReaderMarginsHint'.tr),
+                  value: readSetting.trimReaderMargins.value,
+                  onChanged: readSetting.saveTrimReaderMargins,
+                )),
+            if (Get.isRegistered<ReadPageLogic>()) _pageOverrides(Get.find<ReadPageLogic>()),
+          ],
           const Divider(),
         ],
       ),
     );
+  }
+
+  Widget _pageOverrides(ReadPageLogic reader) {
+    return Obx(() {
+      if (!readSetting.trimReaderMargins.value) {
+        return const SizedBox.shrink();
+      }
+      return ValueListenableBuilder<List<int>>(
+        valueListenable: reader.state.visibleImageIndices,
+        builder: (context, visible, _) {
+          final indices = visible.isEmpty ? [reader.state.readPageInfo.currentImageIndex] : visible;
+          return Column(children: [
+            for (final index in indices)
+              Obx(() => CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text('keepReaderPageMargins'.trParams({'page': '${index + 1}'})),
+                    value: reader.keepPageMargins.contains(index),
+                    onChanged: (keep) {
+                      if (keep == true) {
+                        reader.keepPageMargins.add(index);
+                      } else {
+                        reader.keepPageMargins.remove(index);
+                      }
+                    },
+                  )),
+          ]);
+        },
+      );
+    });
   }
 }

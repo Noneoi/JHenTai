@@ -15,6 +15,7 @@ import 'package:jhentai/src/extension/get_logic_extension.dart';
 import 'package:jhentai/src/model/tap_zone_config.dart';
 import 'package:jhentai/src/pages/read/layout/base/base_layout_logic.dart';
 import 'package:jhentai/src/pages/read/layout/base/reader_original_pages.dart';
+import 'package:jhentai/src/pages/read/layout/base/reader_page_margins.dart';
 import 'package:jhentai/src/pages/read/layout/base/reader_upscale_image.dart';
 import 'package:jhentai/src/pages/read/layout/base/reader_viewport.dart';
 import 'package:jhentai/src/pages/read/layout/horizontal_double_column/horizontal_double_column_layout_logic.dart';
@@ -149,6 +150,8 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   bool _appShowsReader = true;
   bool _onlineReaderClosed = false;
   ReaderUpscaleSession? _readerUpscale;
+  final keepPageMargins = <int>{}.obs;
+  late final marginQueue = ReaderMarginQueue();
   ReaderOriginalPages? _originalPages;
 
   ReaderOriginalPages get originalPages {

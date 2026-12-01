@@ -20,6 +20,7 @@ import '../network/online_reader_image.dart';
 import '../pages/read/reader_canvas.dart';
 import '../service/gallery_download/download_path_resolver.dart';
 import '../service/gallery_download/gallery_download_service.dart';
+import '../service/macos_reader_super_resolution.dart';
 
 typedef LoadingProgressWidgetBuilder = Widget Function(double);
 typedef FailedWidgetBuilder = Widget Function(ExtendedImageState state);
@@ -50,6 +51,7 @@ class EHImage extends StatefulWidget {
   final LoadingWidgetBuilder? loadingWidgetBuilder;
   final CompletedWidgetBuilder? completedWidgetBuilder;
   final Widget Function(Widget image, bool singleFrame)? decodedImageBuilder;
+  final ({Rect bounds, Object streamKey})? readerCrop;
   final bool disableAnimation;
 
   /// If true, an animated image only plays its animation while it is visible in
@@ -86,6 +88,7 @@ class EHImage extends StatefulWidget {
     this.loadingWidgetBuilder,
     this.completedWidgetBuilder,
     this.decodedImageBuilder,
+    this.readerCrop,
   }) : super(key: key);
 
   const EHImage.autoLayout({
@@ -113,6 +116,7 @@ class EHImage extends StatefulWidget {
     this.loadingWidgetBuilder,
     this.completedWidgetBuilder,
     this.decodedImageBuilder,
+    this.readerCrop,
   }) : super(key: key);
 
   @override
@@ -292,8 +296,8 @@ class _EHImageState extends State<EHImage> {
     final ImageProvider provider;
     if (widget.disableAnimation && isAnimatedFile) {
       provider = _SingleFrameExtendedFileImageProvider(file);
-    } else if (widget.animateOnlyWhenVisible && !widget.disableAnimation && (isAnimatedFile || GetPlatform.isMacOS)) {
-      provider = _GateExtendedFileImageProvider(file, _gate);
+    } else if (widget.animateOnlyWhenVisible && !widget.disableAnimation && (isAnimatedFile || MacosReaderSuperResolution.isSupported)) {
+      provider = _GateExtendedFileImageProvider(file, isAnimatedFile ? _gate : null);
     } else {
       provider = ExtendedFileImageProvider(file);
     }
@@ -367,6 +371,20 @@ class _EHImageState extends State<EHImage> {
     final custom = widget.completedWidgetBuilder?.call(state);
     if (custom != null) {
       return decorate(custom);
+    }
+    final crop = widget.readerCrop;
+    if (crop != null && identical(crop.streamKey, state.imageStreamKey)) {
+      final frame = state.extendedImageInfo!;
+      final pixels = frame.image;
+      final rect = Rect.fromLTRB(crop.bounds.left * pixels.width, crop.bounds.top * pixels.height,
+          crop.bounds.right * pixels.width, crop.bounds.bottom * pixels.height);
+      return LayoutBuilder(builder: (context, constraints) {
+        final destination = applyBoxFit(BoxFit.contain, rect.size, constraints.biggest).destination;
+        return ReaderCanvas.buildImage(context, (tint) => decorate(ExtendedRawImage(
+              image: pixels, sourceRect: rect, width: destination.width, height: destination.height,
+              fit: BoxFit.fill, scale: frame.scale, color: tint, colorBlendMode: BlendMode.srcATop,
+            )));
+      });
     }
     FittedSizes fittedSizes = applyBoxFit(
       widget.fit,
@@ -548,15 +566,24 @@ class _GateExtendedFileImageProvider extends ExtendedFileImageProvider {
   // ignore: prefer_const_constructors_in_immutables
   _GateExtendedFileImageProvider(super.file, this.gate);
 
-  final EHImageAnimationGate gate;
+  final EHImageAnimationGate? gate;
+
+  // Non-gated files share the original cache key with covers and other readers.
+  // A stream warmed by a different provider keeps low sampling if its codec's
+  // frame count is unknown.
+  @override
+  Future<FileImage> obtainKey(ImageConfiguration configuration) =>
+      gate == null ? SynchronousFuture(ExtendedFileImageProvider(file)) : super.obtainKey(configuration);
 
   @override
   ImageStreamCompleter loadImage(FileImage key, ImageDecoderCallback decode) {
-    if (!GetPlatform.isMacOS) {
+    if (!MacosReaderSuperResolution.isSupported) {
       return super.loadImage(key, decode);
     }
     late final ImageStreamCompleter stream;
-    stream = super.loadImage(key, (buffer, {getTargetSize}) async {
+    // Delegate non-gated misses to the owner of the normal file cache key.
+    final load = gate == null ? (key as ExtendedFileImageProvider).loadImage : super.loadImage;
+    stream = load(key, (buffer, {getTargetSize}) async {
       final codec = await decode(buffer, getTargetSize: getTargetSize);
       _singleFrameStreams[stream] = codec.frameCount == 1;
       return codec;
@@ -567,7 +594,8 @@ class _GateExtendedFileImageProvider extends ExtendedFileImageProvider {
   @override
   Future<ui.Codec> instantiateImageCodec(Uint8List data, ImageDecoderCallback decode) async {
     final ui.Codec codec = await super.instantiateImageCodec(data, decode);
-    return codec.frameCount > 1 ? _PausableCodec(codec, gate) : codec;
+    final gate = this.gate;
+    return gate != null && codec.frameCount > 1 ? _PausableCodec(codec, gate) : codec;
   }
 }
 

@@ -15,30 +15,48 @@ class ReaderPageFrame extends StatefulWidget {
 
   static Widget display(ExtendedRawImage original, {required bool singleFrame, RawImage? enhanced}) {
     final pixels = enhanced?.image ?? original.image!;
-    final source = Size(pixels.width.toDouble(), pixels.height.toDouble());
-    final Widget frame = enhanced ?? original;
-    if ((!singleFrame && enhanced == null) || source.longestSide < 1024) {
-      return DecodedReaderImage(child: frame);
+    var region = original.sourceRect;
+    if (region != null && enhanced != null) {
+      final sx = pixels.width / original.image!.width;
+      final sy = pixels.height / original.image!.height;
+      region = Rect.fromLTRB(region.left * sx, region.top * sy, region.right * sx, region.bottom * sy);
     }
-    return ReaderPageFrame._(
-      source: source,
-      paintFrame: (quality) {
-        if (quality == FilterQuality.low) {
-          return frame;
-        }
-        if (enhanced != null) {
-          return RawImage(
-            image: pixels, width: enhanced.width, height: enhanced.height, scale: enhanced.scale,
-            fit: enhanced.fit, color: enhanced.color, colorBlendMode: enhanced.colorBlendMode,
-            invertColors: enhanced.invertColors, filterQuality: quality,
-          );
-        }
-        return ExtendedRawImage(
-          image: pixels, width: original.width, height: original.height, scale: original.scale,
-          fit: original.fit, color: original.color, colorBlendMode: original.colorBlendMode, filterQuality: quality,
+    final source = region?.size ?? Size(pixels.width.toDouble(), pixels.height.toDouble());
+    Widget paintFrame(FilterQuality quality) {
+      if (quality == FilterQuality.low && (enhanced == null || region == null)) {
+        return enhanced ?? original;
+      }
+      if (enhanced != null && region == null) {
+        return RawImage(
+          image: pixels,
+          width: enhanced.width,
+          height: enhanced.height,
+          scale: enhanced.scale,
+          fit: enhanced.fit,
+          color: enhanced.color,
+          colorBlendMode: enhanced.colorBlendMode,
+          invertColors: enhanced.invertColors,
+          filterQuality: quality,
         );
-      },
-    );
+      }
+      return ExtendedRawImage(
+        image: pixels,
+        sourceRect: region,
+        width: original.width,
+        height: original.height,
+        scale: original.scale,
+        fit: original.fit,
+        color: original.color,
+        colorBlendMode: original.colorBlendMode,
+        invertColors: enhanced?.invertColors ?? original.invertColors,
+        filterQuality: quality,
+      );
+    }
+
+    if ((!singleFrame && enhanced == null) || source.longestSide < 1024) {
+      return DecodedReaderImage(child: paintFrame(FilterQuality.low));
+    }
+    return ReaderPageFrame._(source: source, paintFrame: paintFrame);
   }
 
   @override

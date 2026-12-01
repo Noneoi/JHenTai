@@ -353,7 +353,9 @@ class ReaderOriginalPages {
     if (before != null) {
       return ReaderPageCropResult(_cropStatuses[before.name]!);
     }
-    final result = await _crops.putIfAbsent(page.identity, () => _detect(page).whenComplete(() => _crops.remove(page.identity)));
+    final result = await _crops.putIfAbsent(page.identity, () => _detect(page).whenComplete(() {
+          _crops.remove(page.identity);
+        }));
     final after = _guard(page, isCancelled);
     return after == null ? result : ReaderPageCropResult(_cropStatuses[after.name]!);
   }

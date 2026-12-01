@@ -198,15 +198,11 @@ class HorizontalDoubleColumnLayoutLogic extends BaseLayoutLogic {
   }
 
   @override
-  FittedSizes getImageFittedSize(Size imageSize) {
-    final isSpreadPage = imageSize.width > imageSize.height;
-    return applyBoxFit(
-      BoxFit.contain,
-      Size(imageSize.width, imageSize.height),
-      Size(
-        isSpreadPage ? readPageState.displayRegionSize.width : (readPageState.displayRegionSize.width - readSetting.imageSpace.value) / 2,
-        readPageState.displayRegionSize.height,
-      ),
+  Size getImageLayoutLimit(Size originalSize) {
+    // Cropping the content must never move the original into a different spread.
+    return Size(
+      originalSize.width > originalSize.height ? readPageState.displayRegionSize.width : (readPageState.displayRegionSize.width - readSetting.imageSpace.value) / 2,
+      readPageState.displayRegionSize.height,
     );
   }
 

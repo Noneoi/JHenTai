@@ -18,6 +18,7 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
   RxInt customBrightness = 50.obs;
   final readerBackground = ReaderBackground.black.obs;
   final readerImageBrightness = 100.obs;
+  final trimReaderMargins = false.obs;
   RxInt imageSpace = 6.obs;
   RxBool showThumbnails = true.obs;
   RxBool showScrollBar = true.obs;
@@ -138,6 +139,7 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
     readerBackground.value = ReaderBackground.values.asNameMap()[map['readerBackground']] ?? ReaderBackground.black;
     final brightness = map['readerImageBrightness'];
     readerImageBrightness.value = brightness is int ? brightness.clamp(0, 100) : 100;
+    trimReaderMargins.value = map['trimReaderMargins'] == true;
     imageSpace.value = map['imageSpace'] ?? imageSpace.value;
     showThumbnails.value = map['showThumbnails'] ?? showThumbnails.value;
     showScrollBar.value = map['showScrollBar'] ?? showScrollBar.value;
@@ -191,6 +193,7 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
       'customBrightness': customBrightness.value,
       'readerBackground': readerBackground.value.name,
       'readerImageBrightness': readerImageBrightness.value,
+      'trimReaderMargins': trimReaderMargins.value,
       'imageSpace': imageSpace.value,
       'showThumbnails': showThumbnails.value,
       'showScrollBar': showScrollBar.value,
@@ -268,6 +271,11 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
 
   Future<void> saveReaderImageBrightness(int value) async {
     readerImageBrightness.value = value.clamp(0, 100);
+    await saveBeanConfig();
+  }
+
+  Future<void> saveTrimReaderMargins(bool value) async {
+    trimReaderMargins.value = value;
     await saveBeanConfig();
   }
 
