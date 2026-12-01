@@ -131,8 +131,8 @@ class UIConfig {
     Color(0xfffe93ff),
   ];
 
-  static Widget loadingAnimation(BuildContext context) =>
-      LoadingAnimationWidget.horizontalRotatingDots(color: Theme.of(context).colorScheme.onSurfaceVariant, size: 32);
+  static Widget loadingAnimation(BuildContext context, {Color? color}) =>
+      LoadingAnimationWidget.horizontalRotatingDots(color: color ?? Theme.of(context).colorScheme.onSurfaceVariant, size: 32);
 
   static Color alertColor(BuildContext context) => Theme.of(context).colorScheme.error;
 

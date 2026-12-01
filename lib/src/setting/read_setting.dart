@@ -15,6 +15,8 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
   RxBool keepScreenAwakeWhenReading = true.obs;
   RxBool enableCustomReadBrightness = false.obs;
   RxInt customBrightness = 50.obs;
+  final readerBackground = ReaderBackground.black.obs;
+  final readerImageBrightness = 100.obs;
   RxInt imageSpace = 6.obs;
   RxBool showThumbnails = true.obs;
   RxBool showScrollBar = true.obs;
@@ -130,6 +132,9 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
     keepScreenAwakeWhenReading.value = map['keepScreenAwakeWhenReading'] ?? keepScreenAwakeWhenReading.value;
     enableCustomReadBrightness.value = map['enableCustomReadBrightness'] ?? enableCustomReadBrightness.value;
     customBrightness.value = map['customBrightness'] ?? customBrightness.value;
+    readerBackground.value = ReaderBackground.values.asNameMap()[map['readerBackground']] ?? ReaderBackground.black;
+    final brightness = map['readerImageBrightness'];
+    readerImageBrightness.value = brightness is int ? brightness.clamp(0, 100) : 100;
     imageSpace.value = map['imageSpace'] ?? imageSpace.value;
     showThumbnails.value = map['showThumbnails'] ?? showThumbnails.value;
     showScrollBar.value = map['showScrollBar'] ?? showScrollBar.value;
@@ -176,6 +181,8 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
       'keepScreenAwakeWhenReading': keepScreenAwakeWhenReading.value,
       'enableCustomReadBrightness': enableCustomReadBrightness.value,
       'customBrightness': customBrightness.value,
+      'readerBackground': readerBackground.value.name,
+      'readerImageBrightness': readerImageBrightness.value,
       'imageSpace': imageSpace.value,
       'showThumbnails': showThumbnails.value,
       'showScrollBar': showScrollBar.value,
@@ -241,6 +248,16 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
   Future<void> saveCustomBrightness(int value) async {
     log.debug('saveCustomBrightness:$value');
     customBrightness.value = value;
+    await saveBeanConfig();
+  }
+
+  Future<void> saveReaderBackground(ReaderBackground value) async {
+    readerBackground.value = value;
+    await saveBeanConfig();
+  }
+
+  Future<void> saveReaderImageBrightness(int value) async {
+    readerImageBrightness.value = value.clamp(0, 100);
     await saveBeanConfig();
   }
 
@@ -475,6 +492,17 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
 }
 
 enum DeviceDirection { followSystem, landscape, portrait }
+
+enum ReaderBackground {
+  black(Color(0xFF000000), 'readerBackgroundBlack'),
+  white(Color(0xFFFFFFFF), 'readerBackgroundWhite'),
+  darkGray(Color(0xFF303030), 'readerBackgroundDarkGray');
+
+  const ReaderBackground(this.color, this.labelKey);
+
+  final Color color;
+  final String labelKey;
+}
 
 enum ReadDirection {
   top2bottomList,

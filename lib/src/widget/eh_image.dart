@@ -17,6 +17,7 @@ import 'dart:io' as io;
 import 'dart:ui' as ui;
 
 import '../network/online_reader_image.dart';
+import '../pages/read/reader_canvas.dart';
 import '../service/gallery_download/download_path_resolver.dart';
 import '../service/gallery_download/gallery_download_service.dart';
 
@@ -252,8 +253,7 @@ class _EHImageState extends State<EHImage> {
           case LoadState.completed:
             state.returnLoadStateChangedWidget = true;
 
-            Widget child = widget.completedWidgetBuilder?.call(state) ?? _buildExtendedRawImage(state);
-            child = widget.decodedImageBuilder?.call(child) ?? child;
+            Widget child = _buildDecodedImage(state);
 
             if (widget.borderRadius != BorderRadius.zero) {
               child = ClipRRect(child: child, borderRadius: widget.borderRadius);
@@ -320,8 +320,7 @@ class _EHImageState extends State<EHImage> {
           case LoadState.completed:
             state.returnLoadStateChangedWidget = true;
 
-            Widget child = widget.completedWidgetBuilder?.call(state) ?? _buildExtendedRawImage(state);
-            child = widget.decodedImageBuilder?.call(child) ?? child;
+            Widget child = _buildDecodedImage(state);
 
             child = ClipRRect(child: child, borderRadius: widget.borderRadius);
 
@@ -354,20 +353,31 @@ class _EHImageState extends State<EHImage> {
     return cur / (compressed ?? total ?? cur * 100);
   }
 
-  Widget _buildExtendedRawImage(ExtendedImageState state) {
+  Widget _buildDecodedImage(ExtendedImageState state) {
+    Widget decorate(Widget image) => widget.decodedImageBuilder?.call(image) ?? image;
+
+    final custom = widget.completedWidgetBuilder?.call(state);
+    if (custom != null) {
+      return decorate(custom);
+    }
     FittedSizes fittedSizes = applyBoxFit(
       widget.fit,
       Size(state.extendedImageInfo!.image.width.toDouble(), state.extendedImageInfo!.image.height.toDouble()),
       Size(widget.containerWidth ?? double.infinity, widget.containerHeight ?? double.infinity),
     );
 
-    return ExtendedRawImage(
-      image: state.extendedImageInfo?.image,
-      height: fittedSizes.destination.height == 0 ? null : fittedSizes.destination.height,
-      width: fittedSizes.destination.width == 0 ? null : fittedSizes.destination.width,
-      scale: state.extendedImageInfo?.scale ?? 1.0,
-      fit: widget.fit,
-    );
+    return ReaderCanvas.buildImage(context, (tint) {
+      final image = ExtendedRawImage(
+        image: state.extendedImageInfo?.image,
+        height: fittedSizes.destination.height == 0 ? null : fittedSizes.destination.height,
+        width: fittedSizes.destination.width == 0 ? null : fittedSizes.destination.width,
+        scale: state.extendedImageInfo?.scale ?? 1.0,
+        fit: widget.fit,
+        color: tint,
+        colorBlendMode: BlendMode.srcATop,
+      );
+      return decorate(image);
+    });
   }
 }
 

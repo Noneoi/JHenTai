@@ -24,6 +24,7 @@ class VerticalListLayout extends BaseLayout {
     return GetBuilder<VerticalListLayoutLogic>(
       id: logic.verticalLayoutId,
       builder: (_) => PhotoViewGallery.builder(
+        backgroundDecoration: const BoxDecoration(),
         enableCtrlScrollZoom: true,
         scrollDirection: Axis.vertical,
         itemCount: 1,

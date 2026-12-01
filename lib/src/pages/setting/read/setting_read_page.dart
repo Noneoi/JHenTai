@@ -16,6 +16,7 @@ import '../../../utils/route_util.dart';
 import '../../../utils/text_input_formatter.dart';
 import '../../../utils/toast_util.dart';
 import '../../home_page.dart';
+import 'reader_appearance_settings.dart';
 
 class SettingReadPage extends StatelessWidget {
   final TextEditingController imageRegionWidthRatioController = TextEditingController(text: readSetting.imageRegionWidthRatio.value.toString());
@@ -36,6 +37,7 @@ class SettingReadPage extends StatelessWidget {
               child: ListView(
                 padding: const EdgeInsets.only(top: 16),
                 children: [
+                  if (GetPlatform.isMacOS) const ReaderAppearanceSettings(),
                   if (GetPlatform.isMobile || GetPlatform.isWindows) _buildEnableImmersiveMode().center(),
                   _buildKeepScreenAwake().center(),
                   if (GetPlatform.isMobile) _buildEnableCustomReadBrightness().center(),

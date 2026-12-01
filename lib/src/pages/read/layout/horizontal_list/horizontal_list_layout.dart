@@ -24,6 +24,7 @@ class HorizontalListLayout extends BaseLayout {
   Widget buildBody(BuildContext context) {
     /// user PhotoViewGallery to scale up the whole gallery list, so set itemCount to 1
     return PhotoViewGallery.builder(
+      backgroundDecoration: const BoxDecoration(),
       enableCtrlScrollZoom: true,
       itemCount: 1,
       builder: (_, __) => PhotoViewGalleryPageOptions.customChild(

@@ -16,6 +16,7 @@ import '../../../../widget/icon_text_button.dart';
 import '../../../../widget/loading_state_indicator.dart';
 import '../../read_page_logic.dart';
 import '../../read_page_state.dart';
+import '../../reader_canvas.dart';
 import 'base_layout_logic.dart';
 import 'download_page_placeholder.dart';
 import 'online_reader_body.dart';
@@ -63,7 +64,7 @@ abstract class BaseLayout extends StatelessWidget {
         );
       }
 
-      return Center(child: Container(color: UIConfig.readPageBackGroundColor));
+      return const SizedBox.expand();
     });
   }
 
@@ -119,6 +120,7 @@ abstract class BaseLayout extends StatelessWidget {
   /// wait for [readPageLogic] to parse image href in online mode
   Widget _buildParsingHrefsIndicator(BuildContext context, int index) {
     Size placeHolderSize = logic.getPlaceHolderSize(index);
+    final background = ReaderCanvas.backgroundOf(context);
 
     return GestureDetector(
       onTap: () => readPageLogic.beginToParseImageHref(index),
@@ -132,8 +134,9 @@ abstract class BaseLayout extends StatelessWidget {
             children: [
               LoadingStateIndicator(
                 loadingState: readPageState.parseImageHrefsStates[index],
-                idleWidgetBuilder: () => const CircularProgressIndicator(),
-                errorWidgetBuilder: () => const Icon(Icons.warning, color: UIConfig.readPageWarningButtonColor),
+                idleWidgetBuilder: () => CircularProgressIndicator(color: background.indicator),
+                loadingWidgetBuilder: () => UIConfig.loadingAnimation(context, color: background.indicator),
+                errorWidgetBuilder: () => Icon(Icons.warning, color: background.warning),
               ),
               Text(
                 readPageState.parseImageHrefsStates[index] == LoadingState.error ? readPageState.parseImageHrefErrorMsg! : 'parsingPage'.tr,
@@ -149,6 +152,7 @@ abstract class BaseLayout extends StatelessWidget {
   /// wait for [readPageLogic] to parse image url in online mode
   Widget _buildParsingUrlIndicator(BuildContext context, int index) {
     Size placeHolderSize = logic.getPlaceHolderSize(index);
+    final background = ReaderCanvas.backgroundOf(context);
 
     return GestureDetector(
       onTap: () => readPageLogic.beginToParseImageUrl(index, true),
@@ -162,8 +166,9 @@ abstract class BaseLayout extends StatelessWidget {
             children: [
               LoadingStateIndicator(
                 loadingState: readPageState.parseImageUrlStates[index],
-                idleWidgetBuilder: () => const CircularProgressIndicator(),
-                errorWidgetBuilder: () => const Icon(Icons.warning, color: UIConfig.readPageWarningButtonColor),
+                idleWidgetBuilder: () => CircularProgressIndicator(color: background.indicator),
+                loadingWidgetBuilder: () => UIConfig.loadingAnimation(context, color: background.indicator),
+                errorWidgetBuilder: () => Icon(Icons.warning, color: background.warning),
               ),
               Text(
                 readPageState.parseImageUrlStates[index] == LoadingState.error ? readPageState.parseImageUrlErrorMsg[index]! : 'parsingURL'.tr,
@@ -191,8 +196,8 @@ abstract class BaseLayout extends StatelessWidget {
           galleryImage: image,
           containerWidth: logic.readPageState.imageContainerSizes[index]?.width ?? logic.getPlaceHolderSize(index).width,
           containerHeight: logic.readPageState.imageContainerSizes[index]?.height ?? logic.getPlaceHolderSize(index).height,
-          loadingProgressWidgetBuilder: (double progress) => _loadingProgressWidgetBuilder(index, progress),
-          failedWidgetBuilder: (ExtendedImageState state) => _failedWidgetBuilder(index, state),
+          loadingProgressWidgetBuilder: (double progress) => _loadingProgressWidgetBuilder(context, index, progress),
+          failedWidgetBuilder: (ExtendedImageState state) => _failedWidgetBuilder(context, index, state),
           completedWidgetBuilder: (state) => _onImageDecoded(index, state, load: load),
           decodedImageBuilder: _decodedImageBuilder(index),
           animateOnlyWhenVisible: true,
@@ -203,11 +208,11 @@ abstract class BaseLayout extends StatelessWidget {
   }
 
   /// loading for online mode
-  Widget _loadingProgressWidgetBuilder(int index, double progress) {
+  Widget _loadingProgressWidgetBuilder(BuildContext context, int index, double progress) {
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        CircularProgressIndicator(value: progress),
+        CircularProgressIndicator(value: progress, color: ReaderCanvas.backgroundOf(context).indicator),
         Text('loading'.tr).marginOnly(top: 8),
         Text((index + 1).toString()).marginOnly(top: 4),
       ],
@@ -215,15 +220,16 @@ abstract class BaseLayout extends StatelessWidget {
   }
 
   /// failed for online mode
-  Widget _failedWidgetBuilder(int index, ExtendedImageState state) {
+  Widget _failedWidgetBuilder(BuildContext context, int index, ExtendedImageState state) {
     log.warning('online image widget build failed', state.lastException);
 
+    final foreground = ReaderCanvas.backgroundOf(context).foreground;
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         IconTextButton(
-          icon: const Icon(Icons.error, color: UIConfig.readPageButtonColor),
-          text: Text('networkError'.tr, style: const TextStyle(color: UIConfig.readPageButtonColor)),
+          icon: Icon(Icons.error, color: foreground),
+          text: Text('networkError'.tr, style: TextStyle(color: foreground)),
           onPressed: () => logic.readPageLogic.reloadImage(index),
         ),
         Text((index + 1).toString()),
@@ -311,7 +317,7 @@ abstract class BaseLayout extends StatelessWidget {
             containerHeight: logic.readPageState.imageContainerSizes[index]?.height ?? logic.getPlaceHolderSize(index).height,
             clearMemoryCacheWhenDispose: true,
             loadingWidgetBuilder: () => _loadingWidgetBuilder(context, index),
-            failedWidgetBuilder: (state) => _failedWidgetBuilderForLocalMode(index, state),
+            failedWidgetBuilder: (state) => _failedWidgetBuilderForLocalMode(context, index, state),
             completedWidgetBuilder: (state) => _onImageDecoded(index, state),
             decodedImageBuilder: _decodedImageBuilder(index),
             animateOnlyWhenVisible: true,
@@ -331,10 +337,10 @@ abstract class BaseLayout extends StatelessWidget {
         containerWidth: logic.readPageState.imageContainerSizes[index]?.width ?? logic.getPlaceHolderSize(index).width,
         containerHeight: logic.readPageState.imageContainerSizes[index]?.height ?? logic.getPlaceHolderSize(index).height,
         clearMemoryCacheWhenDispose: true,
-        pausedWidgetBuilder: () => _localFileStatus(index, paused: true),
-        downloadingWidgetBuilder: () => _localFileStatus(index, paused: false),
+        pausedWidgetBuilder: () => _localFileStatus(context, index, paused: true),
+        downloadingWidgetBuilder: () => _localFileStatus(context, index, paused: false),
         loadingWidgetBuilder: () => _loadingWidgetBuilder(context, index),
-        failedWidgetBuilder: (state) => _failedWidgetBuilderForLocalMode(index, state),
+        failedWidgetBuilder: (state) => _failedWidgetBuilderForLocalMode(context, index, state),
         completedWidgetBuilder: (state) => _onImageDecoded(index, state),
         decodedImageBuilder: _decodedImageBuilder(index),
         animateOnlyWhenVisible: true,
@@ -343,11 +349,12 @@ abstract class BaseLayout extends StatelessWidget {
     );
   }
 
-  Widget _localFileStatus(int index, {required bool paused}) {
+  Widget _localFileStatus(BuildContext context, int index, {required bool paused}) {
+    final background = ReaderCanvas.backgroundOf(context);
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        if (paused) const Icon(Icons.pause_circle_outline, color: UIConfig.readPageButtonColor) else const CircularProgressIndicator(),
+        if (paused) Icon(Icons.pause_circle_outline, color: background.foreground) else CircularProgressIndicator(color: background.indicator),
         Text((paused ? 'paused' : 'downloading').tr).marginOnly(top: 8),
         Text((index + 1).toString()),
       ],
@@ -359,22 +366,23 @@ abstract class BaseLayout extends StatelessWidget {
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        UIConfig.loadingAnimation(context),
+        UIConfig.loadingAnimation(context, color: ReaderCanvas.backgroundOf(context).indicator),
         Text((index + 1).toString()),
       ],
     );
   }
 
   /// failed for local mode
-  Widget _failedWidgetBuilderForLocalMode(int index, ExtendedImageState state) {
+  Widget _failedWidgetBuilderForLocalMode(BuildContext context, int index, ExtendedImageState state) {
     log.warning('local image widget build failed', state.lastException);
 
+    final background = ReaderCanvas.backgroundOf(context);
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         IconTextButton(
-          icon: const Icon(Icons.sentiment_very_dissatisfied),
-          text: Text('error'.tr, style: const TextStyle(color: UIConfig.readPageButtonColor)),
+          icon: Icon(Icons.sentiment_very_dissatisfied, color: background.indicator),
+          text: Text('error'.tr, style: TextStyle(color: background.foreground)),
           onPressed: state.reLoadImage,
         ),
         Text((index + 1).toString()),
