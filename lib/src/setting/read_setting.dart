@@ -7,6 +7,7 @@ import 'package:jhentai/src/model/tap_zone_config.dart';
 import 'package:jhentai/src/service/log.dart';
 
 import '../service/jh_service.dart';
+import '../service/macos_reader_super_resolution.dart';
 
 ReadSetting readSetting = ReadSetting();
 
@@ -54,6 +55,8 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
           ? false.obs
           : true.obs;
   RxInt maxImageKilobyte = (1024 * 5).obs;
+  final autoUpscaleReaderPages = false.obs;
+  final readerUpscaleWidthLimit = MacosReaderSuperResolution.defaultWidthLimit.obs;
   RxBool autoDetectWebtoon = false.obs;
 
   static bool isListDirection(ReadDirection d) =>
@@ -167,6 +170,11 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
     landscapeDisplayFirstPageAlone.value = map['landscapeDisplayFirstPageAlone'] ?? map['displayFirstPageAlone'] ?? landscapeDisplayFirstPageAlone.value;
     enableMaxImageKilobyte.value = map['enableMaxImageKilobyte'] ?? enableMaxImageKilobyte.value;
     maxImageKilobyte.value = map['maxImageKilobyte'] ?? maxImageKilobyte.value;
+    autoUpscaleReaderPages.value = map['autoUpscaleReaderPages'] == true;
+    final widthLimit = map['readerUpscaleWidthLimit'];
+    readerUpscaleWidthLimit.value = widthLimit is int && MacosReaderSuperResolution.widthLimits.contains(widthLimit)
+        ? widthLimit
+        : MacosReaderSuperResolution.defaultWidthLimit;
     enableOrientationSpecificReadDirection.value = map['enableOrientationSpecificReadDirection'] ?? enableOrientationSpecificReadDirection.value;
     autoDetectWebtoon.value = map['autoDetectWebtoon'] ?? autoDetectWebtoon.value;
     /// On first load, migrate existing readDirection to both portrait and landscape
@@ -214,6 +222,8 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
       'landscapeDisplayFirstPageAlone': landscapeDisplayFirstPageAlone.value,
       'enableMaxImageKilobyte': enableMaxImageKilobyte.value,
       'maxImageKilobyte': maxImageKilobyte.value,
+      'autoUpscaleReaderPages': autoUpscaleReaderPages.value,
+      'readerUpscaleWidthLimit': readerUpscaleWidthLimit.value,
       'enableOrientationSpecificReadDirection': enableOrientationSpecificReadDirection.value,
       'autoDetectWebtoon': autoDetectWebtoon.value,
       'portraitReadDirection': portraitReadDirection.value.index,
@@ -464,6 +474,18 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
     log.debug('saveMaxImageKilobyte:$value');
     maxImageKilobyte.value = value;
     await saveBeanConfig();
+  }
+
+  Future<void> saveAutoUpscaleReaderPages(bool value) async {
+    autoUpscaleReaderPages.value = value;
+    await saveBeanConfig();
+  }
+
+  Future<void> saveReaderUpscaleWidthLimit(int value) async {
+    if (MacosReaderSuperResolution.widthLimits.contains(value)) {
+      readerUpscaleWidthLimit.value = value;
+      await saveBeanConfig();
+    }
   }
 
   Future<void> saveEnableOrientationSpecificReadDirection(bool value) async {

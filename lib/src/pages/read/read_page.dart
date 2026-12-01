@@ -22,6 +22,7 @@ import 'package:window_manager/window_manager.dart';
 
 import '../../config/ui_config.dart';
 import '../../service/gallery_download/gallery_download_service.dart';
+import '../../service/macos_reader_super_resolution.dart';
 import '../../setting/read_setting.dart';
 import '../../utils/route_util.dart';
 import '../../utils/screen_size_util.dart';
@@ -32,6 +33,7 @@ import '../../widget/eh_read_page_stack.dart';
 import '../../widget/eh_thumbnail.dart';
 import '../../widget/loading_state_indicator.dart';
 import 'layout/horizontal_double_column/horizontal_double_column_layout.dart';
+import 'layout/base/reader_upscale_image.dart';
 import 'layout/vertical_list/vertical_list_layout.dart';
 
 /// Hosts the read page of one gallery, and replaces it with the one of another gallery when user switches to the previous or next
@@ -237,6 +239,13 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
       },
     );
 
+    if (MacosReaderSuperResolution.isSupported) {
+      final layout = child;
+      child = Obx(() => ReaderUpscaleScope(
+            session: logic.configureReaderUpscale(readSetting.autoUpscaleReaderPages.value ? readSetting.readerUpscaleWidthLimit.value : null),
+            child: layout,
+          ));
+    }
     return NotificationListener<ScrollNotification>(
       onNotification: (notification) {
         logic.handleScrollNotification(notification);
@@ -512,6 +521,14 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
                   ),
                 ),
               ),
+              if (MacosReaderSuperResolution.isSupported)
+                Obx(() => IconButton(
+                      tooltip: 'autoUpscaleReaderPages'.tr,
+                      isSelected: readSetting.autoUpscaleReaderPages.value,
+                      icon: const Icon(Icons.auto_awesome_outlined, color: UIConfig.readPageButtonColor),
+                      selectedIcon: Icon(Icons.auto_awesome, color: UIConfig.readPageActiveButtonColor(context)),
+                      onPressed: () => readSetting.saveAutoUpscaleReaderPages(!readSetting.autoUpscaleReaderPages.value),
+                    )),
               if (readSetting.enableBottomMenu.isFalse)
                 IconButton(
                   tooltip: 'readSetting'.tr,

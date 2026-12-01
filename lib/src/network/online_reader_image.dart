@@ -37,6 +37,15 @@ class OnlineReaderImageLoad {
 
   bool get isCancelled => _cancelled;
 
+  /// The disk file belonging to these decoded pixels. A displaced stream may
+  /// keep painting its own pixels after another page refreshed the same URL.
+  File? get decodedCacheFile {
+    final entry = _resolved?.entry;
+    return !_cancelled && entry != null && entry._settled && entry._canPublishCache ? entry._decodedCacheFile : null;
+  }
+
+  bool get hasMultipleFrames => _resolved?.entry._hasMultipleFrames ?? false;
+
   /// Neighbors can finish preloading until they first enter the viewport.
   void setVisible(bool visible) {
     if (_cancelled || visible == _visible) {
@@ -234,6 +243,8 @@ class _OnlineReaderImageEntry {
   ImageStreamCompleter? completer;
   _OnlineReaderImageRequest? _request;
   bool _canPublishCache;
+  File? _decodedCacheFile;
+  bool _hasMultipleFrames = false;
   bool _settled = false;
   bool _cancelled = false;
 
@@ -347,6 +358,7 @@ class _OnlineReaderImageEntry {
           _checkActive();
           cacheFile = File(path.join(directory.path, keyToMd5(provider.url)));
           if (refresh == null && cacheFile.existsSync()) {
+            _decodedCacheFile = cacheFile;
             final data = await cacheFile.readAsBytes();
             _checkActive();
             codec = await provider.instantiateImageCodec(data, decode);
@@ -354,6 +366,7 @@ class _OnlineReaderImageEntry {
         } on OperationCanceledError {
           rethrow;
         } catch (error) {
+          _decodedCacheFile = null;
           _log(error);
         }
       }
@@ -386,6 +399,7 @@ class _OnlineReaderImageEntry {
         }
       }
       _checkActive();
+      _hasMultipleFrames = codec.frameCount > 1;
       final completedRefresh = refresh;
       if (completedRefresh != null) {
         completedRefresh._satisfied = true;
@@ -439,6 +453,11 @@ class _OnlineReaderImageEntry {
       try {
         // A cancellation cannot interleave with this same-volume atomic rename.
         staging.renameSync(destination.path);
+        // Another decode size for this URL can still be showing earlier bytes.
+        for (final entry in OnlineReaderImageProvider._images[provider.url]?.values ?? const <_OnlineReaderImageEntry>[]) {
+          entry._decodedCacheFile = null;
+        }
+        _decodedCacheFile = destination;
         return;
       } on FileSystemException catch (error) {
         _log(error);

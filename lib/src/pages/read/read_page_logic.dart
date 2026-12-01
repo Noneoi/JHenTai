@@ -14,6 +14,7 @@ import 'package:jhentai/src/extension/dio_exception_extension.dart';
 import 'package:jhentai/src/extension/get_logic_extension.dart';
 import 'package:jhentai/src/model/tap_zone_config.dart';
 import 'package:jhentai/src/pages/read/layout/base/base_layout_logic.dart';
+import 'package:jhentai/src/pages/read/layout/base/reader_upscale_image.dart';
 import 'package:jhentai/src/pages/read/layout/base/reader_viewport.dart';
 import 'package:jhentai/src/pages/read/layout/horizontal_double_column/horizontal_double_column_layout_logic.dart';
 import 'package:jhentai/src/pages/read/layout/horizontal_list/horizontal_list_layout_logic.dart';
@@ -146,13 +147,25 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   bool _onlineRouteCurrent = true;
   bool _appShowsReader = true;
   bool _onlineReaderClosed = false;
+  ReaderUpscaleSession? _readerUpscale;
+
+  ReaderUpscaleSession? configureReaderUpscale(int? widthLimit) {
+    if (_onlineReaderClosed) {
+      return null;
+    }
+    if (_readerUpscale?.widthLimit != widthLimit) {
+      _readerUpscale?.dispose();
+      _readerUpscale = widthLimit == null ? null : ReaderUpscaleSession(widthLimit, state.visibleImageIndices, showing: _appShowsReader && _onlineRouteCurrent);
+    }
+    return _readerUpscale;
+  }
 
   @override
   void onInit() {
     super.onInit();
     _retainedDownload?.retainImages(owner: runtimeType.toString());
+    _appShowsReader = _showsReader(WidgetsBinding.instance.lifecycleState);
     if (state.readPageInfo.mode == ReadMode.online) {
-      _appShowsReader = _showsReader(WidgetsBinding.instance.lifecycleState);
       state.visibleImageIndices.addListener(_syncOnlineViewport);
       _syncOnlineViewport();
     }
@@ -378,19 +391,25 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final visible = _showsReader(state);
-    if (_onlineReaderClosed || this.state.readPageInfo.mode != ReadMode.online || _appShowsReader == visible) {
+    if (_onlineReaderClosed || _appShowsReader == visible) {
       return;
     }
     _appShowsReader = visible;
-    _syncOnlineViewport();
+    _readerUpscale?.showing = _appShowsReader && _onlineRouteCurrent;
+    if (this.state.readPageInfo.mode == ReadMode.online) {
+      _syncOnlineViewport();
+    }
   }
 
   void setOnlineRouteCurrent(bool current) {
-    if (_onlineRouteCurrent == current || _onlineReaderClosed || state.readPageInfo.mode != ReadMode.online) {
+    if (_onlineRouteCurrent == current || _onlineReaderClosed) {
       return;
     }
     _onlineRouteCurrent = current;
-    _syncOnlineViewport();
+    _readerUpscale?.showing = _appShowsReader && _onlineRouteCurrent;
+    if (state.readPageInfo.mode == ReadMode.online) {
+      _syncOnlineViewport();
+    }
   }
 
   bool isOnlinePageVisible(int index) => !_onlineReaderClosed && _visibleOnlinePages.contains(index);
@@ -473,10 +492,15 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   }
 
   void closeOnlineReader() {
-    if (_onlineReaderClosed || state.readPageInfo.mode != ReadMode.online) {
+    if (_onlineReaderClosed) {
       return;
     }
     _onlineReaderClosed = true;
+    _readerUpscale?.dispose();
+    _readerUpscale = null;
+    if (state.readPageInfo.mode != ReadMode.online) {
+      return;
+    }
     state.visibleImageIndices.removeListener(_syncOnlineViewport);
     for (final token in [..._hrefParses.values, ..._urlParses.values]) {
       token.cancel();

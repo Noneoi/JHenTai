@@ -7,8 +7,10 @@ import 'package:jhentai/src/setting/read_setting.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
 import '../../../../config/ui_config.dart';
+import '../../../../model/gallery_image.dart';
 import '../../../../network/online_reader_image.dart';
 import '../../../../service/gallery_download/gallery_download_service.dart';
+import '../../../../service/macos_reader_super_resolution.dart';
 import '../../../../service/super_resolution_service.dart';
 import '../../../../service/log.dart';
 import '../../../../widget/eh_image.dart';
@@ -20,6 +22,7 @@ import '../../reader_canvas.dart';
 import 'base_layout_logic.dart';
 import 'download_page_placeholder.dart';
 import 'online_reader_body.dart';
+import 'reader_upscale_image.dart';
 import 'reader_viewport.dart';
 
 class ScrollOffsetToScrollController extends ScrollController {
@@ -80,10 +83,18 @@ abstract class BaseLayout extends StatelessWidget {
     );
   }
 
-  Widget Function(Widget)? _decodedImageBuilder(int index) {
+  Widget Function(Widget)? _decodedImageBuilder(int index, {GalleryImage? source, OnlineReaderImageLoad? load}) {
     // The first decoded frame still uses the placeholder's dimensions. Measure
     // it only after the new fitted dimensions have reached the image widget.
-    return readPageState.imageContainerSizes[index] == null ? null : _markDecodedImage;
+    if (readPageState.imageContainerSizes[index] == null) {
+      return null;
+    }
+    if (source == null || !MacosReaderSuperResolution.isSupported) {
+      return _markDecodedImage;
+    }
+    return (child) => DecodedReaderImage(
+          child: child is ExtendedRawImage ? ReaderUpscaleImage(reader: readPageState, index: index, source: source, load: load, original: child) : child,
+        );
   }
 
   static Widget _markDecodedImage(Widget child) {
@@ -199,7 +210,7 @@ abstract class BaseLayout extends StatelessWidget {
           loadingProgressWidgetBuilder: (double progress) => _loadingProgressWidgetBuilder(context, index, progress),
           failedWidgetBuilder: (ExtendedImageState state) => _failedWidgetBuilder(context, index, state),
           completedWidgetBuilder: (state) => _onImageDecoded(index, state, load: load),
-          decodedImageBuilder: _decodedImageBuilder(index),
+          decodedImageBuilder: _decodedImageBuilder(index, source: image, load: load),
           animateOnlyWhenVisible: true,
           maxBytes: readSetting.enableMaxImageKilobyte.isTrue ? readSetting.maxImageKilobyte.toInt() * 1024 : null,
         ),
@@ -342,7 +353,7 @@ abstract class BaseLayout extends StatelessWidget {
         loadingWidgetBuilder: () => _loadingWidgetBuilder(context, index),
         failedWidgetBuilder: (state) => _failedWidgetBuilderForLocalMode(context, index, state),
         completedWidgetBuilder: (state) => _onImageDecoded(index, state),
-        decodedImageBuilder: _decodedImageBuilder(index),
+        decodedImageBuilder: _decodedImageBuilder(index, source: readPageState.useSuperResolution ? null : readPageState.images[index]),
         animateOnlyWhenVisible: true,
         maxBytes: readSetting.enableMaxImageKilobyte.isTrue ? readSetting.maxImageKilobyte.toInt() * 1024 : null,
       ),

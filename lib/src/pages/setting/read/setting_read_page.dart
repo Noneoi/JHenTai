@@ -12,6 +12,7 @@ import 'package:jhentai/src/setting/style_setting.dart';
 
 import '../../../routes/routes.dart';
 import '../../../service/log.dart';
+import '../../../service/macos_reader_super_resolution.dart';
 import '../../../utils/route_util.dart';
 import '../../../utils/text_input_formatter.dart';
 import '../../../utils/toast_util.dart';
@@ -52,6 +53,10 @@ class SettingReadPage extends StatelessWidget {
                   _buildEnableBottomMenu().center(),
                   _buildEnableAutoSwitchGallery().center(),
                   _buildTapZoneStyle(context).center(),
+                  if (MacosReaderSuperResolution.isSupported) ...[
+                    _buildAutoUpscaleReaderPages().center(),
+                    if (readSetting.autoUpscaleReaderPages.value) _buildReaderUpscaleWidthLimit().center(),
+                  ],
                   _buildEnableImageMaxKilobytes().center(),
                   if (readSetting.enableMaxImageKilobyte.isTrue) _buildImageMaxKilobytes(context).fadeIn(const Key('imageMaxKilobytes')).center(),
                   if (GetPlatform.isDesktop) _buildUseThirdPartyViewer().center(),
@@ -295,6 +300,30 @@ class SettingReadPage extends StatelessWidget {
           toRoute(Routes.settingTapZoneStyle);
         }
       },
+    );
+  }
+
+  Widget _buildAutoUpscaleReaderPages() {
+    return SwitchListTile(
+      title: Text('autoUpscaleReaderPages'.tr),
+      subtitle: Text('autoUpscaleReaderHint'.trParams({'width': '${readSetting.readerUpscaleWidthLimit.value}'})),
+      value: readSetting.autoUpscaleReaderPages.value,
+      onChanged: readSetting.saveAutoUpscaleReaderPages,
+    );
+  }
+
+  Widget _buildReaderUpscaleWidthLimit() {
+    return ListTile(
+      title: Text('readerUpscaleWidthLimit'.tr),
+      trailing: DropdownButton<int>(
+        value: readSetting.readerUpscaleWidthLimit.value,
+        items: MacosReaderSuperResolution.widthLimits.map((width) => DropdownMenuItem(value: width, child: Text('$width px'))).toList(),
+        onChanged: (value) {
+          if (value != null) {
+            readSetting.saveReaderUpscaleWidthLimit(value);
+          }
+        },
+      ),
     );
   }
 
