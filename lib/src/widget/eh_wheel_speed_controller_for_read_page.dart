@@ -7,7 +7,7 @@ import '../setting/mouse_setting.dart';
 class EHWheelSpeedControllerForReadPage extends StatelessWidget {
   final Widget child;
   final ScrollOffsetController scrollOffsetController;
-  final bool Function(PointerScrollEvent event)? ignoreScroll;
+  final bool Function(PointerScrollEvent event)? allowScroll;
 
   /// Called before scrolling, [next] is true if scrolling towards the end of the list
   final void Function(bool next)? onWheelScroll;
@@ -16,7 +16,7 @@ class EHWheelSpeedControllerForReadPage extends StatelessWidget {
     Key? key,
     required this.child,
     required this.scrollOffsetController,
-    this.ignoreScroll,
+    this.allowScroll,
     this.onWheelScroll,
   }) : super(key: key);
 
@@ -26,7 +26,7 @@ class EHWheelSpeedControllerForReadPage extends StatelessWidget {
       /// For some reason (probably because of the high resolution monitor), scroll by mouse wheel is very slow,
       /// so i call [animateTo] to simulate a faster scroll speed.
       onPointerSignal: (PointerSignalEvent event) {
-        if (event is PointerScrollEvent && ignoreScroll?.call(event) != true) {
+        if (event is PointerScrollEvent && allowScroll?.call(event) != false) {
           final double delta = event.scrollDelta.dy * mouseSetting.wheelScrollSpeed.value;
 
           if (delta != 0.0) {

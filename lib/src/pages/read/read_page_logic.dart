@@ -948,12 +948,19 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
     return readSetting.landscapeReadDirection.value;
   }
 
-  bool handlesWheelZoom(PointerScrollEvent event) {
-    if (event.scrollDelta.dy == 0 || !state.focusNode.hasPrimaryFocus || !_onlineRouteCurrent || _onlineReaderClosed) {
+  bool get _hasReaderInputFocus {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    return state.focusNode.hasPrimaryFocus && _onlineRouteCurrent && !_onlineReaderClosed &&
+        (lifecycle == null || lifecycle == AppLifecycleState.resumed);
+  }
+
+  bool handlesWheelZoom(PointerScrollEvent event) => _hasReaderInputFocus && _isZoomWheel(event);
+  bool allowsWheelScroll(PointerScrollEvent event) => _hasReaderInputFocus && !_isZoomWheel(event);
+
+  bool _isZoomWheel(PointerScrollEvent event) {
+    if (event.scrollDelta.dy == 0) {
       return false;
     }
-    final lifecycle = WidgetsBinding.instance.lifecycleState;
-    if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return false;
     final keys = HardwareKeyboard.instance;
     final modifier = switch ((keys.isControlPressed, keys.isAltPressed, keys.isShiftPressed, keys.isMetaPressed)) {
       (true, false, false, false) => ReaderWheelZoomModifier.control,

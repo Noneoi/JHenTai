@@ -26,8 +26,9 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
   RxBool enablePageTurnByVolumeKeys = (GetPlatform.isIOS ? false : true).obs;
   RxBool enablePageTurnAnime = true.obs;
   RxBool enableDoubleTapToScaleUp = false.obs;
-  static const doubleTapZoomFactors = [1.5, 2.0, 2.5];
-  final doubleTapZoomFactor = 2.5.obs;
+  static const defaultDoubleTapZoomFactor = 2.5;
+  static const doubleTapZoomFactors = [1.5, 2.0, defaultDoubleTapZoomFactor];
+  final doubleTapZoomFactor = defaultDoubleTapZoomFactor.obs;
   final wheelZoomModifier = ReaderWheelZoomModifier.control.obs;
   final holdToZoom = false.obs;
   RxBool enableTapDragToScaleUp = false.obs;
@@ -152,7 +153,7 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
     enablePageTurnAnime.value = map['enablePageTurnAnime'];
     enableDoubleTapToScaleUp.value = map['enableDoubleTapToScaleUp'] ?? enableDoubleTapToScaleUp.value;
     final factor = map['doubleTapZoomFactor'];
-    doubleTapZoomFactor.value = factor is num && doubleTapZoomFactors.contains(factor) ? factor.toDouble() : 2.5;
+    doubleTapZoomFactor.value = factor is num && doubleTapZoomFactors.contains(factor) ? factor.toDouble() : defaultDoubleTapZoomFactor;
     wheelZoomModifier.value = ReaderWheelZoomModifier.values.asNameMap()[map['wheelZoomModifier']] ?? ReaderWheelZoomModifier.control;
     holdToZoom.value = map['holdToZoom'] == true;
     enableTapDragToScaleUp.value = map['enableTapDragToScaleUp'] ?? enableTapDragToScaleUp.value;

@@ -30,7 +30,7 @@ class HorizontalListLayout extends BaseLayout {
         controller: state.photoViewController,
         child: EHWheelSpeedControllerForReadPage(
           scrollOffsetController: state.scrollOffsetController,
-          ignoreScroll: readPageLogic.handlesWheelZoom,
+          allowScroll: readPageLogic.allowsWheelScroll,
           onWheelScroll: logic.onWheelScroll,
           child: ScrollablePositionedList.separated(
             scrollDirection: Axis.horizontal,

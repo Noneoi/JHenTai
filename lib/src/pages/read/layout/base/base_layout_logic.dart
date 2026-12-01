@@ -120,7 +120,7 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
   }
 
   void onPointerScroll(PointerScrollEvent value) {
-    if (readPageLogic.handlesWheelZoom(value)) {
+    if (!readPageLogic.allowsWheelScroll(value)) {
       return;
     }
 

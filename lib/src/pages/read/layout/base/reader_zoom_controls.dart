@@ -1,7 +1,8 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 import 'package:photo_view/photo_view.dart';
-import 'package:photo_view/src/core/photo_view_core.dart';
+// PhotoView's combined double-tap and drag recognizer is specific to the pinned fork.
+// ignore: implementation_imports
 import 'package:photo_view/src/core/photo_view_gesture_detector.dart';
 
 import 'reader_photo_transform.dart';
@@ -23,11 +24,12 @@ class ReaderZoomControls extends StatefulWidget {
 class _ReaderZoomControlsState extends State<ReaderZoomControls> {
   Offset? _doubleTapPoint;
 
-  PhotoViewCoreState get _photo => context.findAncestorStateOfType<PhotoViewCoreState>()!;
-
   void _doubleTap() {
-    final photo = _photo;
-    final point = _doubleTapPoint!;
+    final point = _doubleTapPoint;
+    if (point == null) {
+      return;
+    }
+    final photo = ReaderPhotoTransform.of(context);
     final fit = photo.scaleBoundaries.initialScale;
     final zoomIn = photo.scaleStateController.scaleState == PhotoViewScaleState.initial;
     photo.onScaleStart(ScaleStartDetails(focalPoint: point));
@@ -37,19 +39,21 @@ class _ReaderZoomControlsState extends State<ReaderZoomControls> {
   }
 
   void _dragStart(TapDragZoomStartDetails details) {
-    final photo = _photo;
+    final photo = ReaderPhotoTransform.of(context);
     photo.onZoomStart(TapDragZoomStartDetails(focalPoint: details.focalPoint, localPoint: photo.viewportPoint(details.focalPoint)));
   }
 
   void _dragUpdate(TapDragZoomUpdateDetails details) {
-    final photo = _photo;
+    final photo = ReaderPhotoTransform.of(context);
     photo.onZoomUpdate(TapDragZoomUpdateDetails(focalPoint: details.focalPoint, localPoint: photo.viewportPoint(details.focalPoint)));
   }
 
   void _wheel(PointerSignalEvent event) {
-    if (event is! PointerScrollEvent || !widget.handlesWheelZoom(event)) return;
+    if (event is! PointerScrollEvent || !widget.handlesWheelZoom(event)) {
+      return;
+    }
     GestureBinding.instance.pointerSignalResolver.register(event, (_) {
-      final photo = _photo;
+      final photo = ReaderPhotoTransform.of(context);
       photo.onScaleStart(ScaleStartDetails(focalPoint: event.position));
       // Keep the original wheel sensitivity. Apply each delta to the last
       // delivered transform, including multiple wheel ticks within one frame.
@@ -73,10 +77,10 @@ class _ReaderZoomControlsState extends State<ReaderZoomControls> {
           behavior: HitTestBehavior.translucent,
           onPointerSignal: _wheel,
         ),
-        RawGestureDetector(
-          behavior: HitTestBehavior.translucent,
-          gestures: {
-            if (doubleTap || widget.tapDrag)
+        if (doubleTap || widget.tapDrag)
+          RawGestureDetector(
+            behavior: HitTestBehavior.translucent,
+            gestures: {
               DoubleTapAndTagDragZoomGestureRecognizer: GestureRecognizerFactoryWithHandlers<DoubleTapAndTagDragZoomGestureRecognizer>(
                 () => DoubleTapAndTagDragZoomGestureRecognizer(allowedButtonsFilter: (buttons) => buttons == kPrimaryButton),
                 (recognizer) => recognizer
@@ -85,10 +89,10 @@ class _ReaderZoomControlsState extends State<ReaderZoomControls> {
                   ..onDoubleTap = doubleTap ? _doubleTap : null
                   ..onZoomStart = widget.tapDrag ? _dragStart : null
                   ..onZoomUpdate = widget.tapDrag ? _dragUpdate : null
-                  ..onZoomEnd = widget.tapDrag ? () => _photo.onZoomEnd() : null,
+                  ..onZoomEnd = widget.tapDrag ? () => ReaderPhotoTransform.of(context).onZoomEnd() : null,
               ),
-          },
-        ),
+            },
+          ),
       ],
     );
   }

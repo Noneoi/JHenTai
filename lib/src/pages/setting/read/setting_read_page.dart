@@ -266,7 +266,9 @@ class SettingReadPage extends StatelessWidget {
                   label: Text('${number.format(factor)}×'),
                   selected: factor == readSetting.doubleTapZoomFactor.value,
                   onSelected: (selected) {
-                    if (selected) readSetting.saveDoubleTapZoomFactor(factor);
+                    if (selected) {
+                      readSetting.saveDoubleTapZoomFactor(factor);
+                    }
                   },
                 ),
             ],
@@ -294,7 +296,9 @@ class SettingReadPage extends StatelessWidget {
             DropdownMenuItem(value: modifier, child: Text(keyLabel(modifier))),
         ],
         onChanged: (value) {
-          if (value != null) readSetting.saveWheelZoomModifier(value);
+          if (value != null) {
+            readSetting.saveWheelZoomModifier(value);
+          }
         },
       ),
     );

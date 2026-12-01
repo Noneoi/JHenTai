@@ -38,11 +38,16 @@ void main() {
       home: const Scaffold(),
       getPages: [GetPage(name: '/reader', page: () => const ReadPage())],
     ));
-    Get.toNamed<void>('/reader', arguments: ReadPageInfo(
-      mode: ReadMode.local, galleryTitle: 'Zoom fixture', initialIndex: 0,
-      pageCount: fixture.pageCount, images: fixture.images,
-      readProgressRecordStorageKey: 'zoom-fixture', useSuperResolution: false,
-    ));
+    Get.toNamed<void>('/reader',
+        arguments: ReadPageInfo(
+          mode: ReadMode.local,
+          galleryTitle: 'Zoom fixture',
+          initialIndex: 0,
+          pageCount: fixture.pageCount,
+          images: fixture.images,
+          readProgressRecordStorageKey: 'zoom-fixture',
+          useSuperResolution: false,
+        ));
     await pumpUntil(tester, () => find.byType(DecodedReaderImage).hitTestable().evaluate().isNotEmpty);
     await tester.pumpAndSettle();
     return Get.find<ReadPageLogic>();
@@ -67,8 +72,10 @@ void main() {
       }
 
       for (final direction in [
-        ReadDirection.left2rightSinglePage, ReadDirection.right2leftDoubleColumn,
-        ReadDirection.right2leftList, ReadDirection.top2bottomList,
+        ReadDirection.left2rightSinglePage,
+        ReadDirection.right2leftDoubleColumn,
+        ReadDirection.right2leftList,
+        ReadDirection.top2bottomList,
       ]) {
         readSetting.readDirection.value = direction;
         await tester.pump();
@@ -116,6 +123,7 @@ void main() {
         await tester.sendEventToBinding(PointerScrollEvent(position: point, scrollDelta: Offset(0, dy)));
         await tester.pumpAndSettle();
       }
+
       final first = currentPhoto();
       final image = tester.renderObject<RenderBox>(visible.first);
       final original = image.globalToLocal(point);
@@ -171,6 +179,7 @@ void main() {
       await tester.pump();
       await wheel(-5);
       expect(second.scale, 1.25);
+      expect(reader.state.readPageInfo.currentImageIndex, 1);
       await tester.sendKeyUpEvent(LogicalKeyboardKey.altRight);
       reader.state.focusNode.requestFocus();
       readSetting.readDirection.value = ReadDirection.top2bottomList;
@@ -250,6 +259,14 @@ void main() {
       await interrupted.moveTo(end);
       await interrupted.up();
       reader.state.focusNode.requestFocus();
+      await tester.pump();
+
+      final pending = await tester.startGesture(start, kind: PointerDeviceKind.mouse);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump(kLongPressTimeout + const Duration(milliseconds: 1));
+      expect(photo.controller.value, before);
+      await pending.up();
       await tester.pump();
 
       final previousPage = await hold();
