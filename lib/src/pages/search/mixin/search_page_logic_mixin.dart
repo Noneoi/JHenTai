@@ -189,7 +189,7 @@ mixin SearchPageLogicMixin on BasePageLogic {
       updateSafely();
       return;
     }
-    await refreshAfterTemporarySearchFilters(recordHistory: false);
+    await refreshAfterSearchFilterChange(recordHistory: false);
   }
 
   SearchConfig _configuredSearchWithCurrentInput() {
@@ -225,10 +225,10 @@ mixin SearchPageLogicMixin on BasePageLogic {
   }
 
   @override
-  Future<void> applySearchFilters(SearchConfig searchConfig) {
+  Future<void> applySearchFilters(SearchConfig searchConfig) async {
     // The narrow input may already contain an unsubmitted draft. Compare with the results on screen.
-    final submitted = _gallerySearch?.config ?? _nonGallerySearchSource?.config;
-    if (UIConfig.isMacOS && state.hasSearched && state.redirectUrl == null && submitted?.isSameQueryAs(searchConfig) == true) {
+    final submitted = UIConfig.isMacOS && state.hasSearched && state.redirectUrl == null ? _gallerySearch?.config ?? _nonGallerySearchSource?.config : null;
+    if (submitted?.isSameQueryAs(searchConfig) == true) {
       _forgetTemporarySearchFilters();
       state.searchConfig = searchConfig;
       if (state.bodyType == SearchPageBodyType.suggestionAndHistory) {
@@ -237,18 +237,22 @@ mixin SearchPageLogicMixin on BasePageLogic {
       } else {
         updateSafely();
       }
-      return Future.value();
+      return;
     }
-    if (!hasTemporarySearchFilters) {
+    final wasTemporary = hasTemporarySearchFilters;
+    if (!wasTemporary && submitted == null) {
       return super.applySearchFilters(searchConfig);
     }
     _forgetTemporarySearchFilters();
     state.searchConfig = searchConfig;
-    return refreshAfterTemporarySearchFilters(recordHistory: true);
+    await Future.wait([
+      refreshAfterSearchFilterChange(recordHistory: true),
+      if (!wasTemporary && useSearchConfig) saveSearchConfig(searchConfig),
+    ]);
   }
 
   @protected
-  Future<void> refreshAfterTemporarySearchFilters({required bool recordHistory}) {
+  Future<void> refreshAfterSearchFilterChange({required bool recordHistory}) {
     state.searchFieldFocusNode.unfocus();
     return refreshSearchResults(recordHistory: recordHistory, keepSearchSite: true, replaceSearch: true);
   }

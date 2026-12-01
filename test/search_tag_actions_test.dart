@@ -37,12 +37,39 @@ void main() {
       config.setAiExclusion(false);
       expect(config.computeFullKeywords(), text);
     }
+  });
+
+  test('an unfinished quote saves the executable AI exclusion and restores the original search editor', () {
     const unfinished = r'title:"Paper -o:ai_generated$ notes';
-    final draft = SearchConfig(keyword: unfinished)..setAiExclusion(true);
-    expect(draft.computeFullKeywords(), '-other:"ai generated\$" $unfinished');
-    expect(SearchConfig.fromJson(draft.toJson()).computeFullKeywords(), draft.computeFullKeywords());
-    draft.setAiExclusion(false);
-    expect(draft.keyword, unfinished);
+    const raw = TagData(namespace: '', key: '  $unfinished');
+    const exclusion = r'-other:"ai generated$"';
+    for (final original in [
+      SearchConfig(keyword: '  $unfinished', language: 'english'),
+      SearchConfig(tags: const [raw], language: 'english'),
+    ]) {
+      final draft = original.copyWith()..setAiExclusion(true);
+      expect(draft.computeFullKeywords(), '$exclusion $unfinished');
+      final wire = draft.toJson();
+      // The fixed legacy fields are the query an older reader can execute.
+      final legacyTags = (wire['tags'] as List?)?.map((tag) => TagData.fromJson(tag)).toList();
+      expect(SearchConfig(keyword: wire['keyword'], tags: legacyTags, language: wire['language']).toQueryParameters(), draft.toQueryParameters());
+      final reopened = SearchConfig.fromJson(wire);
+      expect(reopened.keyword, original.keyword);
+      expect(reopened.hasStructuredAiExclusion, isTrue);
+      expect(reopened.toQueryParameters(), draft.toQueryParameters());
+      reopened.setAiExclusion(false);
+      expect(reopened.tags ?? [], original.tags ?? []);
+      expect(reopened.toQueryParameters(), original.toQueryParameters());
+
+      final changedText = {...wire, 'keyword': 'Revised title'};
+      final changedTags = {...wire, 'tags': [const TagData(namespace: 'artist', key: 'paper').toJson()]};
+      final editedText = SearchConfig.fromJson(changedText);
+      final editedTags = SearchConfig.fromJson(changedTags);
+      expect(editedText.computeFullKeywords(), 'Revised title');
+      expect(editedTags.computeFullKeywords(), '$exclusion $unfinished artist:"paper\$"');
+      expect(editedText.hasStructuredAiExclusion, isFalse);
+      expect(editedTags.hasStructuredAiExclusion, isFalse);
+    }
   });
 
   test('switch edits only matching exclusions and lets later handwritten text own a saved query', () {

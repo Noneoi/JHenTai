@@ -17,6 +17,8 @@ enum PublishDateOrder { newestFirst, oldestFirst }
 
 @JsonSerializable()
 class SearchConfig {
+  static const searchTextEditorKey = 'searchTextEditor';
+
   SearchType searchType = SearchType.gallery;
 
   /// The displayed order for ordinary gallery searches.
@@ -266,10 +268,12 @@ class SearchConfig {
     }
   }
 
-  String computeFullKeywords() {
+  String computeFullKeywords() => _renderSearchKeywords(_submittedTags).text;
+
+  ({String text, bool prependedAiExclusion}) _renderSearchKeywords(Iterable<TagData>? submittedTags) {
     final text = StringBuffer(keyword ?? '');
     var prependShortcut = false;
-    for (final tag in _submittedTags ?? const <TagData>[]) {
+    for (final tag in submittedTags ?? const <TagData>[]) {
       // Appending inside an unfinished phrase would change the user's text and swallow the exclusion.
       if (tag.isAiExclusionShortcut && hasUnclosedSearchQuote(text.toString())) {
         prependShortcut = true;
@@ -278,7 +282,7 @@ class SearchConfig {
       }
     }
     final query = text.toString().trim();
-    return prependShortcut ? '${aiGeneratedExclusion.toSearchKeyword()} $query' : query;
+    return (text: prependShortcut ? '${aiGeneratedExclusion.toSearchKeyword()} $query' : query, prependedAiExclusion: prependShortcut);
   }
 
   String computeTagKeywords({required bool withTranslation, required String separator}) {
@@ -413,6 +417,22 @@ class SearchConfig {
   }
 
   factory SearchConfig.fromJson(Map<String, dynamic> json) {
+    var keyword = json["keyword"] as String?;
+    var tags = (json["tags"] as List?)?.cast<Map<String, dynamic>>().map(searchTagFromJson).toList();
+    if (json[searchTextEditorKey] case {"keyword": final String? originalKeyword, "tags": final List<dynamic> originalTags}
+        when tags?.isNotEmpty != true) {
+      try {
+        final editable = SearchConfig(keyword: originalKeyword, tags: originalTags.cast<Map<String, dynamic>>().map(searchTagFromJson).toList());
+        final rendered = editable._renderSearchKeywords(editable._submittedTags);
+        // Older versions can edit the executable fields while retaining extra snapshot fields.
+        if (rendered.prependedAiExclusion && rendered.text == keyword) {
+          keyword = editable.keyword;
+          tags = editable.tags;
+        }
+      } on TypeError {
+        // Ignore malformed editor data and keep the saved query.
+      }
+    }
     return SearchConfig(
       searchType: SearchType.values[json["searchType"]],
       publishDateOrder: json["publishDateOrder"] == PublishDateOrder.oldestFirst.name ? PublishDateOrder.oldestFirst : PublishDateOrder.newestFirst,
@@ -426,8 +446,8 @@ class SearchConfig {
       includeCosplay: json["includeCosplay"],
       includeAsianPorn: json["includeAsianPorn"],
       includeMisc: json["includeMisc"],
-      keyword: json["keyword"],
-      tags: (json["tags"] as List?)?.cast<Map<String, dynamic>>().map(searchTagFromJson).toList(),
+      keyword: keyword,
+      tags: tags,
       language: json["language"],
       onlySearchExpungedGalleries: json["searchExpungedGalleries"],
       onlyShowGalleriesWithTorrents: json["onlyShowGalleriesWithTorrents"],
@@ -442,6 +462,12 @@ class SearchConfig {
   }
 
   Map<String, dynamic> toJson() {
+    final submitted = _submittedTags;
+    final tagsJson = submitted?.map((tag) => tag.toSearchTagJson()).toList();
+    final rendered = submitted?.any((tag) => tag.isAiExclusionShortcut) == true ? _renderSearchKeywords(submitted) : null;
+    // Old clients always append tags. Put the complete executable text in their keyword
+    // field when the shortcut needs to come first, and keep the editor's inputs separately.
+    final flattened = rendered?.prependedAiExclusion == true;
     return {
       "searchType": searchType.index,
       "publishDateOrder": publishDateOrder.name,
@@ -455,8 +481,9 @@ class SearchConfig {
       "includeCosplay": includeCosplay,
       "includeAsianPorn": includeAsianPorn,
       "includeMisc": includeMisc,
-      "keyword": keyword,
-      "tags": _submittedTags?.map((tag) => tag.toSearchTagJson()).toList(),
+      "keyword": flattened ? rendered!.text : keyword,
+      "tags": flattened ? null : tagsJson,
+      if (flattened) searchTextEditorKey: {"keyword": keyword, "tags": tagsJson},
       "language": language,
       "searchExpungedGalleries": onlySearchExpungedGalleries,
       "onlyShowGalleriesWithTorrents": onlyShowGalleriesWithTorrents,

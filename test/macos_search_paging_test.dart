@@ -30,6 +30,7 @@ import 'package:jhentai/src/service/archive_download_service.dart';
 import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
 import 'package:jhentai/src/service/local_config_service.dart';
 import 'package:jhentai/src/service/quick_search_service.dart';
+import 'package:jhentai/src/service/search_resume_service.dart';
 import 'package:jhentai/src/service/tag_translation_service.dart';
 import 'package:jhentai/src/service/read_progress_service.dart';
 import 'package:jhentai/src/service/search_history_service.dart';
@@ -39,6 +40,7 @@ import 'package:jhentai/src/setting/eh_setting.dart';
 import 'package:jhentai/src/setting/preference_setting.dart';
 import 'package:jhentai/src/setting/style_setting.dart';
 import 'package:jhentai/src/utils/route_util.dart';
+import 'package:jhentai/src/utils/search_util.dart';
 import 'package:jhentai/src/widget/eh_gallery_category_tag.dart';
 import 'package:jhentai/src/widget/eh_gallery_list_card_.dart';
 import 'package:jhentai/src/widget/eh_gallery_waterflow_card.dart';
@@ -81,6 +83,29 @@ void main() {
         await _searchWithSuggestions(window);
       } finally {
         tagTranslationService = previousLibrary;
+        await window.close();
+      }
+    }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
+
+    testWidgets('local tag completion keeps the explicit operator and surrounding text, wide=$wide', (t) async {
+      final window = _Window(t, wide: wide, oldest: false);
+      final previousLibrary = tagTranslationService;
+      tagTranslationService = TagTranslationService();
+      await window.mount();
+      try {
+        await _completeTagAfterOperator(window);
+      } finally {
+        tagTranslationService = previousLibrary;
+        await window.close();
+      }
+    }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
+
+    testWidgets('restored search keeps its site when changing AI exclusion, wide=$wide', (t) async {
+      final window = _Window(t, wide: wide, oldest: false);
+      await window.mount(allowEx: true);
+      try {
+        await _editRestoredSearch(window);
+      } finally {
         await window.close();
       }
     }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
@@ -247,6 +272,101 @@ Future<void> _searchCategoryFromDetails(_Window w) async {
   expect(w.logic.state.searchConfig.publishDateOrder, PublishDateOrder.newestFirst);
   // In the wide window the normal detail redirect fetched EH for the EX address.
   expect(w.site.details.map((detail) => detail.isEH), [true, true]);
+
+  await w.click(_filterButton(w));
+  final expunged = find.widgetWithText(ListTile, 'onlySearchExpungedGalleries'.tr);
+  await Scrollable.ensureVisible(t.element(expunged), alignment: .5);
+  await w.frames();
+  await w.click(find.descendant(of: expunged, matching: find.byType(Switch)).hitTestable());
+  await w.click(_confirmFilter);
+  await pumpUntil(t, () => queries.length >= 4 && w.logic.state.galleries.isNotEmpty);
+  expect(hosts.last, detailHost);
+  expect(queries.last, {'f_cats': '767', 'f_sh': 'on'});
+}
+
+Finder _filterButton(_Window w) => w.wide ? w.key('macos-search-filter') : find.byIcon(Icons.filter_alt_outlined).hitTestable();
+
+Finder get _confirmFilter => find.descendant(of: find.byType(EHSearchConfigDialog), matching: find.byTooltip('OK'.tr));
+
+Future<void> _completeTagAfterOperator(_Window w) async {
+  final t = w.t;
+  await pumpOperation(t, appDb.into(appDb.tag).insert(const TagData(namespace: 'artist', key: 'paper boat', tagName: '纸舟')));
+  preferenceSetting.enableTagZHTranslation.value = true;
+  tagTranslationService.timeStamp.value = 'local';
+  await w.click(find.byIcon(Icons.search).hitTestable().first);
+  final editor = w.wide ? w.input : _field('keyword');
+  if (!w.wide) {
+    await t.enterText(w.input, 'Notebook');
+    await t.testTextInput.receiveAction(TextInputAction.search);
+    await pumpUntil(t, () => w.requests.isNotEmpty && w.logic.state.galleries.isNotEmpty);
+    await w.click(_filterButton(w));
+  }
+
+  final operator = w.wide ? '-' : '~';
+  final input = 'paper ${operator}boaX letter';
+  await t.ensureVisible(editor);
+  await t.tap(editor);
+  t.testTextInput.updateEditingValue(TextEditingValue(text: input, selection: TextSelection.collapsed(offset: input.indexOf('X'))));
+  final row = find.byKey(const ValueKey('macos-search-tag-artist:paper boat'));
+  await pumpUntil(t, () => row.evaluate().isNotEmpty);
+  await t.ensureVisible(row);
+  await w.click(row);
+  if (w.wide) {
+    await t.testTextInput.receiveAction(TextInputAction.search);
+  } else {
+    await w.click(_confirmFilter);
+  }
+  await pumpUntil(t, () => w.requests.any((request) => request['f_search']!.contains('paper boat')) && w.logic.state.galleries.isNotEmpty);
+  expect(w.requests.last['f_search'], w.wide ? r'paper -artist:"paper boat$" letter' : r'paper  letter ~artist:"paper boat$"');
+}
+
+Future<void> _editRestoredSearch(_Window w) async {
+  final t = w.t;
+  const text = r'title:"Field  -o:ai_generated$  notes"';
+  final requests = <(String, Map<String, String>)>[];
+  w.site.searchPage = (request) {
+    final query = request.uri.queryParameters;
+    if (query.containsKey('f_search')) {
+      requests.add((request.headers.value(HttpHeaders.hostHeader)!, query));
+    }
+    return w.page(w.range(100, 15));
+  };
+  ehSetting.site.value = 'EX';
+  await pumpOperation(t, quickSearchService.addQuickSearch('Field notes', SearchConfig(keyword: text, pageAtLeast: 4)));
+  await w.click(w.wide ? w.key('home-quick-search') : find.byTooltip('quickSearch'.tr).hitTestable().first);
+  await w.click(find.widgetWithText(ListTile, 'Field notes').hitTestable());
+  await pumpUntil(t, () => requests.isNotEmpty && w.logic.state.galleries.isNotEmpty);
+  final position = (await pumpOperation(t, w.logic.saveSearchResumePosition(w.logic.state.galleries.first)))!;
+  final stored = (await pumpOperation(t, searchResumeService.listPositions())).single;
+  expect(stored.id, position.id);
+  ehSetting.site.value = 'EH';
+  openSearchResumePosition(stored);
+  await pumpUntil(t, () => requests.length >= 2 && w.logic.searchResumeResult.value != null);
+  await w.frames();
+
+  final aiSwitch = find.byKey(const ValueKey('macos-exclude-ai-generated'));
+  for (final enabled in [true, false]) {
+    await w.click(_filterButton(w));
+    await Scrollable.ensureVisible(t.element(aiSwitch), alignment: .5);
+    await w.frames();
+    expect(t.widget<SwitchListTile>(aiSwitch).value, !enabled);
+    await w.click(aiSwitch.hitTestable());
+    await w.click(_confirmFilter);
+    await pumpUntil(t, () => requests.length >= (enabled ? 3 : 4) && w.logic.state.galleries.isNotEmpty);
+    await w.frames();
+  }
+  expect(requests.map((request) => (request.$1, request.$2['f_search'], request.$2['f_spf'])), [
+    ('exhentai.org', text, '4'),
+    ('exhentai.org', text, '4'),
+    ('exhentai.org', '$text -other:"ai generated\$"', '4'),
+    ('exhentai.org', text, '4'),
+  ]);
+  expect((await pumpOperation(t, searchResumeService.listPositions())).single.encode(), stored.encode());
+
+  final restored = w.logic;
+  await newSearch(rewriteSearchConfig: SearchConfig(keyword: 'New notebook'), forceNewRoute: true);
+  await pumpUntil(t, () => requests.length == 5 && w.logic != restored && w.logic.state.galleries.isNotEmpty);
+  expect((requests.last.$1, requests.last.$2['f_search']), ('e-hentai.org', 'New notebook'));
 }
 
 List<Uri> _captureBrowser(WidgetTester t) {

@@ -349,12 +349,12 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
   }
 
   @override
-  Future<void> refreshAfterTemporarySearchFilters({required bool recordHistory}) {
+  Future<void> refreshAfterSearchFilterChange({required bool recordHistory}) {
     dismissSuggestions();
-    return _refreshCommittedSearch(temporaryFiltersChanged: true, recordHistory: recordHistory);
+    return _refreshCommittedSearch(filtersChanged: true, recordHistory: recordHistory);
   }
 
-  Future<void> _refreshCommittedSearch({bool orderOnly = false, bool temporaryFiltersChanged = false, bool? recordHistory, SearchResumeSite? searchSite}) {
+  Future<void> _refreshCommittedSearch({bool orderOnly = false, bool filtersChanged = false, bool? recordHistory, SearchResumeSite? searchSite}) {
     _selectedDate = null;
     _imageQuery = false;
     state.redirectUrl = null;
@@ -362,9 +362,9 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
       () => refreshSearchResults(
         recordHistory: recordHistory ?? !orderOnly,
         searchSite: searchSite,
-        keepSearchSite: orderOnly || temporaryFiltersChanged || hasTemporarySearchFilters,
+        keepSearchSite: orderOnly || filtersChanged || hasTemporarySearchFilters,
         reuseLastGid: orderOnly,
-        replaceSearch: temporaryFiltersChanged,
+        replaceSearch: filtersChanged,
       ),
       clearResults: true,
     );

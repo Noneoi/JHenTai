@@ -112,10 +112,15 @@ class QuickSearchService extends GetxController with JHLifeCircleBeanErrorCatch 
         for (final field in editedQuery.entries)
           if (!_fieldEquality.equals(field.value, knownFields[field.key])) field.key: field.value,
       };
-      if (name == current.name && changedFields.isEmpty) {
+      final discardEditor = !editedQuery.containsKey(SearchConfig.searchTextEditorKey) && current._query.containsKey(SearchConfig.searchTextEditorKey);
+      if (name == current.name && changedFields.isEmpty && !discardEditor) {
         return QuickSearchChange.unchanged;
       }
-      entries[index] = QuickSearchEntry._(current.id, name, {...current._query, ...changedFields}, current.group);
+      final query = {...current._query, ...changedFields};
+      if (discardEditor) {
+        query.remove(SearchConfig.searchTextEditorKey);
+      }
+      entries[index] = QuickSearchEntry._(current.id, name, query, current.group);
       return QuickSearchChange.changed;
     });
   }

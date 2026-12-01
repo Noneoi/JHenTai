@@ -251,6 +251,25 @@ void main() {
     expect(await store.read(configKey: ConfigEnum.quickSearch), raw);
   });
 
+  test('saving edited legacy search text does not revive the old AI switch', () async {
+    final original = SearchConfig(keyword: 'title:"Atlas notes')..setAiExclusion(true);
+    final snapshot = original.toJson()
+      ..['keyword'] = 'Revised atlas'
+      ..['futureFilter'] = {'enabled': true};
+    await searches.applyQuickSearchSnapshot(jsonEncode({'Atlas': snapshot}));
+    final entry = searches.quickSearchEntries.single;
+    expect(entry.config.computeFullKeywords(), 'Revised atlas');
+
+    final manual = entry.config.copyWith(keyword: original.computeFullKeywords());
+    await checkEdit(queries, searches.updateQuickSearch(entry, name: entry.name, config: manual));
+    final stored = searches.quickSearchEntries.single.config;
+    expect(stored.computeFullKeywords(), original.computeFullKeywords());
+    expect(stored.hasStructuredAiExclusion, isFalse);
+    expect(stored.hasHandwrittenAiExclusion, isTrue);
+    final saved = (await store.read(configKey: ConfigEnum.quickSearch))!;
+    expect(jsonDecode(saved)['Atlas']['futureFilter'], {'enabled': true});
+  });
+
   test('applying file and cloud snapshots restores their complete order, membership and deletions', () async {
     await searches.addQuickSearch('Atlas', SearchConfig(keyword: 'atlas'));
     await searches.addQuickSearch('Notebook', SearchConfig(keyword: 'notebook'));

@@ -277,7 +277,10 @@ class TagTranslationService with JHLifeCircleBeanErrorCatch implements JHLifeCir
 
     List<TagAutoCompletionMatch> results = [];
 
-    List<({String? sNamespace, String sKey, int matchStart})> searchList = matches.map((match) {
+    // A new operator starts a separate condition. Longer local matches must
+    // not consume this boundary before suggestions are deduplicated.
+    final lastOperator = matches.lastIndexWhere((match) => searchText.startsWith('-', match.start) || searchText.startsWith('~', match.start));
+    final searchList = matches.skip(lastOperator < 0 ? 0 : lastOperator).map((match) {
       int matchStart = match.start;
       String? sNamespace = (match.group(1) ?? match.group(4))?.toLowerCase();
       // group 2/3 are quoted content; group 5/6 are the bare keys of the 3rd/4th alternatives

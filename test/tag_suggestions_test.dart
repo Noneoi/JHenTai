@@ -67,7 +67,8 @@ void main() {
     final ranked = await fetchSearchTagSuggestions('~练习');
     expect(ranked.map((match) => (match.tagData, match.score)), [(group, 9.0), (artist, 3.0), (character, 0.0)]);
     expect(ranked.map((match) => (match.operator, match.tagNameMatch)), everyElement(('~', (start: 0, end: 2))));
-    expect((await fetchSearchTagSuggestions('练习 练习')).map((match) => match.tagData), [group, artist, character]);
+    final phrase = await fetchSearchTagSuggestions('练习 练习');
+    expect(phrase.map((match) => (match.tagData, match.matchStart)), [(group, 0), (artist, 0), (character, 0)]);
 
     const scopedQuery = 'void -a:"shared:key"';
     final scoped = (await fetchSearchTagSuggestions(scopedQuery)).single;
