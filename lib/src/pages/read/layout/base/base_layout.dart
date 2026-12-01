@@ -4,6 +4,8 @@ import 'package:get/get.dart';
 import 'package:jhentai/src/extension/get_logic_extension.dart';
 import 'package:jhentai/src/model/read_page_info.dart';
 import 'package:jhentai/src/setting/read_setting.dart';
+import 'package:photo_view/photo_view.dart';
+import 'package:photo_view/photo_view_gallery.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
 import '../../../../config/ui_config.dart';
@@ -28,6 +30,7 @@ import 'reader_original_pages.dart';
 import 'reader_page_margins.dart';
 import 'reader_upscale_image.dart';
 import 'reader_viewport.dart';
+import 'reader_zoom_controls.dart';
 
 class ScrollOffsetToScrollController extends ScrollController {
   ScrollOffsetToScrollController({required this.scrollOffsetController});
@@ -76,6 +79,20 @@ abstract class BaseLayout extends StatelessWidget {
   }
 
   Widget buildBody(BuildContext context);
+
+  PhotoViewGalleryPageOptions zoomPage({PhotoViewController? controller, required Widget? child}) {
+    return PhotoViewGalleryPageOptions.customChild(
+      controller: controller,
+      initialScale: 1.0,
+      minScale: 1.0,
+      maxScale: 2.5,
+      child: ReaderZoomControls(
+        doubleTapFactor: readSetting.enableDoubleTapToScaleUp.value ? readSetting.doubleTapZoomFactor.value : null,
+        tapDrag: readSetting.enableTapDragToScaleUp.value,
+        child: child ?? const SizedBox.shrink(),
+      ),
+    );
+  }
 
   Widget buildItem(BuildContext context, int index) {
     return ReaderPageRegion(

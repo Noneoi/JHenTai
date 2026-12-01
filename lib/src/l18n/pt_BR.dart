@@ -640,6 +640,8 @@ class pt_BR {
       'enablePageTurnAnime': 'Ativar animação de virada',
       'holdToZoom': 'Segurar para ampliar',
       'holdToZoomHint': 'Na leitura horizontal de página única, segure o botão principal do mouse sobre a imagem e mova o ponteiro para ver detalhes. Solte para voltar.',
+      'doubleTapZoomFactor': 'Ampliação com toque duplo',
+      'doubleTapZoomFactorHint': 'A escala parte do tamanho ajustado à tela. Toque duas vezes de novo para voltar a esse tamanho.',
       'enableDoubleTapToScaleUp': 'Ativar toque duplo para aumentar a escala',
       'enableTapDragToScaleUp': 'Enable Tap Drag to Scale up',
       'disableGestureWhenScrolling': 'Disable Gesture When Scrolling',

@@ -30,7 +30,6 @@ import 'package:jhentai/src/widget/eh_action_sheet_text.dart';
 import 'package:pasteboard/pasteboard.dart';
 import 'package:path/path.dart';
 import 'package:permission_handler/permission_handler.dart';
-import 'package:photo_view/photo_view.dart';
 import 'package:saver_gallery/saver_gallery.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -54,24 +53,23 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
   final ReadPageState readPageState = Get.find<ReadPageLogic>().state;
 
   Timer? autoModeTimer;
-  Worker? doubleTapGestureSwitcherListener;
-  Worker? tapDragGestureSwitcherListener;
-  Worker? showScrollBarListener;
+  Worker? pageSettingsListener;
 
   @override
   void onInit() {
-    doubleTapGestureSwitcherListener = ever(readSetting.enableDoubleTapToScaleUp, (value) => updateSafely([pageId]));
-    tapDragGestureSwitcherListener = ever(readSetting.enableTapDragToScaleUp, (value) => updateSafely([pageId]));
-    showScrollBarListener = ever(readSetting.showScrollBar, (value) => updateSafely([pageId]));
+    pageSettingsListener = everAll([
+      readSetting.enableDoubleTapToScaleUp,
+      readSetting.doubleTapZoomFactor,
+      readSetting.enableTapDragToScaleUp,
+      readSetting.showScrollBar,
+    ], (_) => updateSafely([pageId]));
     super.onInit();
   }
 
   @override
   void onClose() {
     autoModeTimer?.cancel();
-    doubleTapGestureSwitcherListener?.dispose();
-    tapDragGestureSwitcherListener?.dispose();
-    showScrollBarListener?.dispose();
+    pageSettingsListener?.dispose();
     super.onClose();
   }
 
@@ -110,15 +108,6 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
     }
     readPageLogic.syncThumbnails(imageIndex);
     readPageLogic.update([readPageLogic.sliderId]);
-  }
-
-  PhotoViewScaleState scaleStateCycle(PhotoViewScaleState actual) {
-    switch (actual) {
-      case PhotoViewScaleState.initial:
-        return PhotoViewScaleState.zoomedIn;
-      default:
-        return PhotoViewScaleState.initial;
-    }
   }
 
   void toggleDisplayFirstPageAlone() {}

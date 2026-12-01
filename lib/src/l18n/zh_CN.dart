@@ -639,6 +639,8 @@ class zh_CN {
       'enablePageTurnAnime': '开启翻页动画',
       'holdToZoom': '按住临时放大',
       'holdToZoomHint': '横向单页阅读时，在图片上长按鼠标主键，移动指针查看细节，松开回到原处。',
+      'doubleTapZoomFactor': '双击放大倍率',
+      'doubleTapZoomFactorHint': '以当前适配大小为 1 倍。再次双击恢复适配大小。',
       'enableDoubleTapToScaleUp': '允许双击放大图片',
       'enableTapDragToScaleUp': '允许单击后拖拽放大图片',
       'enableBottomMenu': '开启底部菜单',

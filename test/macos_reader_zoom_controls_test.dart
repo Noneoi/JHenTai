@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/gestures.dart';
@@ -41,6 +42,61 @@ void main() {
     await tester.pumpAndSettle();
     return Get.find<ReadPageLogic>();
   }
+
+  testWidgets('double tap toggles the fitted view in all four layouts and keeps tap-drag zoom', (tester) async {
+    try {
+      final legacy = jsonDecode(readSetting.toConfigString()) as Map<String, dynamic>;
+      legacy.remove('doubleTapZoomFactor');
+      legacy['enableDoubleTapToScaleUp'] = true;
+      readSetting.applyBeanConfig(jsonEncode(legacy));
+      expect(readSetting.doubleTapZoomFactor.value, 2.5);
+      readSetting.doubleTapZoomFactor.value = 1.5;
+      readSetting.enableTapDragToScaleUp.value = true;
+      await open(tester, ReadDirection.left2rightSinglePage);
+
+      Future<void> doubleTap(Offset point) async {
+        await tester.tapAt(point, kind: PointerDeviceKind.mouse);
+        await tester.pump(const Duration(milliseconds: 60));
+        await tester.tapAt(point, kind: PointerDeviceKind.mouse);
+        await tester.pumpAndSettle();
+      }
+
+      for (final direction in [
+        ReadDirection.left2rightSinglePage, ReadDirection.right2leftDoubleColumn,
+        ReadDirection.right2leftList, ReadDirection.top2bottomList,
+      ]) {
+        readSetting.readDirection.value = direction;
+        await tester.pump();
+        final visible = find.byType(DecodedReaderImage).hitTestable();
+        await pumpUntil(tester, () => visible.evaluate().isNotEmpty);
+        final image = visible.first;
+        await tester.pumpAndSettle();
+        final box = tester.renderObject<RenderBox>(image);
+        final photo = tester.element(image).findAncestorStateOfType<PhotoViewCoreState>()!;
+        final point = tester.getCenter(image).translate(10, -15);
+        final original = box.globalToLocal(point);
+        await doubleTap(point);
+        expect(photo.scale, closeTo(1.5, 0.0001), reason: direction.name);
+        expect((box.globalToLocal(point) - original).distance, lessThan(0.01), reason: direction.name);
+        await doubleTap(point);
+        expect(photo.scale, 1, reason: direction.name);
+        expect(photo.position, Offset.zero, reason: direction.name);
+      }
+
+      const point = Offset(320, 230);
+      await tester.tapAt(point);
+      await tester.pump(const Duration(milliseconds: 60));
+      final drag = await tester.startGesture(point);
+      await drag.moveBy(const Offset(0, 60));
+      await drag.up();
+      await tester.pumpAndSettle();
+      final photo = tester.element(find.byType(DecodedReaderImage).hitTestable().first).findAncestorStateOfType<PhotoViewCoreState>()!;
+      expect(photo.scale, greaterThan(1.5));
+      await tester.pump(const Duration(milliseconds: 350));
+    } finally {
+      await fixture.close(tester);
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
 
   testWidgets('mouse hold follows the original decoded point and restores the hand-adjusted page', (tester) async {
     try {

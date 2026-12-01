@@ -2,6 +2,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
+import 'package:intl/intl.dart';
 import 'package:jhentai/src/config/ui_config.dart';
 import 'package:jhentai/src/extension/widget_extension.dart';
 import 'package:jhentai/src/pages/setting/keyboard_shortcuts/setting_keyboard_shortcuts_page.dart';
@@ -49,6 +50,7 @@ class SettingReadPage extends StatelessWidget {
                   if (GetPlatform.isMobile) _buildEnablePageTurnByVolumeKeys().center(),
                   _buildEnablePageTurnAnime().center(),
                   _buildEnableDoubleTapToScaleUp().center(),
+                  if (readSetting.enableDoubleTapToScaleUp.value) _buildDoubleTapZoomFactor().center(),
                   _buildEnableTapDragToScaleUp().center(),
                   if (GetPlatform.isMacOS)
                     SwitchListTile(
@@ -244,6 +246,32 @@ class SettingReadPage extends StatelessWidget {
       title: Text('enableDoubleTapToScaleUp'.tr),
       value: readSetting.enableDoubleTapToScaleUp.value,
       onChanged: readSetting.saveEnableDoubleTapToScaleUp,
+    );
+  }
+
+  Widget _buildDoubleTapZoomFactor() {
+    final number = NumberFormat.decimalPattern(Get.locale?.languageCode);
+    return ListTile(
+      title: Text('doubleTapZoomFactor'.tr),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('doubleTapZoomFactorHint'.tr),
+          Wrap(
+            spacing: 8,
+            children: [
+              for (final factor in ReadSetting.doubleTapZoomFactors)
+                ChoiceChip(
+                  label: Text('${number.format(factor)}×'),
+                  selected: factor == readSetting.doubleTapZoomFactor.value,
+                  onSelected: (selected) {
+                    if (selected) readSetting.saveDoubleTapZoomFactor(factor);
+                  },
+                ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 

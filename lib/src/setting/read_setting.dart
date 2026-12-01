@@ -26,6 +26,8 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
   RxBool enablePageTurnByVolumeKeys = (GetPlatform.isIOS ? false : true).obs;
   RxBool enablePageTurnAnime = true.obs;
   RxBool enableDoubleTapToScaleUp = false.obs;
+  static const doubleTapZoomFactors = [1.5, 2.0, 2.5];
+  final doubleTapZoomFactor = 2.5.obs;
   final holdToZoom = false.obs;
   RxBool enableTapDragToScaleUp = false.obs;
   RxBool enableBottomMenu = false.obs;
@@ -148,6 +150,8 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
     enablePageTurnByVolumeKeys.value = map['enablePageTurnByVolumeKeys'] ?? enablePageTurnByVolumeKeys.value;
     enablePageTurnAnime.value = map['enablePageTurnAnime'];
     enableDoubleTapToScaleUp.value = map['enableDoubleTapToScaleUp'] ?? enableDoubleTapToScaleUp.value;
+    final factor = map['doubleTapZoomFactor'];
+    doubleTapZoomFactor.value = factor is num && doubleTapZoomFactors.contains(factor) ? factor.toDouble() : 2.5;
     holdToZoom.value = map['holdToZoom'] == true;
     enableTapDragToScaleUp.value = map['enableTapDragToScaleUp'] ?? enableTapDragToScaleUp.value;
     enableBottomMenu.value = map['enableBottomMenu'] ?? enableBottomMenu.value;
@@ -203,6 +207,7 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
       'enablePageTurnByVolumeKeys': enablePageTurnByVolumeKeys.value,
       'enablePageTurnAnime': enablePageTurnAnime.value,
       'enableDoubleTapToScaleUp': enableDoubleTapToScaleUp.value,
+      'doubleTapZoomFactor': doubleTapZoomFactor.value,
       'holdToZoom': holdToZoom.value,
       'enableTapDragToScaleUp': enableTapDragToScaleUp.value,
       'enableBottomMenu': enableBottomMenu.value,
@@ -406,6 +411,11 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
   Future<void> saveEnableDoubleTapToScaleUp(bool value) async {
     log.debug('saveEnableDoubleTapToScaleUp:$value');
     enableDoubleTapToScaleUp.value = value;
+    await saveBeanConfig();
+  }
+
+  Future<void> saveDoubleTapZoomFactor(double value) async {
+    doubleTapZoomFactor.value = value;
     await saveBeanConfig();
   }
 

@@ -28,13 +28,8 @@ class VerticalListLayout extends BaseLayout {
         enableCtrlScrollZoom: true,
         scrollDirection: Axis.vertical,
         itemCount: 1,
-        builder: (_, __) => PhotoViewGalleryPageOptions.customChild(
+        builder: (_, __) => zoomPage(
           controller: state.photoViewController,
-          initialScale: 1.0,
-          minScale: 1.0,
-          maxScale: 2.5,
-          scaleStateCycle: readSetting.enableDoubleTapToScaleUp.isTrue ? logic.scaleStateCycle : null,
-          enableTapDragZoom: readSetting.enableTapDragToScaleUp.isTrue,
           child: EHWheelSpeedControllerForReadPage(
             scrollOffsetController: state.scrollOffsetController,
             stopScrollWhenCtrlPressed: true,

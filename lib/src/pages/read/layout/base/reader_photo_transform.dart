@@ -8,13 +8,19 @@ import 'package:photo_view/src/core/photo_view_core.dart';
 extension ReaderPhotoTransform on PhotoViewCoreState {
   Offset viewportPoint(Offset global) => (context.findRenderObject()! as RenderBox).globalToLocal(global);
 
-  void zoomAt(Offset global, double target, {PhotoViewControllerValue? from}) {
+  void zoomAt(Offset global, double target, {PhotoViewControllerValue? from, bool animate = false}) {
     final start = from ?? controller.value;
     final bounds = scaleBoundaries;
     final next = target.clamp(bounds.minScale, bounds.maxScale);
     final pointer = viewportPoint(global) - basePosition.alongSize(bounds.outerSize);
     final ratio = next / (start.scale ?? bounds.initialScale);
     final pan = pointer + (start.position - pointer) * ratio;
-    updateMultiple(scale: next, position: clampPosition(position: pan, scale: next));
+    final position = clampPosition(position: pan, scale: next);
+    if (animate) {
+      animateScale(scale, next);
+      animatePosition(this.position, position);
+    } else {
+      updateMultiple(scale: next, position: position);
+    }
   }
 }

@@ -36,12 +36,7 @@ class HorizontalDoubleColumnLayout extends BaseLayout {
                   : (readSetting.preloadPageCountLocal.value.toDouble() + 1) / 2,
               reverse: logic.readPageLogic.isInRight2LeftDirection,
               itemCount: state.pageCount,
-              builder: (context, index) => PhotoViewGalleryPageOptions.customChild(
-                initialScale: 1.0,
-                minScale: 1.0,
-                maxScale: 2.5,
-                scaleStateCycle: readSetting.enableDoubleTapToScaleUp.isTrue ? logic.scaleStateCycle : null,
-                enableTapDragZoom: readSetting.enableTapDragToScaleUp.isTrue,
+              builder: (context, index) => zoomPage(
                 child: _buildDoubleColumnItem(context, index),
               ),
             );

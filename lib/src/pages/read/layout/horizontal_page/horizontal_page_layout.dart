@@ -44,12 +44,7 @@ class HorizontalPageLayout extends BaseLayout {
             ? readSetting.preloadPageCount.value.toDouble()
             : readSetting.preloadPageCountLocal.value.toDouble(),
         reverse: logic.readPageLogic.isInRight2LeftDirection,
-        builder: (context, index) => PhotoViewGalleryPageOptions.customChild(
-          initialScale: 1.0,
-          minScale: 1.0,
-          maxScale: 2.5,
-          scaleStateCycle: readSetting.enableDoubleTapToScaleUp.isTrue ? logic.scaleStateCycle : null,
-          enableTapDragZoom: readSetting.enableTapDragToScaleUp.isTrue,
+        builder: (context, index) => zoomPage(
           child: Obx(() {
             Widget item = buildItem(context, index);
 
