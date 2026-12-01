@@ -996,6 +996,12 @@ void main() {
       requests.pendingTags[keyword] = response;
       await tester.enterText(field, keyword);
       await _renderFrames(tester);
+      expect(requests.requestedTags, isNot(contains(keyword)));
+      final lookup = find.widgetWithIcon(IconButton, Icons.travel_explore);
+      await tester.ensureVisible(lookup);
+      await tester.pumpAndSettle();
+      await tester.tap(lookup);
+      await _renderFrames(tester);
       expect(requests.requestedTags, contains(keyword));
       if (keyword == 'clear') {
         await tester.enterText(field, '');

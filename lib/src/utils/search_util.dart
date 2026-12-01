@@ -140,7 +140,7 @@ Future<void> handleAddQuickSearch() async {
       if (tab.isClosed) {
         return;
       }
-      originalConfig = tab.state.searchConfig.copyWith(keyword: tab.draftController.text.trim());
+      originalConfig = tab.quickSearchSnapshot;
     } else {
       originalConfig = tab.state.searchConfig;
     }
@@ -159,5 +159,5 @@ Future<void> handleAddQuickSearch() async {
 
   String quickSearchName = result['quickSearchName'];
   SearchConfig searchConfig = result['searchConfig'];
-  quickSearchService.addQuickSearch(quickSearchName, searchConfig);
+  await quickSearchService.addQuickSearch(quickSearchName, searchConfig);
 }

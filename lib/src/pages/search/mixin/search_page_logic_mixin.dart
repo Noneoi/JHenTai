@@ -66,7 +66,7 @@ mixin SearchPageLogicMixin on BasePageLogic {
   final String searchFieldId = 'searchFieldId';
 
   GallerySearchResults? _gallerySearch;
-  ({SearchType type, String url})? _nonGallerySearchSource;
+  ({SearchConfig config, String url})? _nonGallerySearchSource;
   bool _keepNonGallerySearchSource = false;
   SearchConfig? _searchFiltersBeforeOverride;
   bool _searchFiltersSuspended = false;
@@ -172,6 +172,19 @@ mixin SearchPageLogicMixin on BasePageLogic {
 
   @override
   Future<void> applySearchFilters(SearchConfig searchConfig) {
+    // The narrow input may already contain an unsubmitted draft. Compare with the results on screen.
+    final submitted = _gallerySearch?.config ?? _nonGallerySearchSource?.config;
+    if (UIConfig.isMacOS && state.hasSearched && state.redirectUrl == null && submitted?.isSameQueryAs(searchConfig) == true) {
+      _forgetTemporarySearchFilters();
+      state.searchConfig = searchConfig;
+      if (state.bodyType == SearchPageBodyType.suggestionAndHistory) {
+        state.searchFieldFocusNode.unfocus();
+        toggleBodyType();
+      } else {
+        updateSafely();
+      }
+      return Future.value();
+    }
     if (!hasTemporarySearchFilters) {
       return super.applySearchFilters(searchConfig);
     }
@@ -673,6 +686,7 @@ mixin SearchPageLogicMixin on BasePageLogic {
     _pendingResume = null;
     _resumeSiteWatcher?.dispose();
     state.searchFieldFocusNode.dispose();
+    state.searchInputController?.dispose();
     suggestDebouncing.close();
     recordDebouncing.close();
     _searchResumeResult.dispose();
@@ -870,12 +884,17 @@ mixin SearchPageLogicMixin on BasePageLogic {
   }
 
   Future<void> searchTags() async {
-    String keyword = state.searchConfig.keyword!;
-    if (keyword.isEmpty) {
+    final keyword = state.searchConfig.keyword;
+    bool editing() => state.bodyType == SearchPageBodyType.suggestionAndHistory && state.searchFieldFocusNode.hasFocus;
+    if (keyword == null || keyword.isEmpty || (UIConfig.isMacOS && !editing())) {
       return;
     }
 
-    state.suggestions = await fetchTagSuggestions(keyword);
+    final matches = await fetchTagSuggestions(keyword);
+    if (isClosed || (UIConfig.isMacOS && (!editing() || state.searchConfig.keyword != keyword))) {
+      return;
+    }
+    state.suggestions = matches;
 
     if (state.bodyType == SearchPageBodyType.suggestionAndHistory) {
       updateSafely([suggestionBodyId]);
@@ -932,9 +951,9 @@ mixin SearchPageLogicMixin on BasePageLogic {
       final config = state.searchConfig;
       final path = config.toPath();
       final previous = _nonGallerySearchSource;
-      final url = _keepNonGallerySearchSource && previous?.type == config.searchType ? previous!.url : path;
+      final url = _keepNonGallerySearchSource && previous?.config.searchType == config.searchType ? previous!.url : path;
       if (previous == null || (prevGid == null && nextGid == null && seek == null)) {
-        _nonGallerySearchSource = (type: config.searchType, url: url);
+        _nonGallerySearchSource = (config: config.copyWith(), url: url);
       }
       return getGalleryPageForConfig(config, url: url == path ? null : url, prevGid: prevGid, nextGid: nextGid, seek: seek);
     }

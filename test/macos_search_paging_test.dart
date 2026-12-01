@@ -8,6 +8,8 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluttertoast/fluttertoast.dart';
 import 'package:get/get.dart';
+import 'package:jhentai/src/database/database.dart';
+import 'package:jhentai/src/enum/config_enum.dart';
 import 'package:jhentai/src/l18n/locale_text.dart';
 import 'package:jhentai/src/model/gallery.dart';
 import 'package:jhentai/src/model/jh_layout.dart';
@@ -24,7 +26,9 @@ import 'package:jhentai/src/pages/search/mobile_v2/search_page_mobile_v2_logic.d
 import 'package:jhentai/src/routes/routes.dart';
 import 'package:jhentai/src/service/archive_download_service.dart';
 import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
+import 'package:jhentai/src/service/local_config_service.dart';
 import 'package:jhentai/src/service/quick_search_service.dart';
+import 'package:jhentai/src/service/tag_translation_service.dart';
 import 'package:jhentai/src/service/read_progress_service.dart';
 import 'package:jhentai/src/service/search_history_service.dart';
 import 'package:jhentai/src/service/super_resolution_service.dart';
@@ -35,6 +39,8 @@ import 'package:jhentai/src/utils/route_util.dart';
 import 'package:jhentai/src/widget/eh_gallery_list_card_.dart';
 import 'package:jhentai/src/widget/eh_gallery_waterflow_card.dart';
 import 'package:jhentai/src/widget/loading_state_indicator.dart';
+import 'package:jhentai/src/widget/eh_search_config_dialog.dart';
+import 'package:jhentai/src/widget/search_tag_library_dialog.dart';
 
 import 'fixtures/favorite_pages.dart';
 import 'fixtures/gallery_selection.dart';
@@ -50,6 +56,19 @@ void main() {
     }
   });
   for (final wide in [true, false]) {
+    testWidgets('Home selects local tags, edits a saved search and restores its results, wide=$wide', (t) async {
+      final window = _Window(t, wide: wide, oldest: false);
+      final previousLibrary = tagTranslationService;
+      tagTranslationService = TagTranslationService();
+      await window.mount();
+      try {
+        await _searchWithTags(window);
+      } finally {
+        tagTranslationService = previousLibrary;
+        await window.close();
+      }
+    }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
+
     for (final oldest in [false, true]) {
       testWidgets('Home screen keys and adjacent search pages, wide=$wide oldest=$oldest', (t) async {
         final window = _Window(t, wide: wide, oldest: oldest);
@@ -65,6 +84,229 @@ void main() {
       }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
     }
   }
+}
+
+const _manual = r'title:"Field Notes" -group:"hand drawn$"';
+const _selectedTerms = r'-artist:"paper 52$" group:"paper 52$"';
+const _editedTerms = r'-artist:"paper 52$" ~group:"paper 52$"';
+
+Finder _field(String label) => find.byWidgetPredicate((w) => w is TextField && w.decoration?.labelText == label.tr);
+
+Future<void> _selectLibraryTerms(_Window w) async {
+  final t = w.t;
+  final browser = find.byType(SearchTagLibraryDialog);
+  final open = find.widgetWithText(TextButton, 'browseLocalSearchTags'.tr);
+  await t.ensureVisible(open);
+  await w.click(open);
+  await pumpUntil(t, () => find.text('searchTagLibraryNotInstalled'.trParams({'setting': 'enableTagZHTranslation'.tr})).evaluate().isNotEmpty);
+  await w.press(LogicalKeyboardKey.escape);
+  expect(browser, findsNothing);
+  expect(find.byType(EHSearchConfigDialog), findsOneWidget);
+
+  await pumpOperation(
+      t,
+      appDb.batch((batch) => batch.insertAll(appDb.tag, [
+            for (var i = 0; i < 53; i++) TagData(namespace: 'artist', key: 'paper ${i.toString().padLeft(2, '0')}'),
+            const TagData(namespace: 'artist', key: 'river view'),
+            const TagData(namespace: 'group', key: 'paper 52', tagName: '纸张'),
+          ])));
+  await w.click(open);
+  Finder row(String ns, String text) => find.byKey(ValueKey((namespace: ns, key: text)));
+  await pumpUntil(t, () => row('artist', 'paper 00').evaluate().isNotEmpty);
+  final list = t.widget<CustomScrollView>(find.descendant(of: browser, matching: find.byType(CustomScrollView))).controller!;
+  list.jumpTo(list.position.maxScrollExtent);
+  await w.frames();
+  final more = find.text('moreLocalSearchTags'.tr);
+  await t.ensureVisible(more);
+  await w.click(more);
+  await pumpUntil(t, () => more.evaluate().isEmpty);
+  list.jumpTo(list.position.maxScrollExtent);
+  await w.frames();
+  await w.click(row('artist', 'paper 52'));
+  list.jumpTo(0);
+  await w.frames();
+  await w.click(find.descendant(of: browser, matching: find.byType(DropdownButton<String>)));
+  await w.click(find.text('group'.tr).hitTestable().last);
+
+  final search = find.descendant(of: browser, matching: find.byType(TextField));
+  await t.enterText(search, 'no such paper');
+  await pumpUntil(t, () => find.text('noLocalSearchTags'.tr).evaluate().isNotEmpty);
+  await t.tap(search);
+  const partial = TextEditingValue(text: '纸zh', selection: TextSelection.collapsed(offset: 3), composing: TextRange(start: 1, end: 3));
+  t.testTextInput.updateEditingValue(partial);
+  await t.pump();
+  expect(t.widget<TextField>(search).controller!.value, partial);
+  await w.press(LogicalKeyboardKey.escape);
+  expect(t.widget<TextField>(search).controller!.value, partial);
+  await t.enterText(search, '纸张');
+  await pumpUntil(t, () => row('group', 'paper 52').evaluate().isNotEmpty);
+  await w.click(row('group', 'paper 52'));
+  await w.click(find.text('addSearchTagsCount'.trParams({'count': '2'})));
+  expect(browser, findsNothing);
+  expect(find.byType(InputChip), findsNWidgets(2));
+}
+
+Future<void> _changeCondition(_Window w, int index, String label) async {
+  final chip = find.byType(InputChip).at(index);
+  await w.t.ensureVisible(chip);
+  await w.click(chip);
+  await w.click(find.widgetWithText(MenuItemButton, label));
+}
+
+Future<void> _searchWithTags(_Window w) async {
+  final t = w.t;
+  w.site.searchPage = (request) {
+    final p = request.uri.queryParameters;
+    if (p['f_search'] != null) {
+      w.requests.add(p);
+    }
+    return p['next'] == '72' ? w.page(w.range(73, 36), previous: '36') : w.page(w.range(10, 36), next: '72');
+  };
+  final filter = w.wide ? w.key('macos-search-filter') : find.byIcon(Icons.filter_alt_outlined).hitTestable();
+  final confirm = find.descendant(of: find.byType(EHSearchConfigDialog), matching: find.byTooltip('OK'.tr));
+  Future<void> action(Finder item) async {
+    await w.click(w.menu);
+    await t.ensureVisible(item);
+    await w.click(item);
+  }
+
+  Future<void> results(int n) async {
+    await pumpUntil(t, () => w.requests.length >= n && w.logic.state.loadingState != LoadingState.loading && w.logic.state.galleries.isNotEmpty);
+    await w.frames();
+    expect(w.requests, hasLength(n));
+  }
+
+  await w.click(find.byIcon(Icons.search).hitTestable().first);
+  await t.tap(w.input);
+  const composingTitle = TextEditingValue(text: '纸zh', selection: TextSelection.collapsed(offset: 3), composing: TextRange(start: 1, end: 3));
+  t.testTextInput.updateEditingValue(composingTitle);
+  await t.testTextInput.receiveAction(TextInputAction.search);
+  await t.pump();
+  expect(t.widget<EditableText>(w.input).controller.value, composingTitle);
+  expect(w.requests, isEmpty);
+  await t.enterText(w.input, _manual);
+  await t.testTextInput.receiveAction(TextInputAction.search);
+  await results(1);
+  await w.click(filter);
+  final firstRequestCount = w.site.requests.length;
+  await _selectLibraryTerms(w);
+  await _changeCondition(w, 0, "${'excludeSearchTag'.tr} (-)");
+
+  // Local suggestions consume just the last term. Enter while composing cannot commit it as a raw tag.
+  preferenceSetting.enableTagZHTranslation.value = true;
+  tagTranslationService.timeStamp.value = 'fixture';
+  final keyword = _field('keyword');
+  await t.ensureVisible(keyword);
+  await w.frames();
+  await t.tap(keyword);
+  final typedOperator = w.wide ? '~' : '-';
+  final draft = '$_manual ${typedOperator}riv';
+  final composition =
+      TextEditingValue(text: draft, selection: TextSelection.collapsed(offset: draft.length), composing: TextRange(start: draft.length - 3, end: draft.length));
+  t.testTextInput.updateEditingValue(composition);
+  await t.testTextInput.receiveAction(TextInputAction.done);
+  await w.frames();
+  expect(t.widget<TextField>(keyword).controller!.value, composition);
+  t.testTextInput.updateEditingValue(TextEditingValue(text: draft, selection: TextSelection.collapsed(offset: draft.length)));
+  await pumpUntil(t, () => find.byType(SearchSuggestionList).evaluate().isNotEmpty);
+  await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+  await w.press(LogicalKeyboardKey.enter);
+  expect(t.widget<TextField>(keyword).controller!.text, '$_manual ');
+  expect(w.site.requests, hasLength(firstRequestCount));
+  await w.click(confirm);
+  await results(2);
+  final suggested = typedOperator + r'artist:"river view$"';
+  final original = '$_manual  $_selectedTerms $suggested';
+  final edited = '$_manual  $_editedTerms $suggested';
+  expect(w.requests.last['f_search'], original);
+  expect(w.wide ? find.text('-${'artist'.tr}:paper 52') : find.textContaining(r'-artist:"paper 52$"'), findsWidgets);
+
+  const name = 'Field archive';
+  final beforeSave = w.site.requests.length;
+  if (w.wide) {
+    await action(find.byKey(const ValueKey('macos-search-save')));
+    await t.enterText(w.key('macos-search-save-name'), name);
+    await w.click(w.key('macos-search-save-confirm'));
+    await action(find.byKey(const ValueKey('macos-search-manage')));
+  } else {
+    await action(find.text('saveAsQuickSearch'.tr));
+    await t.enterText(_field('quickSearchName'), name);
+    await w.click(confirm);
+    await w.click(find.byTooltip('quickSearch'.tr));
+  }
+  final preset = find.widgetWithText(ListTile, name).hitTestable();
+  await pumpUntil(t, () => preset.evaluate().isNotEmpty);
+  expect(quickSearchService.quickSearchConfigs[name]!.toQueryParameters()['f_search'], original);
+  await w.click(find.descendant(of: preset, matching: find.byTooltip('edit'.tr)));
+  await _changeCondition(w, 1, "${'anySearchTag'.tr} (~)");
+  await w.click(confirm);
+  await pumpUntil(t, () => quickSearchService.quickSearchConfigs[name]!.toQueryParameters()['f_search'] == edited);
+  final saved = await pumpOperation(t, localConfigService.readSnapshot(configKey: ConfigEnum.quickSearch));
+  expect(w.site.requests, hasLength(beforeSave));
+  await w.click(preset);
+  await results(3);
+  expect(w.requests.last['f_search'], edited);
+  await w.move(true);
+  await results(4);
+  expect(w.requests.last['next'], '72');
+
+  final pause = find.byKey(const ValueKey('search-suspend-filters'));
+  final expunged = find.byKey(const ValueKey('search-expunged-only'));
+  await action(pause);
+  await results(5);
+  expect(w.requests.last, {'f_cats': '0', 'f_search': _manual});
+  final beforeCancel = w.site.requests.length;
+  Future<LocalConfigSnapshot?> defaults() => pumpOperation(
+      t,
+      localConfigService.readSnapshot(
+        configKey: ConfigEnum.searchConfig,
+        subConfigKey: SearchPageLogicMixin.searchPageConfigKey,
+      ));
+  final originalDefaults = await defaults();
+  await w.click(w.wide ? filter : find.byIcon(Icons.filter_alt_off_outlined).hitTestable());
+  await t.enterText(_field('keyword'), 'unsubmitted');
+  await w.frames();
+  await w.click(find.descendant(of: find.byType(EHSearchConfigDialog), matching: find.byTooltip('cancel'.tr)));
+  expect(w.logic.searchFiltersSuspended, isTrue);
+  expect(w.site.requests, hasLength(beforeCancel));
+  expect(await defaults(), originalDefaults);
+
+  await action(expunged);
+  await results(6);
+  expect(w.requests.last, {'f_cats': '0', 'f_search': _manual, 'f_sh': 'on'});
+  await action(expunged);
+  await results(7);
+  await action(pause);
+  await results(8);
+  expect(w.requests.last, {'f_cats': '0', 'f_search': edited});
+  final beforeUnchanged = w.site.requests.length;
+  await w.click(filter);
+  await w.click(confirm);
+  expect(w.site.requests, hasLength(beforeUnchanged));
+
+  // Applying the temporary shortcut over an existing f_sh must keep both its filter and its current page.
+  await w.click(filter);
+  final alreadyExpunged = find.descendant(of: find.widgetWithText(ListTile, 'onlySearchExpungedGalleries'.tr), matching: find.byType(Switch));
+  await t.ensureVisible(alreadyExpunged);
+  await w.frames();
+  await w.click(alreadyExpunged);
+  await w.click(confirm);
+  await results(9);
+  final firstGallery = w.logic.state.galleries.first;
+  final cursor = w.logic.state.nextGid;
+  final beforeShortcut = w.site.requests.length;
+  await w.click(w.menu);
+  expect(find.text('enabledInSearchFilters'.tr), findsOneWidget);
+  await w.click(expunged);
+  expect(w.logic.searchExpungedOnly, isTrue);
+  await action(expunged);
+  expect(w.logic.searchExpungedOnly, isFalse);
+  expect(w.logic.state.searchConfig.onlySearchExpungedGalleries, isTrue);
+  expect(w.logic.state.galleries.first, same(firstGallery));
+  expect(w.logic.state.nextGid, cursor);
+  expect(w.site.requests, hasLength(beforeShortcut));
+  expect(await pumpOperation(t, localConfigService.readSnapshot(configKey: ConfigEnum.quickSearch)), saved);
+  expect(t.takeException(), isNull);
 }
 
 class _Window {

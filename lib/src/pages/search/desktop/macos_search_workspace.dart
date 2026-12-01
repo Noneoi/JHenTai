@@ -233,7 +233,12 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
           padding: const EdgeInsets.symmetric(horizontal: 8),
         ),
         onPressed: logic.handleTapFilterButton,
-        child: Text(filterLabel),
+        child: logic.searchFiltersSuspended
+            ? Tooltip(
+                message: 'searchFiltersPaused'.tr,
+                child: Row(mainAxisSize: MainAxisSize.min, children: [const Icon(Icons.pause, size: 14), Text(filterLabel)]),
+              )
+            : Text(filterLabel),
       ),
       PopupMenuButton<VoidCallback>(
         key: const ValueKey('macos-search-more'),
@@ -243,6 +248,7 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
         onSelected: (run) => run(),
         itemBuilder: (_) => [
           ...adjacentSearchPageItems(context, logic),
+          ...temporarySearchFilterItems(context, logic),
           _menuItem(_SearchAction.save, Icons.bookmark_add_outlined, 'saveAsQuickSearch'.tr),
           _menuItem(_SearchAction.savePosition, Icons.bookmark_add, 'saveSearchPosition'.tr),
           _menuItem(_SearchAction.positions, Icons.bookmarks, 'savedSearchPositions'.tr),
@@ -427,7 +433,7 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
         if (!mounted || logic.isClosed || logic.isImageQuery) {
           return;
         }
-        final snapshot = logic.state.searchConfig.copyWith(keyword: logic.draftController.text.trim());
+        final snapshot = logic.quickSearchSnapshot;
         final name = await Get.dialog<String>(SearchNameDialog(
           title: 'saveAsQuickSearch'.tr,
           label: 'quickSearchName'.tr,

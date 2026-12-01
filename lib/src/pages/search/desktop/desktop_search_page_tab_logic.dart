@@ -99,6 +99,12 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
 
   bool get isImageQuery => _imageQuery;
 
+  SearchConfig get quickSearchSnapshot {
+    final config = state.searchConfig;
+    final text = draftController.text;
+    return config.copyWith(keyword: text == (config.keyword ?? '') ? config.keyword : text.trim());
+  }
+
   @override
   bool get deduplicateWithinSearchPage => true;
 
@@ -234,12 +240,14 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
       return;
     }
     final original = state.searchConfig;
-    final result = await Get.dialog<Map<String, dynamic>>(EHSearchConfigDialog(searchConfig: original, type: searchConfigDialogType));
+    final input = draftController.text;
+    final draft = input == (original.keyword ?? '') ? original : original.copyWith(keyword: input);
+    final result = await Get.dialog<Map<String, dynamic>>(EHSearchConfigDialog(searchConfig: draft, type: searchConfigDialogType));
     if (result == null || isClosed || !identical(original, state.searchConfig)) {
       return;
     }
     final updated = result['searchConfig'] as SearchConfig;
-    if (original.keyword != updated.keyword || draftController.text == (original.keyword ?? '')) {
+    if (draftController.text == input) {
       setDraft(updated.keyword ?? '');
     }
     await applySearchFilters(updated);
@@ -259,11 +267,11 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
   }
 
   @override
-  Future<void> applySearchFilters(SearchConfig updated) {
+  Future<void> applySearchFilters(SearchConfig searchConfig) {
     if (usesMacosSearchWorkspace) {
-      _replaceQuery(updated);
+      _replaceQuery(searchConfig);
     }
-    return super.applySearchFilters(updated);
+    return super.applySearchFilters(searchConfig);
   }
 
   Future<void> changePublishDateOrder(PublishDateOrder order) async {

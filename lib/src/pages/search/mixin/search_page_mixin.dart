@@ -105,7 +105,8 @@ mixin SearchPageMixin<L extends SearchPageLogicMixin, S extends SearchPageStateM
         padding: buttonPadding,
       ),
       IconButton(
-        icon: const Icon(Icons.filter_alt_outlined),
+        icon: Icon(logic.searchFiltersSuspended ? Icons.filter_alt_off_outlined : Icons.filter_alt_outlined),
+        tooltip: (logic.searchFiltersSuspended ? 'searchFiltersPaused' : 'filter').tr,
         onPressed: () => logic.handleTapFilterButton(EHSearchConfigDialogType.filter),
         visualDensity: visualDensity,
         constraints: buttonConstraints,
@@ -120,6 +121,16 @@ mixin SearchPageMixin<L extends SearchPageLogicMixin, S extends SearchPageStateM
           onSelected: (run) => run(),
           itemBuilder: (_) => [
             ...adjacentSearchPageItems(context, logic),
+            ...temporarySearchFilterItems(context, logic),
+            PopupMenuItem(
+              enabled: state.redirectUrl == null,
+              value: () {
+                if (context.mounted && isSearchPageVisible(context, logic)) {
+                  handleAddQuickSearch();
+                }
+              },
+              child: Text('saveAsQuickSearch'.tr),
+            ),
             PopupMenuItem(value: () => chooseSearchPosition(context, logic), enabled: logic.canSaveSearchResumePosition, child: Text('saveSearchPosition'.tr)),
             PopupMenuItem(value: () => showSearchPositions(context), child: Text('savedSearchPositions'.tr)),
           ],
@@ -146,6 +157,20 @@ mixin SearchPageMixin<L extends SearchPageLogicMixin, S extends SearchPageStateM
     ];
   }
 
+  TextEditingController _searchInputController() {
+    final text = state.searchConfig.keyword ?? '';
+    final controller = UIConfig.isMacOS ? (state.searchInputController ??= TextEditingController()) : TextEditingController();
+    if (controller.text != text || !controller.selection.isValid) {
+      controller.value = TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length));
+    }
+    return controller;
+  }
+
+  bool get _composing {
+    final value = state.searchInputController?.value;
+    return value != null && value.isComposingRangeValid && !value.composing.isCollapsed;
+  }
+
   Widget buildSearchField() {
     return GetBuilder<L>(
       global: false,
@@ -158,14 +183,7 @@ mixin SearchPageMixin<L extends SearchPageLogicMixin, S extends SearchPageStateM
           builder: (_, __) => TextField(
             focusNode: state.searchFieldFocusNode,
             textInputAction: TextInputAction.search,
-            controller: TextEditingController.fromValue(
-              TextEditingValue(
-                text: state.searchConfig.keyword ?? '',
-
-                /// make cursor stay at last letter
-                selection: TextSelection.fromPosition(TextPosition(offset: state.searchConfig.keyword?.length ?? 0)),
-              ),
-            ),
+            controller: _searchInputController(),
             style: const TextStyle(fontSize: 15),
             textAlignVertical: TextAlignVertical.center,
             decoration: InputDecoration(
@@ -199,7 +217,12 @@ mixin SearchPageMixin<L extends SearchPageLogicMixin, S extends SearchPageStateM
               }
             },
             onChanged: logic.onInputChanged,
-            onSubmitted: (_) => logic.handleClearAndRefresh(),
+            onEditingComplete: UIConfig.isMacOS ? () {} : null,
+            onSubmitted: (_) {
+              if (!_composing) {
+                logic.handleClearAndRefresh();
+              }
+            },
           ),
         ),
       ),
@@ -271,38 +294,40 @@ mixin SearchPageMixin<L extends SearchPageLogicMixin, S extends SearchPageStateM
     return SliverPadding(
       padding: const EdgeInsets.only(top: 16, bottom: 400),
       sliver: SliverList.builder(
-        itemBuilder: (context, index) => FadeIn(
-          duration: const Duration(milliseconds: 400),
-          child: ListTile(
-            title: highlightRawTag(
-              context,
-              state.suggestions[index],
-              TextStyle(fontSize: UIConfig.searchPageSuggestionTitleTextSize, color: UIConfig.searchPageSuggestionTitleColor(context)),
-              const TextStyle(fontSize: UIConfig.searchPageSuggestionTitleTextSize, color: UIConfig.searchPageSuggestionHighlightColor),
+        itemBuilder: (context, index) {
+          final match = state.suggestions[index];
+          return FadeIn(
+            duration: const Duration(milliseconds: 400),
+            child: ListTile(
+              title: highlightRawTag(
+                context,
+                match,
+                TextStyle(fontSize: UIConfig.searchPageSuggestionTitleTextSize, color: UIConfig.searchPageSuggestionTitleColor(context)),
+                const TextStyle(fontSize: UIConfig.searchPageSuggestionTitleTextSize, color: UIConfig.searchPageSuggestionHighlightColor),
+              ),
+              subtitle: match.tagData.tagName == null
+                  ? null
+                  : highlightTranslatedTag(
+                      context,
+                      match,
+                      TextStyle(fontSize: UIConfig.searchPageSuggestionSubTitleTextSize, color: UIConfig.searchPageSuggestionSubTitleColor(context)),
+                      const TextStyle(fontSize: UIConfig.searchPageSuggestionSubTitleTextSize, color: UIConfig.searchPageSuggestionHighlightColor),
+                    ),
+              leading: Icon(Icons.search, color: UIConfig.searchPageSuggestionTitleColor(context)),
+              dense: true,
+              minLeadingWidth: 20,
+              visualDensity: const VisualDensity(vertical: -1),
+              onTap: () {
+                if (!_composing && state.searchConfigInitCompleter.isCompleted && state.searchConfig.keyword == match.searchText) {
+                  final prefix = match.searchText.substring(0, match.matchStart);
+                  state.searchConfig.keyword = '$prefix${match.operator ?? ''}${match.tagData.namespace}:"${match.tagData.key}\$" ';
+                  state.searchFieldFocusNode.requestFocus();
+                  logic.update([logic.searchFieldId]);
+                }
+              },
             ),
-            subtitle: state.suggestions[index].tagData.tagName == null
-                ? null
-                : highlightTranslatedTag(
-                    context,
-                    state.suggestions[index],
-                    TextStyle(fontSize: UIConfig.searchPageSuggestionSubTitleTextSize, color: UIConfig.searchPageSuggestionSubTitleColor(context)),
-                    const TextStyle(fontSize: UIConfig.searchPageSuggestionSubTitleTextSize, color: UIConfig.searchPageSuggestionHighlightColor),
-                  ),
-            leading: Icon(Icons.search, color: UIConfig.searchPageSuggestionTitleColor(context)),
-            dense: true,
-            minLeadingWidth: 20,
-            visualDensity: const VisualDensity(vertical: -1),
-            onTap: () {
-              if (state.searchConfigInitCompleter.isCompleted) {
-                state.searchConfig.keyword = (state.searchConfig.keyword?.substring(0, state.suggestions[index].matchStart) ?? '') +
-                    (state.suggestions[index].operator ?? '') +
-                    '${state.suggestions[index].tagData.namespace}:"${state.suggestions[index].tagData.key}\$" ';
-                state.searchFieldFocusNode.requestFocus();
-                logic.update([logic.searchFieldId]);
-              }
-            },
-          ),
-        ),
+          );
+        },
         itemCount: state.suggestions.length,
       ),
     );
@@ -310,7 +335,7 @@ mixin SearchPageMixin<L extends SearchPageLogicMixin, S extends SearchPageStateM
 }
 
 RichText highlightRawTag(BuildContext context, TagAutoCompletionMatch match, TextStyle? style, TextStyle? highlightStyle, {bool singleLine = false}) {
-  List<TextSpan> children = <TextSpan>[];
+  final children = <TextSpan>[if (match.operator != null) TextSpan(text: match.operator, style: style)];
 
   if (match.namespaceMatch == null) {
     children.add(TextSpan(text: match.tagData.namespace, style: style));
@@ -347,29 +372,25 @@ RichText highlightRawTag(BuildContext context, TagAutoCompletionMatch match, Tex
 }
 
 RichText highlightTranslatedTag(BuildContext context, TagAutoCompletionMatch match, TextStyle? style, TextStyle? highlightStyle, {bool singleLine = false}) {
-  List<TextSpan> children = <TextSpan>[];
-  if (match.tagData.translatedNamespace == null || match.tagData.tagName == null) {
+  final children = <TextSpan>[if (match.operator != null) TextSpan(text: match.operator, style: style)];
+  final namespace = match.tagData.translatedNamespace;
+  if (match.tagData.tagName == null) {
     return RichText(text: TextSpan(children: children));
   }
-
-  if (match.translatedNamespaceMatch == null) {
-    children.add(TextSpan(text: match.tagData.translatedNamespace, style: style));
-  } else {
-    children.addAll(
-      [
-        TextSpan(text: match.tagData.translatedNamespace!.substring(0, match.translatedNamespaceMatch!.start), style: style),
-        TextSpan(
-            text: match.tagData.translatedNamespace!.substring(match.translatedNamespaceMatch!.start, match.translatedNamespaceMatch!.end),
-            style: highlightStyle),
-        TextSpan(text: match.tagData.translatedNamespace!.substring(match.translatedNamespaceMatch!.end), style: style),
-      ],
-    );
+  if (namespace != null) {
+    final range = match.translatedNamespaceMatch;
+    if (range == null) {
+      children.add(TextSpan(text: namespace, style: style));
+    } else {
+      children.addAll([
+        TextSpan(text: namespace.substring(0, range.start), style: style),
+        TextSpan(text: namespace.substring(range.start, range.end), style: highlightStyle),
+        TextSpan(text: namespace.substring(range.end), style: style),
+      ]);
+    }
+    final fullMatch = range != null && range.start == 0 && range.end == namespace.length;
+    children.add(TextSpan(text: ' : ', style: fullMatch ? highlightStyle : style));
   }
-
-  bool translatedNamespaceTotalMatch = match.translatedNamespaceMatch != null &&
-      match.translatedNamespaceMatch!.start == 0 &&
-      match.translatedNamespaceMatch!.end == match.tagData.translatedNamespace!.length;
-  children.add(TextSpan(text: ' : ', style: translatedNamespaceTotalMatch ? highlightStyle : style));
 
   if (match.tagNameMatch == null) {
     children.add(TextSpan(text: match.tagData.tagName!, style: style));
