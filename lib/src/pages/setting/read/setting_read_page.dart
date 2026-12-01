@@ -50,6 +50,13 @@ class SettingReadPage extends StatelessWidget {
                   _buildEnablePageTurnAnime().center(),
                   _buildEnableDoubleTapToScaleUp().center(),
                   _buildEnableTapDragToScaleUp().center(),
+                  if (GetPlatform.isMacOS)
+                    SwitchListTile(
+                      title: Text('holdToZoom'.tr),
+                      subtitle: Text('holdToZoomHint'.tr),
+                      value: readSetting.holdToZoom.value,
+                      onChanged: readSetting.saveHoldToZoom,
+                    ).center(),
                   _buildEnableBottomMenu().center(),
                   _buildEnableAutoSwitchGallery().center(),
                   _buildTapZoneStyle(context).center(),

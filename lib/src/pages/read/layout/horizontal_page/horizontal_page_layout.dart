@@ -8,6 +8,7 @@ import '../../../../setting/read_setting.dart';
 import '../base/base_layout.dart';
 import 'horizontal_page_layout_logic.dart';
 import 'horizontal_page_layout_state.dart';
+import 'reader_hold_zoom.dart';
 
 class HorizontalPageLayout extends BaseLayout {
   HorizontalPageLayout({Key? key}) : super(key: key);
@@ -16,6 +17,18 @@ class HorizontalPageLayout extends BaseLayout {
   final HorizontalPageLayoutLogic logic = Get.put<HorizontalPageLayoutLogic>(HorizontalPageLayoutLogic(), permanent: true);
 
   final HorizontalPageLayoutState state = Get.find<HorizontalPageLayoutLogic>().state;
+
+  @override
+  Widget wrapDecodedPage(int index, Widget frame) {
+    if (!GetPlatform.isMacOS) return frame;
+    return Obx(() => ReaderHoldZoom(
+          enabled: readSetting.holdToZoom.value,
+          page: index,
+          pages: logic.pageController,
+          focus: readPageState.focusNode,
+          child: frame,
+        ));
+  }
 
   @override
   Widget buildBody(BuildContext context) {

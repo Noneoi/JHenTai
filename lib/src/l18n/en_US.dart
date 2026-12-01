@@ -637,6 +637,8 @@ class en_US {
       'enablePageTurnByVolumeKeys': 'Use volume key to turn page',
       'enablePageTurnByVolumeKeysHint': 'On iOS, if the volume is at 0 or 100%, it will be adjusted automatically when entering the reader to support page turning, and restored on exit',
       'enablePageTurnAnime': 'Enable Turn Page Animation',
+      'holdToZoom': 'Hold to zoom',
+      'holdToZoomHint': 'On a horizontal single page, hold the primary mouse button over the image and move to see details. Release to return.',
       'enableDoubleTapToScaleUp': 'Enable Double Tap to Scale up',
       'enableTapDragToScaleUp': 'Enable Tap Drag to Scale up',
       'enableBottomMenu': 'Enable Bottom Menu',

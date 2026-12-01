@@ -637,6 +637,8 @@ class ko_KR {
       'enablePageTurnByVolumeKeys': 'Use volume key to turn page',
       'enablePageTurnByVolumeKeysHint': 'iOS에서 볼륨이 0 또는 100%일 때 읽기 페이지에 들어가면 페이지 넘기기를 위해 볼륨이 자동으로 조정되고, 나가면 복원됩니다',
       'enablePageTurnAnime': '페이지 넘기기 애니메이션 사용',
+      'holdToZoom': '누르고 있는 동안 확대',
+      'holdToZoomHint': '가로 한 페이지 보기에서 그림 위에 마우스 기본 버튼을 길게 누르고 움직여 보세요. 버튼을 놓으면 원래 보기로 돌아갑니다.',
       'enableDoubleTapToScaleUp': '두 번 터치해 확대 사용',
       'enableTapDragToScaleUp': 'Enable Tap Drag to Scale up',
       'enableBottomMenu': 'Enable Bottom Menu',

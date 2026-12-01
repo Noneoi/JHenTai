@@ -637,6 +637,8 @@ class zh_TW {
       'enablePageTurnByVolumeKeys': '使用音量鍵翻頁',
       'enablePageTurnByVolumeKeysHint': 'iOS 上，若音量為 0 或 100%，進入閱讀頁時音量將被自動調整以支援翻頁，退出後恢復',
       'enablePageTurnAnime': '開啟翻頁動畫',
+      'holdToZoom': '按住暫時放大',
+      'holdToZoomHint': '橫向單頁閱讀時，在圖片上按住滑鼠主鍵，移動指標查看細節，放開即回到原處。',
       'enableDoubleTapToScaleUp': '允許雙擊放大圖片',
       'enableTapDragToScaleUp': '允許單擊後拖曳放大圖片',
       'enableBottomMenu': '開啟底部選單',

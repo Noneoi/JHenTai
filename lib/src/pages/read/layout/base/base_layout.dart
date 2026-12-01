@@ -95,14 +95,17 @@ abstract class BaseLayout extends StatelessWidget {
     }
     return (child, singleFrame, file) {
       if (!MacosReaderSuperResolution.isSupported || child is! ExtendedRawImage || child.image == null) {
-        return DecodedReaderImage(child: child);
+        return wrapDecodedPage(index, DecodedReaderImage(child: child));
       }
       Widget display(RawImage? enhanced) => ReaderPageFrame.display(child, singleFrame: singleFrame, enhanced: enhanced);
-      return source == null || file == null || !singleFrame
+      final frame = source == null || file == null || !singleFrame
           ? display(null)
           : ReaderUpscaleImage(index: index, source: source, decoded: file, load: load, original: child, display: display);
+      return wrapDecodedPage(index, frame);
     };
   }
+
+  Widget wrapDecodedPage(int index, Widget frame) => frame;
 
   /// online mode: parsing and loading automatically while scrolling
   Widget buildItemInOnlineMode(BuildContext context, int index) {

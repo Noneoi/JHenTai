@@ -26,6 +26,7 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
   RxBool enablePageTurnByVolumeKeys = (GetPlatform.isIOS ? false : true).obs;
   RxBool enablePageTurnAnime = true.obs;
   RxBool enableDoubleTapToScaleUp = false.obs;
+  final holdToZoom = false.obs;
   RxBool enableTapDragToScaleUp = false.obs;
   RxBool enableBottomMenu = false.obs;
   RxBool enableAutoSwitchGallery = false.obs;
@@ -147,6 +148,7 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
     enablePageTurnByVolumeKeys.value = map['enablePageTurnByVolumeKeys'] ?? enablePageTurnByVolumeKeys.value;
     enablePageTurnAnime.value = map['enablePageTurnAnime'];
     enableDoubleTapToScaleUp.value = map['enableDoubleTapToScaleUp'] ?? enableDoubleTapToScaleUp.value;
+    holdToZoom.value = map['holdToZoom'] == true;
     enableTapDragToScaleUp.value = map['enableTapDragToScaleUp'] ?? enableTapDragToScaleUp.value;
     enableBottomMenu.value = map['enableBottomMenu'] ?? enableBottomMenu.value;
     enableAutoSwitchGallery.value = map['enableAutoSwitchGallery'] ?? enableAutoSwitchGallery.value;
@@ -201,6 +203,7 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
       'enablePageTurnByVolumeKeys': enablePageTurnByVolumeKeys.value,
       'enablePageTurnAnime': enablePageTurnAnime.value,
       'enableDoubleTapToScaleUp': enableDoubleTapToScaleUp.value,
+      'holdToZoom': holdToZoom.value,
       'enableTapDragToScaleUp': enableTapDragToScaleUp.value,
       'enableBottomMenu': enableBottomMenu.value,
       'enableAutoSwitchGallery': enableAutoSwitchGallery.value,
@@ -403,6 +406,11 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
   Future<void> saveEnableDoubleTapToScaleUp(bool value) async {
     log.debug('saveEnableDoubleTapToScaleUp:$value');
     enableDoubleTapToScaleUp.value = value;
+    await saveBeanConfig();
+  }
+
+  Future<void> saveHoldToZoom(bool value) async {
+    holdToZoom.value = value;
     await saveBeanConfig();
   }
 
