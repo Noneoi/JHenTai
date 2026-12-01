@@ -95,11 +95,12 @@ abstract class BaseLayout extends StatelessWidget {
     );
   }
 
-  Widget buildItem(BuildContext context, int index) {
+  Widget buildItem(BuildContext context, int index, {int? spreadIndex}) {
     return ReaderPageRegion(
       key: ValueKey(index),
       viewport: readPageLogic.readerViewport,
       index: index,
+      spreadIndex: spreadIndex,
       rightToLeft: getAxisDirectionFromAxisReverseAndDirectionality(context, Axis.horizontal, readPageLogic.isInRight2LeftDirection) == AxisDirection.left,
       child: readPageState.readPageInfo.mode == ReadMode.online ? buildItemInOnlineMode(context, index) : buildItemInLocalMode(context, index),
     );
@@ -113,17 +114,17 @@ abstract class BaseLayout extends StatelessWidget {
     }
     return (child, singleFrame, file) {
       if (!MacosReaderSuperResolution.isSupported || child is! ExtendedRawImage || child.image == null) {
-        return wrapDecodedPage(index, DecodedReaderImage(child: child));
+        return wrapDecodedPage(index, DecodedReaderImage(child: child), original: child is ExtendedRawImage ? child : null);
       }
       Widget display(RawImage? enhanced) => ReaderPageFrame.display(child, singleFrame: singleFrame, enhanced: enhanced);
       final frame = source == null || file == null || !singleFrame
           ? display(null)
           : ReaderUpscaleImage(index: index, source: source, decoded: file, load: load, original: child, display: display);
-      return wrapDecodedPage(index, frame);
+      return wrapDecodedPage(index, frame, original: child);
     };
   }
 
-  Widget wrapDecodedPage(int index, Widget frame) => frame;
+  Widget wrapDecodedPage(int index, Widget frame, {ExtendedRawImage? original}) => frame;
 
   /// online mode: parsing and loading automatically while scrolling
   Widget buildItemInOnlineMode(BuildContext context, int index) {

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:ui';
 
+import 'package:flutter/painting.dart' show Alignment;
 import 'package:get/get.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
 import 'package:jhentai/src/model/tap_zone_config.dart';
@@ -31,6 +32,7 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
   final doubleTapZoomFactor = defaultDoubleTapZoomFactor.obs;
   final wheelZoomModifier = ReaderWheelZoomModifier.control.obs;
   final holdToZoom = false.obs;
+  final singlePageStartCorner = ReaderStartCorner.automatic.obs;
   RxBool enableTapDragToScaleUp = false.obs;
   RxBool enableBottomMenu = false.obs;
   RxBool enableAutoSwitchGallery = false.obs;
@@ -156,6 +158,7 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
     doubleTapZoomFactor.value = factor is num && doubleTapZoomFactors.contains(factor) ? factor.toDouble() : defaultDoubleTapZoomFactor;
     wheelZoomModifier.value = ReaderWheelZoomModifier.values.asNameMap()[map['wheelZoomModifier']] ?? ReaderWheelZoomModifier.control;
     holdToZoom.value = map['holdToZoom'] == true;
+    singlePageStartCorner.value = ReaderStartCorner.values.asNameMap()[map['singlePageStartCorner']] ?? ReaderStartCorner.automatic;
     enableTapDragToScaleUp.value = map['enableTapDragToScaleUp'] ?? enableTapDragToScaleUp.value;
     enableBottomMenu.value = map['enableBottomMenu'] ?? enableBottomMenu.value;
     enableAutoSwitchGallery.value = map['enableAutoSwitchGallery'] ?? enableAutoSwitchGallery.value;
@@ -213,6 +216,7 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
       'doubleTapZoomFactor': doubleTapZoomFactor.value,
       'wheelZoomModifier': wheelZoomModifier.value.name,
       'holdToZoom': holdToZoom.value,
+      'singlePageStartCorner': singlePageStartCorner.value.name,
       'enableTapDragToScaleUp': enableTapDragToScaleUp.value,
       'enableBottomMenu': enableBottomMenu.value,
       'enableAutoSwitchGallery': enableAutoSwitchGallery.value,
@@ -433,6 +437,11 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
     await saveBeanConfig();
   }
 
+  Future<void> saveSinglePageStartCorner(ReaderStartCorner value) async {
+    singlePageStartCorner.value = value;
+    await saveBeanConfig();
+  }
+
   Future<void> saveEnableTapDragToScaleUp(bool value) async {
     log.debug('saveEnableTapDragToScaleUp:$value');
     enableTapDragToScaleUp.value = value;
@@ -551,6 +560,18 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
 enum DeviceDirection { followSystem, landscape, portrait }
 
 enum ReaderWheelZoomModifier { control, alt, shift, meta, disabled }
+
+enum ReaderStartCorner {
+  automatic('default', null),
+  topLeft('readerTopLeft', Alignment.topLeft),
+  topRight('readerTopRight', Alignment.topRight),
+  bottomLeft('readerBottomLeft', Alignment.bottomLeft),
+  bottomRight('readerBottomRight', Alignment.bottomRight);
+
+  const ReaderStartCorner(this.label, this.alignment);
+  final String label;
+  final Alignment? alignment;
+}
 
 enum ReaderBackground {
   black(Color(0xFF000000), 'readerBackgroundBlack'),

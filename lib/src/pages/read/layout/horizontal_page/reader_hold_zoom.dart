@@ -56,7 +56,7 @@ class _ReaderHoldZoomState extends State<ReaderHoldZoom> with WidgetsBindingObse
     final photo = ReaderPhotoTransform.of(context);
     // Stop any settling animation before taking the transform we will restore.
     photo.onScaleStart(ScaleStartDetails(focalPoint: details.globalPosition));
-    _before = photo.snapshot();
+    _before = photo.beginTemporaryZoom();
     _follow(details.globalPosition);
   }
 

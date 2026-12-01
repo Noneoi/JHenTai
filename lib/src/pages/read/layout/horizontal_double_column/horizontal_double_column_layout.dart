@@ -57,16 +57,16 @@ class HorizontalDoubleColumnLayout extends BaseLayout {
     }
 
     if (displayImageIndexes.length == 1) {
-      return Center(child: buildItem(context, displayImageIndexes[0]));
+      return Center(child: buildItem(context, displayImageIndexes[0], spreadIndex: pageIndex));
     }
 
     return Row(
       mainAxisAlignment: MainAxisAlignment.center,
       mainAxisSize: MainAxisSize.min,
       children: [
-        buildItem(context, displayImageIndexes[0]),
+        buildItem(context, displayImageIndexes[0], spreadIndex: pageIndex),
         SizedBox(width: readSetting.imageSpace.value.toDouble()),
-        buildItem(context, displayImageIndexes[1]),
+        buildItem(context, displayImageIndexes[1], spreadIndex: pageIndex),
       ],
     );
   }

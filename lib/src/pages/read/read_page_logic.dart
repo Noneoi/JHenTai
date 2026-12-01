@@ -22,6 +22,7 @@ import 'package:jhentai/src/pages/read/layout/base/reader_viewport.dart';
 import 'package:jhentai/src/pages/read/layout/horizontal_double_column/horizontal_double_column_layout_logic.dart';
 import 'package:jhentai/src/pages/read/layout/horizontal_list/horizontal_list_layout_logic.dart';
 import 'package:jhentai/src/pages/read/layout/horizontal_page/horizontal_page_layout_logic.dart';
+import 'package:jhentai/src/pages/read/layout/horizontal_page/reader_single_page.dart';
 import 'package:jhentai/src/pages/read/layout/vertical_list/vertical_list_layout_logic.dart';
 import 'package:jhentai/src/pages/read/read_page_state.dart';
 import 'package:jhentai/src/service/super_resolution_service.dart';
@@ -1013,6 +1014,9 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   void toggleMenu() {
     closePageText();
     state.isMenuOpen = !state.isMenuOpen;
+    if (!state.isMenuOpen) {
+      state.focusNode.requestFocus();
+    }
     update([topMenuId, bottomMenuId, rightBottomInfoId]);
   }
 
@@ -1283,6 +1287,29 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
 
   int? _lastReadImageIndex;
   late final readerViewport = ReaderViewport(pageCount: state.readPageInfo.pageCount, onChanged: _recordVisiblePages);
+  late final singlePageZoom = ReaderSinglePageZoom();
+
+  bool panZoomedPage(AxisDirection direction) {
+    if (isInSinglePageReadDirection) {
+      return singlePageZoom.pan(direction);
+    }
+    int? spreadIndex;
+    if (isInDoubleColumnReadDirection) {
+      if (!Get.isRegistered<HorizontalDoubleColumnLayoutLogic>()) {
+        return true;
+      }
+      final layout = Get.find<HorizontalDoubleColumnLayoutLogic>();
+      if (!layout.initCompleter.isCompleted || !layout.state.pageController.hasClients) {
+        return true;
+      }
+      final page = layout.state.pageController.page;
+      if (page == null) {
+        return false;
+      }
+      spreadIndex = page.round();
+    }
+    return readerViewport.panVisible(state.readPageInfo.currentImageIndex, direction, spreadIndex: spreadIndex);
+  }
 
   void _recordVisiblePages(List<int> visible, int? readIndex) {
     if (isClosed) {

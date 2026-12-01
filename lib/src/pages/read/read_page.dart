@@ -129,6 +129,15 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
   @override
   double get fullScreenTopPadding => 0;
 
+  bool _dismissTextPanel() {
+    if (logic.pageText == null) {
+      return false;
+    }
+    logic.closePageText();
+    state.focusNode.requestFocus();
+    return true;
+  }
+
   @override
   Widget build(BuildContext context) {
     Widget child = AnnotatedRegion<SystemUiOverlayStyle>(
@@ -144,15 +153,18 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
       child: ReaderShortcuts(
         focusNode: state.focusNode,
         allowReload: () => !state.isMenuOpen && !state.showTapZoneGuide,
+        allowAction: (action) => (!state.showTapZoneGuide && logic.pageText == null) || action == ReadAction.back,
+        dismissPanel: _dismissTextPanel,
+        pan: GetPlatform.isMacOS ? logic.panZoomedPage : null,
         actions: {
           ReadAction.toNext: logic.toNext,
           ReadAction.toPrev: logic.toPrev,
           ReadAction.toLeft: logic.toLeft,
           ReadAction.toRight: logic.toRight,
           ReadAction.back: () {
-            if (logic.pageText != null) {
-              logic.closePageText();
-            } else {
+            if (state.showTapZoneGuide) {
+              logic.dismissTapZoneGuide();
+            } else if (!_dismissTextPanel()) {
               backRoute();
             }
           },
@@ -195,7 +207,7 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
                         final session = logic.pageText;
                         return session == null
                             ? const SizedBox.shrink()
-                            : ReaderTextPanel(key: ObjectKey(session), session: session, onClose: logic.closePageText);
+                            : ReaderTextPanel(key: ObjectKey(session), session: session, onClose: _dismissTextPanel);
                       },
                     ),
                   ),
@@ -486,6 +498,20 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
             title: Text(state.readPageInfo.galleryTitle, style: const TextStyle(color: UIConfig.readPageButtonColor)),
             leading: const BackButton(color: UIConfig.readPageButtonColor),
             actions: [
+              if (GetPlatform.isMacOS)
+                Obx(() {
+                  if (!logic.isInSinglePageReadDirection) {
+                    return const SizedBox.shrink();
+                  }
+                  final locked = logic.singlePageZoom.locked.value;
+                  return IconButton(
+                    tooltip: (locked ? 'unlockSinglePageZoom' : 'lockSinglePageZoom').tr,
+                    isSelected: locked,
+                    icon: const Icon(Icons.lock_open, color: UIConfig.readPageButtonColor),
+                    selectedIcon: Icon(Icons.lock, color: UIConfig.readPageActiveButtonColor(context)),
+                    onPressed: logic.singlePageZoom.toggleLock,
+                  );
+                }),
               if (GetPlatform.isDesktop &&
                   state.readPageInfo.gid != null &&
                   (state.readPageInfo.mode == ReadMode.downloaded || state.readPageInfo.mode == ReadMode.archive) &&

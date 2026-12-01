@@ -3,6 +3,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
+import 'reader_photo_transform.dart';
+
 /// Combines the physical pages painted in one frame. A long list jump can
 /// briefly paint two instances of the same page while the lists cross-fade.
 class ReaderViewport {
@@ -11,11 +13,44 @@ class ReaderViewport {
   final int pageCount;
   void Function(List<int> visible, int? readIndex)? _onChanged;
   final key = GlobalKey();
+  final _mountedPages = <_RenderReaderPage>{};
   final _visible = <_RenderReaderPage, ({int index, bool readable})>{};
   bool _scheduled = false;
 
+  /// Both pages in a spread share a PhotoView, as do visible pages in a
+  /// continuous strip. Prefer the current visible original, then the first
+  /// visible decoded page in reading order.
+  bool panVisible(int preferred, AxisDirection direction, {int? spreadIndex}) {
+    _RenderReaderPage? target;
+    for (final page in _visible.keys) {
+      if (page.decoded == null || !page.attached || page.spreadIndex != spreadIndex) {
+        continue;
+      }
+      if (page.index == preferred) {
+        target = page;
+        break;
+      }
+      if (target == null || page.index < target.index) {
+        target = page;
+      }
+    }
+    if (target != null) {
+      return ReaderPhotoTransform.of(target.context).panReadingView(direction);
+    }
+    // A zoomed strip or spread can show just a gutter. Its own mounted
+    // originals still identify the transform that can bring it back.
+    final surface = _mountedPages.where((page) => page.spreadIndex == spreadIndex);
+    final decoded = surface.firstWhereOrNull((page) => page.decoded != null);
+    if (decoded != null) {
+      return ReaderPhotoTransform.of(decoded.context).panReadingView(direction);
+    }
+    final placeholder = surface.firstOrNull;
+    return placeholder != null && ReaderPhotoTransform.of(placeholder.context).isMagnified;
+  }
+
   void dispose() {
     _onChanged = null;
+    _mountedPages.clear();
     _visible.clear();
   }
 
@@ -55,28 +90,32 @@ class ReaderViewport {
 /// Includes loading placeholders in the visible set. Once decoded, measure the
 /// fitted image itself, which may occupy only part of the original cell.
 class ReaderPageRegion extends SingleChildRenderObjectWidget {
-  const ReaderPageRegion({super.key, required this.viewport, required this.index, required this.rightToLeft, required super.child});
+  const ReaderPageRegion({super.key, required this.viewport, required this.index, this.spreadIndex, required this.rightToLeft, required super.child});
 
   final ReaderViewport viewport;
   final int index;
+  final int? spreadIndex;
   final bool rightToLeft;
 
   @override
-  _RenderReaderPage createRenderObject(BuildContext context) => _RenderReaderPage(viewport, index, rightToLeft);
+  _RenderReaderPage createRenderObject(BuildContext context) => _RenderReaderPage(context, viewport, index, spreadIndex, rightToLeft);
 
   @override
   void updateRenderObject(BuildContext context, _RenderReaderPage renderObject) {
     renderObject
       ..index = index
+      ..spreadIndex = spreadIndex
       ..rightToLeft = rightToLeft;
   }
 }
 
 class _RenderReaderPage extends RenderProxyBox {
-  _RenderReaderPage(this.viewport, this.index, this.rightToLeft);
+  _RenderReaderPage(this.context, this.viewport, this.index, this.spreadIndex, this.rightToLeft);
 
+  final BuildContext context;
   final ReaderViewport viewport;
   int index;
+  int? spreadIndex;
   bool rightToLeft;
   _RenderDecodedReaderImage? decoded;
   VoidCallback? _removeObserver;
@@ -153,7 +192,14 @@ class _RenderReaderPage extends RenderProxyBox {
   }
 
   @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    viewport._mountedPages.add(this);
+  }
+
+  @override
   void detach() {
+    viewport._mountedPages.remove(this);
     _removeObserver?.call();
     _removeObserver = null;
     _ancestors.clear();

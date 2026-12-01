@@ -54,6 +54,23 @@ class SettingReadPage extends StatelessWidget {
                   _buildEnableTapDragToScaleUp().center(),
                   if (GetPlatform.isDesktop) _buildWheelZoomModifier().center(),
                   if (GetPlatform.isMacOS)
+                    ListTile(
+                      title: Text('singlePageStartCorner'.tr),
+                      subtitle: DropdownButton<ReaderStartCorner>(
+                        isExpanded: true,
+                        value: readSetting.singlePageStartCorner.value,
+                        items: [
+                          for (final corner in ReaderStartCorner.values)
+                            DropdownMenuItem(value: corner, child: Text(corner.label.tr)),
+                        ],
+                        onChanged: (value) {
+                          if (value != null) {
+                            readSetting.saveSinglePageStartCorner(value);
+                          }
+                        },
+                      ),
+                    ).center(),
+                  if (GetPlatform.isMacOS)
                     SwitchListTile(
                       title: Text('holdToZoom'.tr),
                       subtitle: Text('holdToZoomHint'.tr),
@@ -490,15 +507,22 @@ class SettingReadPage extends StatelessWidget {
   }
 
   Widget _buildReadDirection() {
-    return ListTile(
-      title: Text('readDirection'.tr),
-      trailing: DropdownButton<ReadDirection>(
-        value: readSetting.readDirection.value,
+    final value = readSetting.readDirection.value;
+    return LayoutBuilder(builder: (context, constraints) {
+      final narrow = constraints.maxWidth < 560;
+      final selector = DropdownButton<ReadDirection>(
+        value: value,
+        isExpanded: narrow,
         elevation: 4,
         onChanged: (ReadDirection? newValue) => readSetting.saveReadDirection(newValue!),
-        items: ReadDirection.values.map((e) => DropdownMenuItem(child: Text(e.name.tr), value: e)).toList(),
-      ).marginOnly(right: 12),
-    );
+        items: ReadDirection.values.map((e) => DropdownMenuItem(value: e, child: Text(e.name.tr, overflow: TextOverflow.ellipsis))).toList(),
+      );
+      return ListTile(
+        title: Text('readDirection'.tr),
+        subtitle: narrow ? selector : null,
+        trailing: narrow ? null : selector.marginOnly(right: 12),
+      );
+    });
   }
 
   Widget _buildNotchOptimization() {

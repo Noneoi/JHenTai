@@ -18,7 +18,13 @@ class HorizontalPageLayoutLogic extends BaseLayoutLogic {
 
     pageController = PageController(
       initialPage: readPageState.readPageInfo.currentImageIndex,
-      onAttach: (_) => pageController.jumpToPage(readPageState.readPageInfo.currentImageIndex),
+      onAttach: (position) {
+        if (GetPlatform.isMacOS) {
+          readPageLogic.singlePageZoom.attach(pageController, position);
+        }
+        pageController.jumpToPage(readPageState.readPageInfo.currentImageIndex);
+      },
+      onDetach: GetPlatform.isMacOS ? readPageLogic.singlePageZoom.detach : null,
     );
   }
 
