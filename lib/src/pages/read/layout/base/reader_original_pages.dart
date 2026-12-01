@@ -33,10 +33,21 @@ class ReaderOriginalPage {
 
   int get pageNumber => index + 1;
   File get file => File(_source.path);
+  String get revision => _revision;
   Object get identity => (_owner, index, _source, _revision);
 
   /// The in-memory page mapping. The file itself is verified on use.
   bool get isCurrent => _source == _owner._sourceAt(index);
+
+  Future<bool> isFileCurrent() async {
+    try {
+      return await _owner._verify(this, null) == null;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
 
   Map<String, Object> get _fileArguments => {'path': _source.path, 'revision': _revision};
 }
@@ -138,6 +149,16 @@ class ReaderOriginalPages {
   }
 
   Future<ReaderOriginalPageResult> inspect(int index) async => (await available([index]))[index]!;
+
+  /// Bind the displayed stream to its original without opening a path during build.
+  ReaderOriginalPage? fromDecoded(int index, GalleryImage image, ReaderDecodedFile decoded) {
+    final source = _sourceAt(index);
+    if (source == null || !identical(source.image, image) || source.path != decoded.path ||
+        (source.cacheRevision != null && source.cacheRevision != decoded.revision)) {
+      return null;
+    }
+    return ReaderOriginalPage._(this, index, source, decoded.revision);
+  }
 
   /// Checks the requested indices in batches without listing download or cache directories.
   Future<Map<int, ReaderOriginalPageResult>> available(Iterable<int> indices, {bool Function()? isCancelled}) async {

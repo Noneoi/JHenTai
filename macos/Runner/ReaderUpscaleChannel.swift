@@ -30,14 +30,14 @@ enum ReaderUpscaleChannel {
       ReaderUpscaleQueue.shared.promote(id: id)
       result(nil)
     default:
-      guard let path = arguments["path"] as? String, (path as NSString).isAbsolutePath,
+      guard let source = ReaderPageFile(arguments: arguments),
             let widthLimit = arguments["widthLimit"] as? Int, (1...2_160).contains(widthLimit),
             let foreground = arguments["foreground"] as? Bool else {
         result(FlutterError(code: "invalid_arguments", message: nil, details: nil))
         return
       }
       ReaderUpscaleQueue.shared.submit(
-        id: id, source: URL(fileURLWithPath: path), widthLimit: widthLimit, foreground: foreground
+        id: id, source: source, widthLimit: widthLimit, foreground: foreground
       ) { outcome in
         switch outcome {
         case .success(let image):

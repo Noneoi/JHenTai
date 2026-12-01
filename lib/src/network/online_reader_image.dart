@@ -49,6 +49,12 @@ class OnlineReaderImageLoad {
 
   bool get hasMultipleFrames => _resolved?.entry._hasMultipleFrames ?? false;
 
+  ReaderDecodedFile? get decodedFile {
+    final file = decodedCacheFile;
+    final stamp = _resolved?.entry._decodedCacheStamp;
+    return file == null || stamp == null ? null : (path: file.path, revision: stamp.revision);
+  }
+
   void _reportCache() {
     final file = decodedCacheFile;
     final entry = _resolved?.entry;
@@ -381,11 +387,14 @@ class _OnlineReaderImageEntry {
           cacheFile = File(path.join(directory.path, keyToMd5(provider.url)));
           if (refresh == null && cacheFile.existsSync()) {
             _decodedCacheFile = cacheFile;
+            final Uint8List data;
             if (_owners.any((owner) => owner.onCacheReady != null)) {
-              _decodedCacheStamp = await tryReadReaderPageFileStamp(cacheFile);
-              _checkActive();
+              final decoded = await readReaderPageForDecode(cacheFile);
+              data = decoded.bytes;
+              _decodedCacheStamp = decoded.stamp;
+            } else {
+              data = await cacheFile.readAsBytes();
             }
-            final data = await cacheFile.readAsBytes();
             _checkActive();
             codec = await provider.instantiateImageCodec(data, decode);
           }

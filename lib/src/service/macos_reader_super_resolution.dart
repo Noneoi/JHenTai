@@ -80,6 +80,7 @@ abstract final class MacosReaderSuperResolution {
   /// until a ready result arrives for this same page and source.
   static ReaderUpscaleRequest request(
     File source, {
+    required String revision,
     int widthLimit = defaultWidthLimit,
     bool foreground = true,
   }) {
@@ -94,13 +95,14 @@ abstract final class MacosReaderSuperResolution {
     final id = ++_nextId;
     return ReaderUpscaleRequest._(
       id,
-      _request(id, source, widthLimit, foreground),
+      _request(id, source, revision, widthLimit, foreground),
     );
   }
 
   static Future<ReaderUpscaleResult> _request(
     int id,
     File source,
+    String revision,
     int widthLimit,
     bool foreground,
   ) async {
@@ -109,6 +111,7 @@ abstract final class MacosReaderSuperResolution {
           .invokeMapMethod<String, Object?>('request', {
             'id': id,
             'path': source.absolute.path,
+            'revision': revision,
             'widthLimit': widthLimit,
             'foreground': foreground,
           });

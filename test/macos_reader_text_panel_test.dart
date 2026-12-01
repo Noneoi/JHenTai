@@ -41,6 +41,7 @@ void main() {
     recognitionStatus = translationStatus = 'ready';
     pendingTranslation = pendingSpeech = null;
     messenger.setMockMethodCallHandler(macosReaderPageOperations, (call) async {
+      if (call.method == 'openForDecode') return null;
       expect(call.method, 'fileStamps');
       final paths = (call.arguments as List).cast<String>();
       for (final path in paths) {

@@ -24,7 +24,7 @@ final class ReaderUpscaleCancellation {
 /// Main-queue scheduling and replies, with a single utility worker for model work.
 final class ReaderUpscaleQueue {
   typealias Outcome = Result<ReaderUpscaledImage, ReaderUpscaleFailure>
-  typealias Process = (URL, Int, ReaderUpscaleCancellation) -> Outcome
+  typealias Process = (ReaderPageFile, Int, ReaderUpscaleCancellation) -> Outcome
 
   static let shared = ReaderUpscaleQueue(process: ReaderUpscaleEngine().run)
   private static let maximumPending = 3
@@ -38,7 +38,7 @@ final class ReaderUpscaleQueue {
     self.process = process
   }
 
-  func submit(id: Int, source: URL, widthLimit: Int, foreground: Bool, completion: @escaping (Outcome) -> Void) {
+  func submit(id: Int, source: ReaderPageFile, widthLimit: Int, foreground: Bool, completion: @escaping (Outcome) -> Void) {
     guard active?.id != id, !pending.contains(where: { $0.id == id }) else {
       completion(.failure(.busy))
       return
@@ -97,13 +97,13 @@ final class ReaderUpscaleQueue {
 
   private final class Job {
     let id: Int
-    let source: URL
+    let source: ReaderPageFile
     let widthLimit: Int
     let cancellation = ReaderUpscaleCancellation()
     let completion: (Outcome) -> Void
     var foreground: Bool
 
-    init(id: Int, source: URL, widthLimit: Int, foreground: Bool, completion: @escaping (Outcome) -> Void) {
+    init(id: Int, source: ReaderPageFile, widthLimit: Int, foreground: Bool, completion: @escaping (Outcome) -> Void) {
       self.id = id
       self.source = source
       self.widthLimit = widthLimit

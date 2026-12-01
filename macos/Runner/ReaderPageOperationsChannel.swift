@@ -15,11 +15,30 @@ final class ReaderPageOperationsChannel {
   private let clipboardWorker = DispatchQueue(label: "jhentai.reader.clipboard", qos: .userInitiated)
   private let detector = ReaderWhiteMargins()
   private var outstandingCrops = 0
+  private var decoding = [String: ReaderPageDecodeFile]()
   private var preparingCopy = false
   private var pendingCopy: (id: String, clipboard: ReaderPageClipboard, batch: ReaderClipboardBatch)?
 
   private func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
     switch call.method {
+    case "openForDecode":
+      guard let path = call.arguments as? String, ReaderPageFile.isFilePath(path) else { return invalidArguments(result) }
+      DispatchQueue.global(qos: .userInitiated).async {
+        let file = ReaderPageDecodeFile(path: path)
+        DispatchQueue.main.async {
+          guard let file = file else { return result(nil) }
+          let id = UUID().uuidString
+          self.decoding[id] = file
+          result([id, "/dev/fd/\(file.descriptor)"])
+        }
+      }
+    case "finishDecode":
+      guard let id = call.arguments as? String else { return invalidArguments(result) }
+      guard let file = decoding.removeValue(forKey: id) else { return result(nil) }
+      DispatchQueue.global(qos: .userInitiated).async {
+        let stamp = file.unchangedStamp
+        DispatchQueue.main.async { result(stamp.map { [$0.revision, $0.contentID] }) }
+      }
     case "fileStamps":
       guard let paths = call.arguments as? [String], paths.count <= 48,
             paths.allSatisfy(ReaderPageFile.isFilePath) else { return invalidArguments(result) }

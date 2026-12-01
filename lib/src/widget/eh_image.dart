@@ -20,6 +20,7 @@ import '../network/online_reader_image.dart';
 import '../pages/read/reader_canvas.dart';
 import '../service/gallery_download/download_path_resolver.dart';
 import '../service/gallery_download/gallery_download_service.dart';
+import '../service/macos_reader_page_files.dart';
 import '../service/macos_reader_super_resolution.dart';
 
 typedef LoadingProgressWidgetBuilder = Widget Function(double);
@@ -50,7 +51,7 @@ class EHImage extends StatefulWidget {
   final PausedWidgetBuilder? pausedWidgetBuilder;
   final LoadingWidgetBuilder? loadingWidgetBuilder;
   final CompletedWidgetBuilder? completedWidgetBuilder;
-  final Widget Function(Widget image, bool singleFrame)? decodedImageBuilder;
+  final Widget Function(Widget image, bool singleFrame, ReaderDecodedFile? file)? decodedImageBuilder;
   final ({Rect bounds, Object streamKey})? readerCrop;
   final bool disableAnimation;
 
@@ -365,7 +366,8 @@ class _EHImageState extends State<EHImage> {
       }
       final key = state.imageStreamKey;
       final singleFrame = widget.onlineReaderLoad?.hasSingleFrame ?? (key != null && _singleFrameStreams[key] == true);
-      return builder(image, singleFrame);
+      final file = widget.onlineReaderLoad?.decodedFile ?? (key == null ? null : _decodedFiles[key]);
+      return builder(image, singleFrame, file);
     }
 
     final custom = widget.completedWidgetBuilder?.call(state);
@@ -561,6 +563,7 @@ class _PausableCodec implements ui.Codec {
 
 // Stream identity survives widget rebuilds, cache hits and resize wrappers.
 final _singleFrameStreams = Expando<bool>();
+final _decodedFiles = Expando<ReaderDecodedFile>();
 
 class _GateExtendedFileImageProvider extends ExtendedFileImageProvider {
   // ignore: prefer_const_constructors_in_immutables
@@ -581,13 +584,21 @@ class _GateExtendedFileImageProvider extends ExtendedFileImageProvider {
       return super.loadImage(key, decode);
     }
     late final ImageStreamCompleter stream;
-    // Delegate non-gated misses to the owner of the normal file cache key.
-    final load = gate == null ? (key as ExtendedFileImageProvider).loadImage : super.loadImage;
-    stream = load(key, (buffer, {getTargetSize}) async {
-      final codec = await decode(buffer, getTargetSize: getTargetSize);
+    Future<ui.Codec> load() async {
+      final input = await readReaderPageForDecode(file);
+      if (input.bytes.isEmpty) {
+        imageCache.evict(key);
+        throw StateError('Empty image file');
+      }
+      final codec = await instantiateImageCodec(input.bytes, decode);
       _singleFrameStreams[stream] = codec.frameCount == 1;
+      final stamp = input.stamp;
+      if (stamp != null && codec.frameCount == 1) {
+        _decodedFiles[stream] = (path: file.path, revision: stamp.revision);
+      }
       return codec;
-    });
+    }
+    stream = MultiFrameImageStreamCompleter(codec: load(), scale: key.scale, debugLabel: file.path);
     return stream;
   }
 

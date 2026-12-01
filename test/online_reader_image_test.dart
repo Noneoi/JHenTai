@@ -14,6 +14,7 @@ import 'package:path/path.dart' as path;
 // ignore: depend_on_referenced_packages
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
+import 'fixtures/reader_file_channel.dart';
 import 'fixtures/reader_image_server.dart';
 
 const _idle = Duration(milliseconds: 240);
@@ -490,14 +491,7 @@ void main() {
           visible: true,
           onCacheReady: (url, file, stamp) => published.add((tag, file.path, stamp.revision)),
         );
-    messenger.setMockMethodCallHandler(macosReaderPageOperations, (call) async {
-      expect(call.method, 'fileStamps');
-      final bytes = await File((call.arguments as List).single as String).readAsBytes();
-      final version = base64Encode(bytes);
-      return [
-        [version, version]
-      ];
-    });
+    messenger.setMockMethodCallHandler(macosReaderPageOperations, readerFileOperation);
     addTearDown(() => messenger.setMockMethodCallHandler(macosReaderPageOperations, null));
 
     final load = tracedLoad('old');

@@ -21,7 +21,9 @@ import 'package:jhentai/src/pages/read/layout/base/online_reader_body.dart';
 import 'package:jhentai/src/pages/read/read_page.dart';
 import 'package:jhentai/src/pages/read/read_page_logic.dart';
 import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
+import 'package:jhentai/src/service/macos_reader_page_files.dart';
 import 'package:jhentai/src/service/macos_reader_super_resolution.dart';
+import 'package:jhentai/src/service/super_resolution_service.dart';
 import 'package:jhentai/src/service/path_service.dart';
 import 'package:jhentai/src/setting/keyboard_shortcut_setting.dart';
 import 'package:jhentai/src/setting/read_setting.dart';
@@ -29,6 +31,7 @@ import 'package:jhentai/src/utils/eh_spider_parser.dart' show HtmlParser;
 import 'package:path/path.dart' as p;
 
 import 'fixtures/pump_io.dart';
+import 'fixtures/reader_file_channel.dart';
 import 'fixtures/reader_image_server.dart';
 import 'fixtures/reader_workflow.dart';
 
@@ -173,6 +176,51 @@ void main() {
   }
 
   if (MacosReaderSuperResolution.isSupported) {
+    testReader('automatic page upscaling yields to offline work and keeps the decoded revision on retry', (tester) async {
+      readSetting.readDirection.value = ReadDirection.left2rightSinglePage;
+      readSetting.preloadPageCount.value = 1;
+      final native = _ReaderUpscaler()..install();
+      final enhanced = File(p.join(pathService.tempDir.path, 'result.png'));
+      await tester.runAsync(() => _writePage(enhanced, 2, 2));
+      final url = server.url('/cover.png');
+      final cache = cacheFile(url)..writeAsBytesSync(_blue);
+      await mount(tester, (reader) => reader.state.images[0] = GalleryImage(url: url));
+      final reader = await open(tester, 0);
+      await pumpUntil(tester, () => reader.state.imageContainerSizes[0] != null && reader.state.imageContainerSizes[1] != null);
+      reader.toggleMenu();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Automatic page upscaling'));
+      await pumpUntil(tester, () => native.requests.isNotEmpty);
+      final first = native.requests.single;
+      final release = Completer<void>();
+      final offline = superResolutionService.executor.scheduleTask<void>(0, () => release.future);
+      try {
+        await pumpUntil(tester, () => native.cancelled.contains(first.id));
+        first.ready(enhanced);
+        await tester.pumpAndSettle();
+        expect(native.requests.length, 1);
+        expect(await pixels(tester, 0), [42, 77, 209, 255]);
+        final replacement = File(p.join(pathService.tempDir.path, 'replacement.png'))..writeAsBytesSync(_gray);
+        replacement.renameSync(cache.path);
+      } finally {
+        release.complete();
+        await pumpOperation(tester, offline);
+      }
+      await pumpUntil(tester, () => native.requests.length == 2);
+      final retry = native.requests.last;
+      expect(retry.args, containsPair('path', cache.path));
+      expect(retry.args, containsPair('revision', base64Encode(_blue)));
+      retry.ready(enhanced);
+      await pumpUntil(tester, () => native.requests.length == 3);
+      expect(native.requests.last.args, containsPair('foreground', false));
+      final wrong = find.descendant(of: body(0), matching: find.byWidgetPredicate((w) => w is RawImage && w.image?.width == 2));
+      expect(wrong, findsNothing);
+      expect(await pixels(tester, 0), [42, 77, 209, 255]);
+      expect(cache.readAsBytesSync(), _gray);
+      expect(server.targets, isEmpty);
+      expect(site.calls, isEmpty);
+    });
+
     testReader('automatic page upscaling uses the loaded body and promotes its cached neighbor, discarding a late reload result', (tester) async {
       final native = _ReaderUpscaler()..install();
       final enhanced = File(p.join(pathService.tempDir.path, 'enhanced.png'));
@@ -558,6 +606,7 @@ class _ReaderUpscaler {
   void install() {
     const channel = MethodChannel('jhentai/reader_super_resolution');
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(macosReaderPageOperations, readerFileOperation);
     messenger.setMockMethodCallHandler(channel, (call) async {
       final args = call.arguments as Map;
       final id = args['id'] as int;
@@ -575,6 +624,7 @@ class _ReaderUpscaler {
       }
     });
     addTearDown(() {
+      messenger.setMockMethodCallHandler(macosReaderPageOperations, null);
       messenger.setMockMethodCallHandler(channel, null);
       for (final request in requests.where((r) => !r.reply.isCompleted)) {
         request.reply.complete({'status': 'cancelled'});

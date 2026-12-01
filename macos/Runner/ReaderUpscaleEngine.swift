@@ -40,12 +40,12 @@ final class ReaderUpscaleEngine {
   }
 
   func run(
-    source url: URL,
+    source: ReaderPageFile,
     widthLimit: Int,
     cancellation: ReaderUpscaleCancellation
   ) -> Result<ReaderUpscaledImage, ReaderUpscaleFailure> {
     do {
-      return .success(try upscale(source: url, widthLimit: widthLimit, cancellation: cancellation))
+      return .success(try upscale(file: source, widthLimit: widthLimit, cancellation: cancellation))
     } catch let failure as ReaderUpscaleFailure {
       return .failure(failure)
     } catch {
@@ -54,18 +54,18 @@ final class ReaderUpscaleEngine {
   }
 
   private func upscale(
-    source url: URL,
+    file: ReaderPageFile,
     widthLimit: Int,
     cancellation: ReaderUpscaleCancellation
   ) throws -> ReaderUpscaledImage {
     try cancellation.check()
-    let source = try UpscaleSource(url: url, widthLimit: widthLimit)
+    let source = try UpscaleSource(file: file, widthLimit: widthLimit)
     try cancellation.check()
     let digest = SHA256.hash(data: source.bytes).map { String(format: "%02x", Int($0)) }.joined()
     let files = FileManager.default
     let cache = try cacheDirectory ?? files.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
       .appendingPathComponent("ReaderSuperResolution", isDirectory: true)
-    guard url.resolvingSymlinksInPath().deletingLastPathComponent().path != cache.resolvingSymlinksInPath().path else {
+    guard file.url.resolvingSymlinksInPath().deletingLastPathComponent().path != cache.resolvingSymlinksInPath().path else {
       throw ReaderUpscaleFailure.unsupportedImage
     }
     try files.createDirectory(at: cache, withIntermediateDirectories: true)
@@ -183,13 +183,12 @@ private struct UpscaleSource {
   let bytes: Data
   let width: Int
   let height: Int
-  private let url: URL
-  private let stamp: FileStamp
+  private let file: ReaderPageFile
   private let image: CGImageSource
   private let orientation: Int
 
-  init(url: URL, widthLimit: Int) throws {
-    let descriptor = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+  init(file: ReaderPageFile, widthLimit: Int) throws {
+    let descriptor = open(file.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
     guard descriptor >= 0 else { throw ReaderUpscaleFailure.missingSource }
     defer { close(descriptor) }
     var info = stat()
@@ -198,9 +197,9 @@ private struct UpscaleSource {
     }
     guard info.st_size > 0 else { throw ReaderUpscaleFailure.unsupportedImage }
     guard info.st_size <= Self.byteLimit else { throw ReaderUpscaleFailure.resourceLimit }
-    let stamp = FileStamp(info)
+    guard ReaderPageFileStamp(info)?.revision == file.revision else { throw ReaderUpscaleFailure.sourceChanged }
     let bytes = try Self.readBytes(from: descriptor, size: Int(info.st_size))
-    guard fstat(descriptor, &info) == 0, stamp == FileStamp(info) else {
+    guard ReaderPageFileStamp.read(descriptor)?.revision == file.revision else {
       throw ReaderUpscaleFailure.sourceChanged
     }
 
@@ -220,8 +219,7 @@ private struct UpscaleSource {
     let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
     guard (1...8).contains(orientation) else { throw ReaderUpscaleFailure.unsupportedImage }
 
-    self.url = url
-    self.stamp = stamp
+    self.file = file
     self.bytes = bytes
     self.image = image
     self.orientation = orientation
@@ -254,8 +252,9 @@ private struct UpscaleSource {
   }
 
   func checkUnchanged() throws {
-    var info = stat()
-    guard fstatat(AT_FDCWD, url.path, &info, 0) == 0, stamp == FileStamp(info) else {
+    do {
+      try file.checkRevision()
+    } catch {
       throw ReaderUpscaleFailure.sourceChanged
     }
   }
@@ -306,26 +305,6 @@ private struct UpscaleSource {
       return "org.webmproject.webp"
     }
     return nil
-  }
-}
-
-private struct FileStamp: Equatable {
-  private let device: dev_t
-  private let inode: ino_t
-  private let size: off_t
-  private let modifiedSeconds: Int
-  private let modifiedNanoseconds: Int
-  private let changedSeconds: Int
-  private let changedNanoseconds: Int
-
-  init(_ info: stat) {
-    device = info.st_dev
-    inode = info.st_ino
-    size = info.st_size
-    modifiedSeconds = info.st_mtimespec.tv_sec
-    modifiedNanoseconds = info.st_mtimespec.tv_nsec
-    changedSeconds = info.st_ctimespec.tv_sec
-    changedNanoseconds = info.st_ctimespec.tv_nsec
   }
 }
 

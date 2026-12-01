@@ -10,6 +10,7 @@ import '../../../../config/ui_config.dart';
 import '../../../../model/gallery_image.dart';
 import '../../../../network/online_reader_image.dart';
 import '../../../../service/gallery_download/gallery_download_service.dart';
+import '../../../../service/macos_reader_page_files.dart';
 import '../../../../service/macos_reader_super_resolution.dart';
 import '../../../../service/super_resolution_service.dart';
 import '../../../../service/log.dart';
@@ -86,20 +87,20 @@ abstract class BaseLayout extends StatelessWidget {
     );
   }
 
-  Widget Function(Widget, bool)? _decodedImageBuilder(int index, {GalleryImage? source, OnlineReaderImageLoad? load}) {
+  Widget Function(Widget, bool, ReaderDecodedFile?)? _decodedImageBuilder(int index, {GalleryImage? source, OnlineReaderImageLoad? load}) {
     // The first decoded frame still uses the placeholder's dimensions. Measure
     // it only after the new fitted dimensions have reached the image widget.
     if (readPageState.imageContainerSizes[index] == null) {
       return null;
     }
-    return (child, singleFrame) {
+    return (child, singleFrame, file) {
       if (!MacosReaderSuperResolution.isSupported || child is! ExtendedRawImage || child.image == null) {
         return DecodedReaderImage(child: child);
       }
       Widget display(RawImage? enhanced) => ReaderPageFrame.display(child, singleFrame: singleFrame, enhanced: enhanced);
-      return source == null
+      return source == null || file == null || !singleFrame
           ? display(null)
-          : ReaderUpscaleImage(reader: readPageState, index: index, source: source, load: load, original: child, display: display);
+          : ReaderUpscaleImage(index: index, source: source, decoded: file, load: load, original: child, display: display);
     };
   }
 

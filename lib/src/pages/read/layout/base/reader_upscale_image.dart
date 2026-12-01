@@ -7,14 +7,12 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
 import '../../../../model/gallery_image.dart';
-import '../../../../model/read_page_info.dart';
 import '../../../../network/online_reader_image.dart';
-import '../../../../service/gallery_download/download_path_resolver.dart';
-import '../../../../service/gallery_download/gallery_download_service.dart';
+import '../../../../service/macos_reader_page_files.dart';
 import '../../../../service/macos_reader_super_resolution.dart';
 import '../../../../service/super_resolution_service.dart';
 import '../../../../setting/read_setting.dart';
-import '../../read_page_state.dart';
+import 'reader_original_pages.dart';
 
 class ReaderUpscaleScope extends InheritedWidget {
   const ReaderUpscaleScope({super.key, required this.session, required super.child});
@@ -28,21 +26,30 @@ class ReaderUpscaleScope extends InheritedWidget {
 /// Offers only decoded, mounted originals to the native worker. The reader's
 /// own preload window determines which neighbors exist in this set.
 class ReaderUpscaleSession {
-  ReaderUpscaleSession(this.widthLimit, this.visiblePages, {required bool showing}) : _showing = showing {
+  ReaderUpscaleSession(this.widthLimit, this.visiblePages, this.originals, {required bool showing}) : _showing = showing {
     visiblePages.addListener(_schedule);
-    _offlineChanges = superResolutionService.executor.onChange.listen((_) => _schedule());
+    _offlineBusy.addListener(_offlineChanged);
   }
 
   final int widthLimit;
   final ValueListenable<List<int>> visiblePages;
+  final ReaderOriginalPages originals;
   final _pages = <_UpscalePageState>{};
-  late final StreamSubscription<dynamic> _offlineChanges;
+  final _offlineBusy = superResolutionService.busy;
   _UpscalePageState? _active;
   ReaderUpscaleRequest? _request;
   bool _foreground = false;
   bool _scheduled = false;
   bool _closed = false;
   bool _showing;
+
+  void _offlineChanged() {
+    if (_offlineBusy.value) {
+      _cancel();
+    } else {
+      _schedule();
+    }
+  }
 
   set showing(bool value) {
     _showing = value;
@@ -88,7 +95,7 @@ class ReaderUpscaleSession {
 
   void _advance() {
     final visible = visiblePages.value;
-    if (!_showing || visible.isEmpty || superResolutionService.executor.scheduledCount != 0) {
+    if (!_showing || visible.isEmpty || _offlineBusy.value) {
       _cancel();
       return;
     }
@@ -124,15 +131,23 @@ class ReaderUpscaleSession {
     }
     final page = _active = next;
     _foreground = nearest == 0;
-    final request = _request = MacosReaderSuperResolution.request(page.widget.file, widthLimit: widthLimit, foreground: _foreground);
-    request.result.then((result) {
+    final original = page.widget.page;
+    final request = _request = MacosReaderSuperResolution.request(
+      original.file,
+      revision: original.revision,
+      widthLimit: widthLimit,
+      foreground: _foreground,
+    );
+    request.result.then((result) async {
+      if (_request != request) return;
+      final file = result.file != null && await original.isFileCurrent() ? result.file : null;
       if (_request != request) {
         return;
       }
       _active = null;
       _request = null;
       if (_showing && page.mounted && page.widget.isCurrent()) {
-        page._finish(result.file);
+        page._finish(file);
       }
       _schedule();
     });
@@ -142,7 +157,7 @@ class ReaderUpscaleSession {
     _closed = true;
     _cancel();
     visiblePages.removeListener(_schedule);
-    _offlineChanges.cancel();
+    _offlineBusy.removeListener(_offlineChanged);
     _pages.clear();
   }
 }
@@ -150,11 +165,14 @@ class ReaderUpscaleSession {
 /// Replaces the fitted pixels only. The original provider, its reload owner,
 /// viewport geometry and the surrounding zoom/scroll widgets stay mounted.
 class ReaderUpscaleImage extends StatelessWidget {
-  const ReaderUpscaleImage({super.key, required this.reader, required this.index, required this.source, this.load, required this.original, required this.display});
+  const ReaderUpscaleImage({
+    super.key, required this.index, required this.source, required this.decoded,
+    this.load, required this.original, required this.display,
+  });
 
-  final ReadPageState reader;
   final int index;
   final GalleryImage source;
+  final ReaderDecodedFile decoded;
   final OnlineReaderImageLoad? load;
   final ExtendedRawImage original;
   final Widget Function(RawImage? enhanced) display;
@@ -163,7 +181,7 @@ class ReaderUpscaleImage extends StatelessWidget {
   Widget build(BuildContext context) {
     final session = context.dependOnInheritedWidgetOfExactType<ReaderUpscaleScope>()?.session;
     final pixels = original.image;
-    if (session == null || pixels == null || load?.hasMultipleFrames == true) {
+    if (session == null || pixels == null) {
       return display(null);
     }
     // A decoded frame can be downsampled or rotated. Only skip a wide frame
@@ -173,28 +191,15 @@ class ReaderUpscaleImage extends StatelessWidget {
       return display(null);
     }
 
-    final cachedFile = load?.decodedCacheFile;
-    final path = source.path;
-    if (load != null ? cachedFile == null : path == null) {
+    final page = session.originals.fromDecoded(index, source, decoded);
+    if (page == null) {
       return display(null);
     }
-    final file = cachedFile ?? File(DownloadPathResolver.computeImageDownloadAbsolutePathFromRelativePath(path!));
     return _UpscalePage(
-      key: ValueKey((session, source, cachedFile, file.path)),
+      key: ValueKey((session, page.identity, load)),
       session: session,
-      index: index,
-      file: file,
-      isCurrent: () {
-        if (!identical(reader.images.elementAtOrNull(index), source)) {
-          return false;
-        }
-        if (load != null) {
-          return identical(load!.decodedCacheFile, cachedFile);
-        }
-        return source.path == path &&
-            (reader.readPageInfo.mode != ReadMode.downloaded ||
-                (reader.currentDownload != null && source.downloadStatus == DownloadStatus.downloaded));
-      },
+      page: page,
+      isCurrent: () => page.isCurrent && (load == null || load!.decodedFile == decoded),
       original: original,
       display: display,
     );
@@ -203,11 +208,11 @@ class ReaderUpscaleImage extends StatelessWidget {
 
 class _UpscalePage extends StatefulWidget {
   const _UpscalePage(
-      {super.key, required this.session, required this.index, required this.file, required this.isCurrent, required this.original, required this.display});
+      {super.key, required this.session, required this.page, required this.isCurrent, required this.original, required this.display});
 
   final ReaderUpscaleSession session;
-  final int index;
-  final File file;
+  final ReaderOriginalPage page;
+  int get index => page.index;
   final bool Function() isCurrent;
   final ExtendedRawImage original;
   final Widget Function(RawImage? enhanced) display;
@@ -219,6 +224,7 @@ class _UpscalePage extends StatefulWidget {
 class _UpscalePageState extends State<_UpscalePage> {
   bool _finished = false;
   File? _output;
+  Future<bool>? _visibleRevision;
 
   @override
   void initState() {
@@ -244,6 +250,7 @@ class _UpscalePageState extends State<_UpscalePage> {
       valueListenable: widget.session.visiblePages,
       builder: (context, visible, child) {
         if (!visible.contains(widget.index) || !widget.isCurrent()) {
+          _visibleRevision = null;
           return widget.display(null);
         }
         return Image(
@@ -258,7 +265,14 @@ class _UpscalePageState extends State<_UpscalePage> {
           colorBlendMode: original.colorBlendMode,
           filterQuality: original.filterQuality,
           excludeFromSemantics: true,
-          frameBuilder: (context, child, frame, wasSynchronouslyLoaded) => widget.display(frame != null && child is RawImage ? child : null),
+          frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+            if (frame == null || child is! RawImage) return widget.display(null);
+            // A prefetched output may have waited off-screen since completion.
+            return FutureBuilder<bool>(
+              future: _visibleRevision ??= widget.page.isFileCurrent(),
+              builder: (context, checked) => widget.display(checked.data == true && widget.isCurrent() ? child : null),
+            );
+          },
           errorBuilder: (context, error, stack) => widget.display(null),
         );
       },

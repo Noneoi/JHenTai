@@ -27,6 +27,7 @@ import 'package:jhentai/src/setting/style_setting.dart';
 import 'package:jhentai/src/widget/loading_state_indicator.dart';
 
 import 'fixtures/pump_io.dart';
+import 'fixtures/reader_file_channel.dart';
 import 'fixtures/reader_workflow.dart';
 
 const _screen = Key('reader-frame');
@@ -205,8 +206,8 @@ void main() {
       }
       output.writeAsBytesSync((await tester.runAsync(() => _scan(2)))!);
       messenger.setMockMethodCallHandler(macosReaderPageOperations, (call) async {
-        if (call.method == 'fileStamps') {
-          return [for (final path in call.arguments as List) [path, path]];
+        if (call.method == 'fileStamps' || call.method == 'openForDecode' || call.method == 'finishDecode') {
+          return readerFileOperation(call);
         }
         if (call.method == 'prepareClipboard') {
           copied.addAll([for (final page in call.arguments as List) page['path'] as String]);

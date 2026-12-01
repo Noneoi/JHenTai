@@ -38,7 +38,31 @@ struct ReaderPageFileStamp {
   }
 }
 
-struct ReaderPageFile {
+/// Holds the open original while Dart reads its descriptor through Darwin's
+/// /dev/fd. A concurrent rename cannot redirect that read to another file.
+final class ReaderPageDecodeFile {
+  let descriptor: Int32
+  private let stamp: ReaderPageFileStamp
+
+  init?(path: String) {
+    let fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK)
+    guard fd >= 0 else { return nil }
+    guard let stamp = ReaderPageFileStamp.read(fd) else {
+      close(fd)
+      return nil
+    }
+    descriptor = fd
+    self.stamp = stamp
+  }
+
+  var unchangedStamp: ReaderPageFileStamp? {
+    ReaderPageFileStamp.read(descriptor)?.revision == stamp.revision ? stamp : nil
+  }
+
+  deinit { close(descriptor) }
+}
+
+struct ReaderPageFile: Equatable {
   let path: String
   let revision: String
   var url: URL { URL(fileURLWithPath: path) }

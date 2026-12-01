@@ -19,12 +19,13 @@ abstract class EHExecutor {
   /// The maximum rate of how frequently tasks can be started.
   Rate? rate;
 
-  /// Async task executor.
+  /// [onBusyChanged] observes the first scheduled item and the return to idle.
   factory EHExecutor({
     int concurrency = 1,
     Rate? rate,
+    void Function(bool busy)? onBusyChanged,
   }) =>
-      _EHExecutor(concurrency, rate);
+      _EHExecutor(concurrency, rate, onBusyChanged);
 
   /// The number of tasks that are currently running.
   int get runningCount;
@@ -72,10 +73,11 @@ class _EHExecutor implements EHExecutor {
   final ListQueue<_PriorityItem> _running = ListQueue<_PriorityItem>();
   final ListQueue<DateTime> _started = ListQueue<DateTime>();
   final StreamController _onChangeController = StreamController.broadcast();
+  final void Function(bool busy)? _onBusyChanged;
   bool _closing = false;
   Timer? _triggerTimer;
 
-  _EHExecutor(this._concurrency, this._rate) {
+  _EHExecutor(this._concurrency, this._rate, this._onBusyChanged) {
     assert(_concurrency > 0);
   }
 
@@ -117,6 +119,7 @@ class _EHExecutor implements EHExecutor {
     final item = _PriorityItem<R>(priority);
     _waiting.add(item);
     task2WaitingItem[task] = item;
+    if (scheduledCount == 1) _onBusyChanged?.call(true);
     _trigger();
     try {
       await item.trigger.future;
@@ -137,6 +140,7 @@ class _EHExecutor implements EHExecutor {
       }
     }
     _running.remove(item);
+    if (scheduledCount == 0) _onBusyChanged?.call(false);
     _trigger();
     item.done.complete();
     return item.result.future;
@@ -210,7 +214,7 @@ class _EHExecutor implements EHExecutor {
     }
 
     _PriorityItem item = task2WaitingItem[task]!;
-    _waiting.remove(item);
+    if (_waiting.remove(item) && scheduledCount == 0) _onBusyChanged?.call(false);
 
     if (item.trigger.isCompleted) {
       return;

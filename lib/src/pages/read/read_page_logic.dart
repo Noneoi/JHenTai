@@ -197,7 +197,9 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
     }
     if (_readerUpscale?.widthLimit != widthLimit) {
       _readerUpscale?.dispose();
-      _readerUpscale = widthLimit == null ? null : ReaderUpscaleSession(widthLimit, state.visibleImageIndices, showing: _appShowsReader && _onlineRouteCurrent);
+      _readerUpscale = widthLimit == null
+          ? null
+          : ReaderUpscaleSession(widthLimit, state.visibleImageIndices, originalPages, showing: _appShowsReader && _onlineRouteCurrent);
     }
     return _readerUpscale;
   }
