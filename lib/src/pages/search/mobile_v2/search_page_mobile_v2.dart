@@ -14,6 +14,7 @@ import '../mixin/search_page_mixin.dart';
 import '../mixin/new_search_argument.dart';
 import '../mixin/search_page_state_mixin.dart';
 import '../quick_search/quick_search_page.dart';
+import '../search_resume_controls.dart';
 
 class SearchPageMobileV2 extends BasePage<SearchPageMobileV2Logic, SearchPageMobileV2State>
     with SearchPageMixin<SearchPageMobileV2Logic, SearchPageMobileV2State> {
@@ -35,8 +36,8 @@ class SearchPageMobileV2 extends BasePage<SearchPageMobileV2Logic, SearchPageMob
     return GetBuilder<SearchPageMobileV2Logic>(
       global: false,
       init: logic,
-      builder: (_) => Obx(
-        () => Scaffold(
+      builder: (_) => Obx(() {
+        final page = Scaffold(
           key: scaffoldKey,
           appBar: buildAppBar(context),
           drawerEdgeDragWidth: preferenceSetting.drawerGestureEdgeWidth.value.toDouble(),
@@ -46,8 +47,9 @@ class SearchPageMobileV2 extends BasePage<SearchPageMobileV2Logic, SearchPageMob
           body: Semantics(container: UIConfig.isMacOS, child: SafeArea(child: buildBody(context))),
           floatingActionButton: buildFloatingActionButton(),
           resizeToAvoidBottomInset: false,
-        ),
-      ),
+        );
+        return UIConfig.isMacOS ? SearchResumePane(logic: logic, child: page) : page;
+      }),
     );
   }
 

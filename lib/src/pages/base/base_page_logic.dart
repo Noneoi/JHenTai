@@ -421,7 +421,7 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
   Future<void> loadGalleryPageAtDate(DateTime dateTime, {String? prevGid, String? nextGid, bool clearCursors = false}) {
     log.info('Jump page to $dateTime');
     return loadGalleryPageReplacingResults(
-      () => getGalleryPage(nextGid: nextGid, prevGid: prevGid, seek: dateTime),
+      () => _getActiveGalleryPage(fetchPage: () => getGalleryPage(nextGid: nextGid, prevGid: prevGid, seek: dateTime)),
       clearCursors: clearCursors,
       date: dateTime,
     );
@@ -429,12 +429,14 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
 
   @protected
   Future<void> loadGalleryPageReplacingResults(
-    Future<GalleryPageInfo> Function() fetchPage, {
+    Future<(GalleryPageInfo, List<Gallery>)?> Function() loadPage, {
     bool clearCursors = true,
     DateTime? date,
     bool reportFailure = true,
+    bool Function()? isCurrent,
   }) async {
     final generation = clearCursors ? clearGalleryResults() : replaceGalleryResultSource();
+    bool canApply() => acceptsResultGeneration(generation) && (isCurrent?.call() ?? true);
 
     if (!clearCursors) {
       state.galleries.clear();
@@ -447,13 +449,13 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
     GalleryPageInfo galleryPage;
     List<Gallery> galleries;
     try {
-      final result = await _getActiveGalleryPage(fetchPage: fetchPage);
-      if (result == null || !acceptsResultGeneration(generation)) {
+      final result = await loadPage();
+      if (result == null || !canApply()) {
         return;
       }
       (galleryPage, galleries) = result;
     } catch (error) {
-      if (!acceptsResultGeneration(generation)) {
+      if (!canApply()) {
         return;
       }
       if (reportFailure) {

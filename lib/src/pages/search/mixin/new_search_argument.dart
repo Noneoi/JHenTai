@@ -8,11 +8,13 @@ class NewSearchArgument {
 
   final SearchConfig? rewriteSearchConfig;
   final SearchResumePosition? resumePosition;
+  final int? resumeSiteRevision;
 
   const NewSearchArgument({
     this.keyword,
     this.keywordSearchBehaviour,
     this.rewriteSearchConfig,
     this.resumePosition,
+    this.resumeSiteRevision,
   }) : assert((keyword != null && keywordSearchBehaviour != null) || rewriteSearchConfig != null || resumePosition != null);
 }

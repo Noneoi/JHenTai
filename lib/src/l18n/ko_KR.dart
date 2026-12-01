@@ -947,6 +947,8 @@ class ko_KR {
       'searchPositionNearby': '저장한 갤러리를 찾을 수 없어 주변 결과를 표시합니다.',
       'searchPositionAtStart': '저장한 갤러리를 찾을 수 없어 원래 검색의 처음을 표시합니다.',
       'searchPositionUnavailable': '원래 사이트에서 저장한 위치를 불러올 수 없습니다.',
+      'searchPositionNoVisibleResults': '저장한 위치를 복원하기 위해 확인한 페이지에 표시할 갤러리가 없습니다.',
+      'searchPositionPaused': '사이트에서 대기를 요청했습니다. @time 이후에 다시 시도하세요.',
       'openSearchFromStart': '원래 검색을 처음부터 열기',
       'searchNewestPublished': '최신 게시순',
       'searchOldestPublished': '오래된 게시순',

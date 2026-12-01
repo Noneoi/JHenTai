@@ -11,6 +11,7 @@ import 'package:jhentai/src/pages/search/mixin/new_search_argument.dart';
 import '../../../config/ui_config.dart';
 import '../../../mixin/scroll_to_top_logic_mixin.dart';
 import '../../../mixin/scroll_to_top_state_mixin.dart';
+import '../../../setting/eh_setting.dart';
 import '../../../setting/preference_setting.dart';
 import '../../../utils/uuid_util.dart';
 import 'desktop_search_page_tab_logic.dart';
@@ -49,9 +50,11 @@ class DesktopSearchPageLogic extends GetxController with Scroll2TopLogicMixin {
     }
 
     if (usesMacosSearchWorkspace) {
+      currentTabLogic.setWorkspaceTabActive(false);
       currentTabLogic.leaveGallerySelection();
       currentTabLogic.dismissSuggestions();
       state.currentTabIndex = index;
+      currentTabLogic.setWorkspaceTabActive(true);
       _showCurrentTab();
       return;
     }
@@ -93,6 +96,7 @@ class DesktopSearchPageLogic extends GetxController with Scroll2TopLogicMixin {
     SearchResumePosition? resumePosition,
   }) {
     if (usesMacosSearchWorkspace) {
+      currentTabLogic.setWorkspaceTabActive(false);
       currentTabLogic.leaveGallerySelection();
       currentTabLogic.dismissSuggestions();
     }
@@ -102,6 +106,7 @@ class DesktopSearchPageLogic extends GetxController with Scroll2TopLogicMixin {
         keywordSearchBehaviour: preferenceSetting.searchBehaviour.value,
         rewriteSearchConfig: rewriteSearchConfig,
         resumePosition: resumePosition,
+        resumeSiteRevision: resumePosition == null ? null : ehSetting.siteRevision,
       ),
       loadImmediately,
       savedSearchName: savedSearchName,
@@ -132,6 +137,7 @@ class DesktopSearchPageLogic extends GetxController with Scroll2TopLogicMixin {
 
     if (usesMacosSearchWorkspace) {
       state.currentTabIndex = index < state.currentTabIndex ? state.currentTabIndex - 1 : min(state.currentTabIndex, state.tabs.length - 1);
+      currentTabLogic.setWorkspaceTabActive(true);
       _showCurrentTab();
       return;
     }

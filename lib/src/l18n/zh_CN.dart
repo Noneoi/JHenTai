@@ -953,6 +953,8 @@ favnote：匹配收藏备注
       'searchPositionNearby': '无法定位上次保存的画廊，已显示附近结果。',
       'searchPositionAtStart': '无法定位上次保存的画廊，已回到原查询起点。',
       'searchPositionUnavailable': '未能从原站点载入保存的位置。',
+      'searchPositionNoVisibleResults': '本次恢复检查的页面没有可显示的画廊。',
+      'searchPositionPaused': '站点要求暂停，请在 @time 后重试。',
       'openSearchFromStart': '从原查询起点打开',
       'searchNewestPublished': '最新发布',
       'searchOldestPublished': '最早发布',

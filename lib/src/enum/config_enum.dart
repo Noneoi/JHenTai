@@ -67,6 +67,8 @@ enum ConfigEnum {
 
   /// Local search result positions
   searchResumePosition('searchResumePosition'),
+  searchResumeEhCooldown('searchResumeEhCooldown'),
+  searchResumeExCooldown('searchResumeExCooldown'),
   ;
 
   final String key;

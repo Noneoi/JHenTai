@@ -8,6 +8,7 @@ import '../../base/base_page.dart';
 import '../../layout/macos_page_scroll.dart';
 import '../mixin/search_page_mixin.dart';
 import '../mixin/search_page_state_mixin.dart';
+import '../search_resume_controls.dart';
 import 'macos_search_workspace.dart';
 
 class DesktopSearchPageTabView extends BasePage<DesktopSearchPageTabLogic, DesktopSearchPageTabState>
@@ -32,16 +33,19 @@ class DesktopSearchPageTabView extends BasePage<DesktopSearchPageTabLogic, Deskt
         onPageScroll: logic.userScrolledResults,
         enabled: () =>
             state.hasSearched && logic.isGalleryQuery && !logic.suggestionsOpen.value && !state.searchFieldFocusNode.hasFocus && !logic.hasComposingDraft,
-        child: MacosSearchWorkspace(
+        child: SearchResumePane(
           logic: logic,
-          results: state.hasSearched
-              ? GetBuilder<DesktopSearchPageTabLogic>(
-                  global: false,
-                  init: logic,
-                  id: logic.galleryBodyId,
-                  builder: (_) => super.buildBody(context),
-                )
-              : const SizedBox.shrink(),
+          child: MacosSearchWorkspace(
+            logic: logic,
+            results: state.hasSearched
+                ? GetBuilder<DesktopSearchPageTabLogic>(
+                    global: false,
+                    init: logic,
+                    id: logic.galleryBodyId,
+                    builder: (_) => super.buildBody(context),
+                  )
+                : const SizedBox.shrink(),
+          ),
         ),
       );
     }

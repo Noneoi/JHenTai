@@ -10,8 +10,20 @@ import '../service/jh_service.dart';
 EHSetting ehSetting = EHSetting();
 
 class EHSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircleBean {
-  RxString site = 'EH'.obs;
+  final RxString site = 'EH'.obs;
   RxBool redirect2Eh = true.obs;
+  int _siteRevision = 0;
+  int get siteRevision => _siteRevision;
+
+  EHSetting() {
+    var previous = site.value;
+    site.listen((selected) {
+      if (selected != previous) {
+        previous = selected;
+        _siteRevision++;
+      }
+    });
+  }
 
   @override
   List<JHLifeCircleBean> get initDependencies => super.initDependencies..add(userSetting);

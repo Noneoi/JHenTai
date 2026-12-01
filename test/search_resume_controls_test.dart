@@ -38,6 +38,7 @@ import 'package:jhentai/src/setting/style_setting.dart';
 import 'package:jhentai/src/utils/route_util.dart';
 import 'package:jhentai/src/widget/eh_gallery_list_card_.dart';
 import 'package:jhentai/src/widget/eh_gallery_waterflow_card.dart';
+import 'package:jhentai/src/widget/loading_state_indicator.dart';
 
 import 'fixtures/favorite_pages.dart';
 import 'fixtures/gallery_selection.dart';
@@ -62,6 +63,8 @@ void main() {
         'searchPositionFound',
         'searchPositionNearby',
         'searchPositionAtStart',
+        'searchPositionNoVisibleResults',
+        'searchPositionPaused',
         'searchPositionUnavailable',
         'openSearchFromStart',
       ]) {
@@ -69,6 +72,7 @@ void main() {
       }
       expect(dictionary['searchPositionSaved'], contains('@title'));
       expect(dictionary['searchPositionFound'], contains('@title'));
+      expect(dictionary['searchPositionPaused'], contains('@time'));
     }
   });
   for (final mode in ListMode.values) {
@@ -386,12 +390,27 @@ void main() {
           await pumpUntil(tester, () => current().searchResumeResult.value?.outcome == SearchResumeOutcome.found);
           expect(current().searchResumeResult.value!.gallery!.gid, saved.gallery.gid);
           expect(requests.length, count + 2);
+
+          hold = Completer<void>();
+          await resumeAgain();
+          await pumpUntil(tester, () => requests.length == count + 3);
+          final focused = current();
+          await click(key('macos-search-input'));
+          expect(focused.state.searchFieldFocusNode.hasFocus, isTrue);
+          hold.complete();
+          hold = null;
+          await pumpUntil(tester, () => focused.searchResumeResult.value?.outcome == SearchResumeOutcome.found);
+          expect(focused.state.searchFieldFocusNode.hasFocus, isTrue);
+          expect(requests.length, count + 3);
+          focused.state.searchFieldFocusNode.unfocus();
+          await pumpUntil(tester, () => cards(focused.searchResumeResult.value!.gallery!).hitTestable().evaluate().isNotEmpty);
         }
         if (atEnd) {
           empty = true;
           final count = requests.length;
           await resumeAgain();
-          await pumpUntil(tester, () => find.text('searchPositionAtStart'.tr).hitTestable().evaluate().isNotEmpty);
+          await pumpUntil(tester, () => find.text('searchPositionNoVisibleResults'.tr).hitTestable().evaluate().isNotEmpty);
+          expect(current().searchResumeResult.value?.outcome, SearchResumeOutcome.noVisibleResults);
           expect(current().state.galleries, isEmpty);
           expect(current().canSaveSearchResumePosition, isFalse);
           expect(requests.length, count + 3);
@@ -425,14 +444,19 @@ void main() {
         if (mode == ListMode.flatWithoutTags || mode == ListMode.flat) {
           final count = requests.length;
           hold = Completer<void>();
+          missing = true;
           await resumeAgain();
           await pumpUntil(tester, () => requests.length == count + 1);
           final pending = current();
           if (wide) {
             await click(find.widgetWithIcon(IconButton, Icons.home_outlined));
             expect(key('home-quick-search').hitTestable(), findsOneWidget);
+            await click(find.widgetWithIcon(IconButton, Icons.search).hitTestable().first);
+            expect(current(), same(pending));
+            expect(pending.state.loadingState, LoadingState.idle);
           } else {
             final input = find.byType(TextField).hitTestable().first;
+            await click(input);
             await tester.enterText(input, 'new draft');
             await tester.testTextInput.receiveAction(TextInputAction.search);
             await frames();
@@ -440,18 +464,17 @@ void main() {
           hold.complete();
           hold = null;
           if (wide) {
-            await pumpUntil(tester, () => pending.searchResumeResult.value != null);
-            expect(key('home-quick-search').hitTestable(), findsOneWidget);
+            await frames();
+            expect(pending.searchResumeResult.value, isNull);
+            expect(pending.state.galleries, isEmpty);
             expect(requests.length, count + 1);
-            await click(find.widgetWithIcon(IconButton, Icons.search).hitTestable().first);
-            final target = pending.searchResumeResult.value!.gallery!;
-            await pumpUntil(tester, () => cards(target).hitTestable().evaluate().isNotEmpty);
           } else {
             await pumpUntil(tester, () => pending.state.galleries.firstOrNull?.gid == 1000);
             expect(pending.state.searchConfig.keyword, 'new draft');
             expect(pending.searchResumeResult.value, isNull);
             expect(requests.last.$1, 'exhentai.org');
             expect(requests.last.$2['f_search'], contains('new draft'));
+            expect(requests.length, count + 2);
           }
         }
         final historyBeforeRemoval = searchHistoryService.toConfigString();

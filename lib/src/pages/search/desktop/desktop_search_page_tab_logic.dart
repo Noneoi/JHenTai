@@ -43,6 +43,7 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
   ({DateTime date, String? prevGid, String? nextGid})? _failedDateJump;
   bool _searchingByImage = false;
   bool _imageQuery = false;
+  bool _workspaceTabActive = true;
   Future<void>? _pendingImageSearch;
   Future<void>? _resultRequest;
   int _queryRevision = 0;
@@ -87,7 +88,7 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
     if (loadImmediately) {
       final position = newSearchArgument.resumePosition;
       if (usesMacosSearchWorkspace) {
-        unawaited(position == null ? _refreshCommittedSearch() : restoreSearchResumePosition(position));
+        unawaited(position == null ? _refreshCommittedSearch() : openInitialSearchResume(position, newSearchArgument.resumeSiteRevision));
       } else {
         unawaited(handleClearAndRefresh());
       }
@@ -108,6 +109,18 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
 
   @override
   bool get acceptsGalleryPage => super.acceptsGalleryPage && _activeRevision == _queryRevision;
+
+  @override
+  bool get isSearchResumeTabActive => _workspaceTabActive;
+
+  void setWorkspaceTabActive(bool active) {
+    if (_workspaceTabActive != active) {
+      _workspaceTabActive = active;
+      if (!active) {
+        leaveSearchResumePane();
+      }
+    }
+  }
 
   bool get hasComposingDraft {
     final value = draftController.value;
@@ -309,23 +322,22 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
   }
 
   @override
-  Future<void> restoreSearchResumePosition(SearchResumePosition position) async {
-    if (!usesMacosSearchWorkspace) {
-      return;
-    }
+  Future<void> scheduleSearchResume(SearchResumePosition position, {required bool Function() isActive, required Future<void> Function() load}) async {
     dismissSuggestions();
     final previousDraft = draftController.value;
+    final revision = _queryRevision;
     await initialQueryReady;
-    if (isClosed) {
+    if (!isActive() || revision != _queryRevision) {
       return;
     }
-    if (draftController.value == previousDraft) {
-      setDraft(position.config.keyword ?? '');
+    final config = position.config;
+    if (state.searchConfig.keyword != config.keyword && draftController.value == previousDraft) {
+      setDraft(config.keyword ?? '');
     }
     savedSearchName = null;
     _selectedDate = null;
     _imageQuery = false;
-    return _afterCurrentRequest(() => super.restoreSearchResumePosition(position), clearResults: true);
+    return _afterCurrentRequest(load, clearResults: true);
   }
 
   @override
@@ -335,6 +347,9 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
     }
     if (!acceptsGalleryPage || (checkLoadingState && (_resultRequest != null || state.loadingState == LoadingState.noMore))) {
       return Future.value();
+    }
+    if (checkLoadingState && shouldRetrySearchResume) {
+      return retrySearchResume();
     }
     final retry = _failedDateJump;
     if (checkLoadingState && retry != null && state.loadingState == LoadingState.error) {

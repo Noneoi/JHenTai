@@ -172,6 +172,63 @@ class _SearchPositionsDialogState extends State<_SearchPositionsDialog> {
 }
 
 /// The result and its feedback stay in the originating search pane.
+/// Tracks the whole search pane even before its result list exists.
+class SearchResumePane extends StatefulWidget {
+  const SearchResumePane({super.key, required this.logic, required this.child});
+  final SearchPageLogicMixin logic;
+  final Widget child;
+
+  @override
+  State<SearchResumePane> createState() => _SearchResumePaneState();
+}
+
+class _SearchResumePaneState extends State<SearchResumePane> {
+  ValueListenable<String?>? _homeTab;
+  ModalRoute<dynamic>? _route;
+  VoidCallback? _unwatchRoute;
+  bool _routeVisible = true;
+
+  void _updateVisibility() {
+    final logic = widget.logic;
+    logic.setSearchResumePaneVisible(_routeVisible && (_homeTab == null || _homeTab!.value == logic.state.route));
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final tab = HomeTabScope.of(context);
+    if (tab != _homeTab) {
+      _homeTab?.removeListener(_updateVisibility);
+      _homeTab = tab;
+      tab?.addListener(_updateVisibility);
+    }
+    final route = ModalRoute.of(context);
+    if (route != _route) {
+      _unwatchRoute?.call();
+      _route = route;
+      _routeVisible = route == null;
+      _unwatchRoute = route == null
+          ? null
+          : RouteDepartureObserver.watchPageVisibility(route, (visible) {
+              _routeVisible = visible;
+              _updateVisibility();
+            });
+    }
+    _updateVisibility();
+  }
+
+  @override
+  void dispose() {
+    _homeTab?.removeListener(_updateVisibility);
+    _unwatchRoute?.call();
+    widget.logic.setSearchResumePaneVisible(false);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
 class SearchResumeResults extends StatefulWidget {
   const SearchResumeResults({super.key, required this.logic, required this.child});
   final SearchPageLogicMixin logic;
@@ -193,6 +250,7 @@ class _SearchResumeResultsState extends State<SearchResumeResults> {
   void initState() {
     super.initState();
     logic.searchResumeResult.addListener(_scheduleReveal);
+    logic.state.searchFieldFocusNode.addListener(_scheduleReveal);
   }
 
   @override
@@ -224,6 +282,7 @@ class _SearchResumeResultsState extends State<SearchResumeResults> {
     _homeTab?.removeListener(_scheduleReveal);
     _unwatchRoute?.call();
     logic.searchResumeResult.removeListener(_scheduleReveal);
+    logic.state.searchFieldFocusNode.removeListener(_scheduleReveal);
     super.dispose();
   }
 
@@ -291,12 +350,15 @@ class _SearchResumeResultsState extends State<SearchResumeResults> {
           return child!;
         }
         final couldNotReveal = result.gallery != null && result == _couldNotReveal;
+        final retryAfter = result.outcome == SearchResumeOutcome.unavailable ? logic.searchResumeRetryAfter?.toLocal() : null;
+        final format = MaterialLocalizations.of(context);
         final message = couldNotReveal
             ? 'searchPositionChanged'.tr
             : switch (result.outcome) {
                 SearchResumeOutcome.found => 'searchPositionFound'.trParams({'title': result.gallery!.title}),
                 SearchResumeOutcome.nearby => 'searchPositionNearby'.tr,
                 SearchResumeOutcome.queryStart => 'searchPositionAtStart'.tr,
+                SearchResumeOutcome.noVisibleResults => 'searchPositionNoVisibleResults'.tr,
                 SearchResumeOutcome.unavailable => 'searchPositionUnavailable'.tr,
               };
         return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -306,6 +368,10 @@ class _SearchResumeResultsState extends State<SearchResumeResults> {
                 liveRegion: true,
                 child: Wrap(spacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
                   Text(message, maxLines: 3, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.bodySmall),
+                  if (retryAfter != null)
+                    Text('searchPositionPaused'.trParams({
+                      'time': '${format.formatCompactDate(retryAfter)} ${format.formatTimeOfDay(TimeOfDay.fromDateTime(retryAfter))}',
+                    })),
                   if (couldNotReveal || result.outcome == SearchResumeOutcome.nearby || result.outcome == SearchResumeOutcome.unavailable)
                     TextButton(onPressed: logic.returnToResumeQuery, child: Text('openSearchFromStart'.tr)),
                 ])),

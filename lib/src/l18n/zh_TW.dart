@@ -953,6 +953,8 @@ favnote：配對收藏備註
       'searchPositionNearby': '找不到上次儲存的圖庫，已顯示附近的結果。',
       'searchPositionAtStart': '找不到上次儲存的圖庫，已回到原搜尋的起點。',
       'searchPositionUnavailable': '無法從原網站載入已儲存的位置。',
+      'searchPositionNoVisibleResults': '這次恢復檢查的頁面沒有可顯示的畫廊。',
+      'searchPositionPaused': '站點要求暫停，請在 @time 後重試。',
       'openSearchFromStart': '從原搜尋的起點開啟',
       'searchNewestPublished': '最新發布',
       'searchOldestPublished': '最早發布',

@@ -9,7 +9,7 @@ JHenTai 8.0.21（构建 348）适用于搭载 Apple 芯片的 Mac。
 ### 在搜索结果中继续浏览
 
 - 在普通搜索结果的「更多」菜单点「保存浏览位置」，从屏幕上可见的画廊中选一册。原站点、关键词、筛选、发布顺序和所选画廊一起保存在本机。同一查询再次保存会更新位置。下次可从快速搜索清单或结果菜单打开「已保存的浏览位置」，选一条继续，也可逐条移除。
-- 继续时会按原条件寻找那一册，找到后滚到对应卡片并标出。结果有变化时会尝试按发布日期定位。找不到原册时会显示同日的附近结果，或回到原查询起点。看到附近结果时也可点「从原查询起点打开」。原站点暂时无法访问时会提示载入失败，恢复访问后可以重试。
+- 继续时会按原站点、查询和当前屏蔽规则寻找那一册，找到后会滚到对应卡片并标出。找不到时会按发布日期查找可见的同日结果，或回到原查询起点。检查的页面没有可显示的画廊时会单独提示。离开该搜索或切换站点会停止正在进行的恢复。站点要求暂停时会停止查找，并在重开应用后继续遵守该站点的等待期限。
 - 焦点在图库首页或普通搜索结果区时，按 Page Up 或 Page Down 可向上或向下翻一屏。输入框、输入法、搜索建议和右栏仍可使用自己的按键。
 - 在结果菜单点「上一页搜索结果」或「下一页搜索结果」，应用会以打开菜单时可见的第一册为准，跳到相邻一批的首个可见结果。页尾不足一屏时会尽量靠近该册。已加载的批次可以直接定位，到了边界每次只向原站请求一批。如果整批都是重复项或没有结果，画面会停在原处，有后续页时可再翻一次。
 
@@ -29,4 +29,4 @@ JHenTai 8.0.21（构建 348）适用于搭载 Apple 芯片的 Mac。
 
 --------------------
 
-JHenTai 8.0.21 (build 348) for Apple Silicon Macs lets you open saved searches from Home, organize them into groups, and resume a search from a gallery you choose. Page Up and Page Down scroll the active results pane. The results menu moves between adjacent batches. This version also adds local Read Later and tag lists, filters for loaded favorites, and batch favorite actions with note checks. The app is ad hoc signed and has not been notarized by Apple.
+JHenTai 8.0.21 (build 348) for Apple Silicon Macs lets you open saved searches from Home, organize them into groups, and resume a search from a gallery you choose. Resuming respects current block rules and keeps site-requested pauses across restarts. Page Up and Page Down scroll the active results pane. The results menu moves between adjacent batches. This version also adds local Read Later and tag lists, filters for loaded favorites, and batch favorite actions with note checks. The app is ad hoc signed and has not been notarized by Apple.

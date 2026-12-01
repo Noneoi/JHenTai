@@ -948,6 +948,8 @@ class pt_BR {
       'searchPositionNearby': 'A galeria salva está indisponível. Exibindo resultados próximos.',
       'searchPositionAtStart': 'A galeria salva está indisponível. Exibindo o início da pesquisa original.',
       'searchPositionUnavailable': 'Não foi possível carregar a posição salva no site original.',
+      'searchPositionNoVisibleResults': 'Não há galerias visíveis nas páginas verificadas para esta posição salva.',
+      'searchPositionPaused': 'O site solicitou uma pausa. Tente novamente após @time.',
       'openSearchFromStart': 'Abrir a pesquisa desde o início',
       'searchNewestPublished': 'Publicações mais recentes',
       'searchOldestPublished': 'Publicações mais antigas',

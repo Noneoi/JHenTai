@@ -956,6 +956,8 @@ class ru_RU {
       'searchPositionNearby': 'Сохранённая галерея недоступна. Показаны соседние результаты.',
       'searchPositionAtStart': 'Сохранённая галерея недоступна. Открыто начало исходного поиска.',
       'searchPositionUnavailable': 'Не удалось загрузить сохранённую позицию на исходном сайте.',
+      'searchPositionNoVisibleResults': 'На страницах, проверенных для этой сохранённой позиции, нет доступных для показа галерей.',
+      'searchPositionPaused': 'Сайт запросил паузу. Повторите попытку после @time.',
       'openSearchFromStart': 'Открыть поиск с начала',
       'searchNewestPublished': 'Сначала новые публикации',
       'searchOldestPublished': 'Сначала старые публикации',

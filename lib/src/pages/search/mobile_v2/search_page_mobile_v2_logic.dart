@@ -42,7 +42,7 @@ class SearchPageMobileV2Logic extends BasePageLogic with SearchPageLogicMixin {
     if (argument != null) {
       final position = argument.resumePosition;
       if (UIConfig.isMacOS && position != null) {
-        await restoreSearchResumePosition(position);
+        await openInitialSearchResume(position, argument.resumeSiteRevision);
         return;
       }
 

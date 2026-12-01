@@ -947,6 +947,8 @@ class en_US {
       'searchPositionNearby': 'The saved gallery is unavailable. Showing nearby results.',
       'searchPositionAtStart': 'The saved gallery is unavailable. Showing the start of the original search.',
       'searchPositionUnavailable': 'Could not load the saved position on its original site.',
+      'searchPositionNoVisibleResults': 'No galleries are visible on the pages checked for this saved position.',
+      'searchPositionPaused': 'The site asked to pause. Try again after @time.',
       'openSearchFromStart': 'Open search from the beginning',
       'searchNewestPublished': 'Newest releases first',
       'searchOldestPublished': 'Oldest releases first',

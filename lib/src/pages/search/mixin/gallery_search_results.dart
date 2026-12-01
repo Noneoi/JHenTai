@@ -1,7 +1,3 @@
-import 'dart:io';
-
-import 'package:dio/dio.dart';
-
 import '../../../exception/eh_site_exception.dart';
 import '../../../model/gallery.dart';
 import '../../../model/gallery_page.dart';
@@ -10,6 +6,7 @@ import '../../../model/search_resume_position.dart';
 
 typedef _FetchPage = Future<GalleryPageInfo> Function(GalleryPageRequest request);
 typedef LoadedGalleryPage = ({int start, int end, int firstVisible, GalleryPageRequest request});
+typedef ResumedGalleryPage = ({GalleryPageInfo page, List<Gallery> galleries, SearchResumeResult result});
 
 /// One committed ordinary gallery search. Logical row ranges survive page prepends.
 class GallerySearchResults {
@@ -100,7 +97,20 @@ class GallerySearchResults {
 
   /// Replays one site page, then tries a direct date seek if the page moved.
   /// A clean start uses the same query and the same displayed order.
-  Future<({GalleryPageInfo page, bool atQueryStart})> resume(SearchResumePosition position, _FetchPage fetch) async {
+  Future<ResumedGalleryPage> resume(
+    SearchResumePosition position,
+    _FetchPage fetch, {
+    required bool fromStart,
+    required Future<List<Gallery>> Function(List<Gallery>) visibleGalleries,
+  }) async {
+    Future<ResumedGalleryPage> prepare(GalleryPageInfo page) async {
+      final galleries = await visibleGalleries(page.galleries);
+      return (page: page, galleries: galleries, result: _resumeResultFor(galleries, position));
+    }
+
+    if (fromStart) {
+      return prepare(await fetchPage(fetch));
+    }
     GalleryPageInfo? firstSitePage;
     Future<GalleryPageInfo> fetchOnce(GalleryPageRequest request) async {
       if (!isFirstGalleryPageRequest(request)) {
@@ -111,67 +121,51 @@ class GallerySearchResults {
 
     final request = position.request;
     final initialPage = isFirstGalleryPageRequest(request) ? await fetchPage(fetchOnce) : null;
-    final anchoredPage = initialPage ??
-        await _tryPositioned(() async {
-          final raw = await _fetchFromSite(fetchOnce, request);
-          final page = galleryPageInPublishOrder(raw, config.publishDateOrder);
-          _pageRequests[page] = request;
-          return page;
-        });
-    if (_isNearPosition(anchoredPage, position)) {
-      return (page: anchoredPage!, atQueryStart: initialPage != null);
+    final anchoredPage = initialPage == null
+        ? await _tryPositioned(() async {
+            final raw = await _fetchFromSite(fetchOnce, request);
+            final page = galleryPageInPublishOrder(raw, config.publishDateOrder);
+            _pageRequests[page] = request;
+            return page;
+          })
+        : null;
+    final initial = initialPage == null ? null : await prepare(initialPage);
+    final anchored = anchoredPage == null ? initial : await prepare(anchoredPage);
+    if (anchored != null && anchored.result.gallery != null) {
+      return anchored;
     }
 
     final day = position.publishedDay;
+    if (initial != null && (day == null || day == request.seek)) {
+      return initial;
+    }
     if (day != null && day != request.seek) {
       // If the oldest end is unknown, the ordinary date loader reads Last first.
       final sought = await _tryPositioned(() => fetchPage(fetchOnce, seek: day));
-      if (_isNearPosition(sought, position)) {
-        return (page: sought!, atQueryStart: false);
+      if (sought != null) {
+        final prepared = await prepare(sought);
+        if (prepared.result.gallery != null) {
+          return prepared;
+        }
       }
     }
-    return (page: initialPage ?? await fetchPage(fetchOnce), atQueryStart: true);
-  }
-
-  static bool _isNearPosition(GalleryPageInfo? page, SearchResumePosition position) {
-    if (page == null) {
-      return false;
-    }
-    final day = position.publishedDay;
-    return page.galleries.any((gallery) =>
-        position.matchesGallery(gallery) || (day != null && gallery.gid != position.gallery.gid && SearchResumePosition.galleryPublishedDay(gallery) == day));
+    return prepare(initialPage ?? await fetchPage(fetchOnce));
   }
 
   /// An expired cursor can be recovered from. A failed connection or login can be retried by the user.
   static Future<GalleryPageInfo?> _tryPositioned(Future<GalleryPageInfo> Function() fetch) async {
     try {
       return await fetch();
-    } on DioException catch (error) {
-      switch (error.response?.statusCode) {
-        case HttpStatus.badRequest:
-        case HttpStatus.notFound:
-        case HttpStatus.gone:
-        case HttpStatus.unprocessableEntity:
-          return null;
-        default:
-          rethrow;
-      }
-    } on EHSiteException catch (error) {
-      if (error.type == EHSiteExceptionType.ehServerError || error.type == EHSiteExceptionType.galleryDeleted) {
-        return null;
-      }
-      rethrow;
+    } on SearchCursorExpired {
+      return null;
     }
   }
 }
 
-SearchResumeResult searchResumeResultFor(List<Gallery> galleries, SearchResumePosition position, {required bool atQueryStart}) {
+SearchResumeResult _resumeResultFor(List<Gallery> galleries, SearchResumePosition position) {
   Gallery? nearby;
   final day = position.publishedDay;
   for (final gallery in galleries) {
-    if (gallery.blockedByLocalRules) {
-      continue;
-    }
     if (position.matchesGallery(gallery)) {
       return (outcome: SearchResumeOutcome.found, gallery: gallery);
     }
@@ -182,8 +176,8 @@ SearchResumeResult searchResumeResultFor(List<Gallery> galleries, SearchResumePo
       }
     }
   }
-  if (nearby != null || !atQueryStart) {
+  if (nearby != null) {
     return (outcome: SearchResumeOutcome.nearby, gallery: nearby);
   }
-  return (outcome: SearchResumeOutcome.queryStart, gallery: null);
+  return (outcome: galleries.isEmpty ? SearchResumeOutcome.noVisibleResults : SearchResumeOutcome.queryStart, gallery: null);
 }

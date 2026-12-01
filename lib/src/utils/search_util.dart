@@ -12,6 +12,7 @@ import '../pages/search/desktop/desktop_search_page_logic.dart';
 import '../pages/search/desktop/desktop_search_page_tab_logic.dart';
 import '../pages/search/mobile_v2/search_page_mobile_v2_logic.dart';
 import '../routes/routes.dart';
+import '../setting/eh_setting.dart';
 import '../setting/preference_setting.dart';
 import '../setting/style_setting.dart';
 import '../widget/eh_search_config_dialog.dart';
@@ -115,7 +116,11 @@ void openSearchResumePosition(SearchResumePosition position) {
       workspace.currentTabLogic.workspaceFocus.requestFocus();
     case LayoutMode.mobileV2:
     case LayoutMode.tabletV2:
-      toRoute(Routes.mobileV2Search, arguments: NewSearchArgument(resumePosition: position), preventDuplicates: false);
+      toRoute(
+        Routes.mobileV2Search,
+        arguments: NewSearchArgument(resumePosition: position, resumeSiteRevision: ehSetting.siteRevision),
+        preventDuplicates: false,
+      );
     default:
       return;
   }

@@ -20,7 +20,7 @@ enum SearchResumeSite {
   static SearchResumeSite get current => EHConsts.EIndex == EHConsts.EHIndex ? eh : ex;
 }
 
-enum SearchResumeOutcome { found, nearby, queryStart, unavailable }
+enum SearchResumeOutcome { found, nearby, queryStart, noVisibleResults, unavailable }
 
 typedef SearchResumeResult = ({SearchResumeOutcome outcome, Gallery? gallery});
 
