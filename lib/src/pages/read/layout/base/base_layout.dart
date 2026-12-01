@@ -22,6 +22,7 @@ import '../../reader_canvas.dart';
 import 'base_layout_logic.dart';
 import 'download_page_placeholder.dart';
 import 'online_reader_body.dart';
+import 'reader_page_frame.dart';
 import 'reader_upscale_image.dart';
 import 'reader_viewport.dart';
 
@@ -83,22 +84,21 @@ abstract class BaseLayout extends StatelessWidget {
     );
   }
 
-  Widget Function(Widget)? _decodedImageBuilder(int index, {GalleryImage? source, OnlineReaderImageLoad? load}) {
+  Widget Function(Widget, bool)? _decodedImageBuilder(int index, {GalleryImage? source, OnlineReaderImageLoad? load}) {
     // The first decoded frame still uses the placeholder's dimensions. Measure
     // it only after the new fitted dimensions have reached the image widget.
     if (readPageState.imageContainerSizes[index] == null) {
       return null;
     }
-    if (source == null || !MacosReaderSuperResolution.isSupported) {
-      return _markDecodedImage;
-    }
-    return (child) => DecodedReaderImage(
-          child: child is ExtendedRawImage ? ReaderUpscaleImage(reader: readPageState, index: index, source: source, load: load, original: child) : child,
-        );
-  }
-
-  static Widget _markDecodedImage(Widget child) {
-    return DecodedReaderImage(child: child);
+    return (child, singleFrame) {
+      if (!MacosReaderSuperResolution.isSupported || child is! ExtendedRawImage || child.image == null) {
+        return DecodedReaderImage(child: child);
+      }
+      Widget display(RawImage? enhanced) => ReaderPageFrame.display(child, singleFrame: singleFrame, enhanced: enhanced);
+      return source == null
+          ? display(null)
+          : ReaderUpscaleImage(reader: readPageState, index: index, source: source, load: load, original: child, display: display);
+    };
   }
 
   /// online mode: parsing and loading automatically while scrolling

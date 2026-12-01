@@ -49,7 +49,7 @@ class EHImage extends StatefulWidget {
   final PausedWidgetBuilder? pausedWidgetBuilder;
   final LoadingWidgetBuilder? loadingWidgetBuilder;
   final CompletedWidgetBuilder? completedWidgetBuilder;
-  final Widget Function(Widget image)? decodedImageBuilder;
+  final Widget Function(Widget image, bool singleFrame)? decodedImageBuilder;
   final bool disableAnimation;
 
   /// If true, an animated image only plays its animation while it is visible in
@@ -292,7 +292,7 @@ class _EHImageState extends State<EHImage> {
     final ImageProvider provider;
     if (widget.disableAnimation && isAnimatedFile) {
       provider = _SingleFrameExtendedFileImageProvider(file);
-    } else if (widget.animateOnlyWhenVisible && !widget.disableAnimation && isAnimatedFile) {
+    } else if (widget.animateOnlyWhenVisible && !widget.disableAnimation && (isAnimatedFile || GetPlatform.isMacOS)) {
       provider = _GateExtendedFileImageProvider(file, _gate);
     } else {
       provider = ExtendedFileImageProvider(file);
@@ -354,7 +354,15 @@ class _EHImageState extends State<EHImage> {
   }
 
   Widget _buildDecodedImage(ExtendedImageState state) {
-    Widget decorate(Widget image) => widget.decodedImageBuilder?.call(image) ?? image;
+    Widget decorate(Widget image) {
+      final builder = widget.decodedImageBuilder;
+      if (builder == null) {
+        return image;
+      }
+      final key = state.imageStreamKey;
+      final singleFrame = widget.onlineReaderLoad?.hasSingleFrame ?? (key != null && _singleFrameStreams[key] == true);
+      return builder(image, singleFrame);
+    }
 
     final custom = widget.completedWidgetBuilder?.call(state);
     if (custom != null) {
@@ -533,11 +541,28 @@ class _PausableCodec implements ui.Codec {
   }
 }
 
+// Stream identity survives widget rebuilds, cache hits and resize wrappers.
+final _singleFrameStreams = Expando<bool>();
+
 class _GateExtendedFileImageProvider extends ExtendedFileImageProvider {
   // ignore: prefer_const_constructors_in_immutables
   _GateExtendedFileImageProvider(super.file, this.gate);
 
   final EHImageAnimationGate gate;
+
+  @override
+  ImageStreamCompleter loadImage(FileImage key, ImageDecoderCallback decode) {
+    if (!GetPlatform.isMacOS) {
+      return super.loadImage(key, decode);
+    }
+    late final ImageStreamCompleter stream;
+    stream = super.loadImage(key, (buffer, {getTargetSize}) async {
+      final codec = await decode(buffer, getTargetSize: getTargetSize);
+      _singleFrameStreams[stream] = codec.frameCount == 1;
+      return codec;
+    });
+    return stream;
+  }
 
   @override
   Future<ui.Codec> instantiateImageCodec(Uint8List data, ImageDecoderCallback decode) async {

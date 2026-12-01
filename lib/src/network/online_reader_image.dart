@@ -58,6 +58,11 @@ class OnlineReaderImageLoad {
     }
   }
 
+  bool get hasSingleFrame {
+    final entry = _resolved?.entry;
+    return entry != null && entry._settled && !entry._hasMultipleFrames;
+  }
+
   /// Neighbors can finish preloading until they first enter the viewport.
   void setVisible(bool visible) {
     if (_cancelled || visible == _visible) {

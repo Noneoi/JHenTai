@@ -150,32 +150,33 @@ class ReaderUpscaleSession {
 /// Replaces the fitted pixels only. The original provider, its reload owner,
 /// viewport geometry and the surrounding zoom/scroll widgets stay mounted.
 class ReaderUpscaleImage extends StatelessWidget {
-  const ReaderUpscaleImage({super.key, required this.reader, required this.index, required this.source, this.load, required this.original});
+  const ReaderUpscaleImage({super.key, required this.reader, required this.index, required this.source, this.load, required this.original, required this.display});
 
   final ReadPageState reader;
   final int index;
   final GalleryImage source;
   final OnlineReaderImageLoad? load;
   final ExtendedRawImage original;
+  final Widget Function(RawImage? enhanced) display;
 
   @override
   Widget build(BuildContext context) {
     final session = context.dependOnInheritedWidgetOfExactType<ReaderUpscaleScope>()?.session;
     final pixels = original.image;
     if (session == null || pixels == null || load?.hasMultipleFrames == true) {
-      return original;
+      return display(null);
     }
     // A decoded frame can be downsampled or rotated. Only skip a wide frame
     // here if both axes are over the limit. ImageIO checks the encoded width.
     final shortSide = min(pixels.width, pixels.height);
     if (shortSide >= session.widthLimit || max(pixels.width, pixels.height) >= 4 * shortSide) {
-      return original;
+      return display(null);
     }
 
     final cachedFile = load?.decodedCacheFile;
     final path = source.path;
     if (load != null ? cachedFile == null : path == null) {
-      return original;
+      return display(null);
     }
     final file = cachedFile ?? File(DownloadPathResolver.computeImageDownloadAbsolutePathFromRelativePath(path!));
     return _UpscalePage(
@@ -195,19 +196,21 @@ class ReaderUpscaleImage extends StatelessWidget {
                 (reader.currentDownload != null && source.downloadStatus == DownloadStatus.downloaded));
       },
       original: original,
+      display: display,
     );
   }
 }
 
 class _UpscalePage extends StatefulWidget {
   const _UpscalePage(
-      {super.key, required this.session, required this.index, required this.file, required this.isCurrent, required this.original});
+      {super.key, required this.session, required this.index, required this.file, required this.isCurrent, required this.original, required this.display});
 
   final ReaderUpscaleSession session;
   final int index;
   final File file;
   final bool Function() isCurrent;
   final ExtendedRawImage original;
+  final Widget Function(RawImage? enhanced) display;
 
   @override
   State<_UpscalePage> createState() => _UpscalePageState();
@@ -235,13 +238,13 @@ class _UpscalePageState extends State<_UpscalePage> {
     final original = widget.original;
     final file = _output;
     if (file == null) {
-      return original;
+      return widget.display(null);
     }
     return ValueListenableBuilder<List<int>>(
       valueListenable: widget.session.visiblePages,
       builder: (context, visible, child) {
         if (!visible.contains(widget.index) || !widget.isCurrent()) {
-          return original;
+          return widget.display(null);
         }
         return Image(
           image: ExtendedResizeImage.resizeIfNeeded(
@@ -255,8 +258,8 @@ class _UpscalePageState extends State<_UpscalePage> {
           colorBlendMode: original.colorBlendMode,
           filterQuality: original.filterQuality,
           excludeFromSemantics: true,
-          frameBuilder: (context, child, frame, wasSynchronouslyLoaded) => frame == null ? original : child,
-          errorBuilder: (context, error, stack) => original,
+          frameBuilder: (context, child, frame, wasSynchronouslyLoaded) => widget.display(frame != null && child is RawImage ? child : null),
+          errorBuilder: (context, error, stack) => widget.display(null),
         );
       },
     );

@@ -18,6 +18,7 @@ import 'package:jhentai/src/pages/read/read_page_logic.dart';
 import 'package:jhentai/src/pages/setting/read/reader_appearance_settings.dart';
 import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
 import 'package:jhentai/src/service/local_config_service.dart';
+import 'package:jhentai/src/service/path_service.dart';
 import 'package:jhentai/src/setting/read_setting.dart';
 import 'package:jhentai/src/setting/style_setting.dart';
 import 'package:jhentai/src/widget/loading_state_indicator.dart';
@@ -169,6 +170,54 @@ void main() {
       await tester.pump();
       await tester.pumpAndSettle();
       expect(await _pixels(tester, [const Offset(320, 260), const Offset(8, 260)]), [_green, ReaderBackground.darkGray.color]);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await fixture.close(tester);
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
+
+  testWidgets('reader samples a reduced static scan at the physical zoom level', (tester) async {
+    try {
+      await tester.runAsync(() async {
+        final recorder = ui.PictureRecorder();
+        final canvas = ui.Canvas(recorder)..drawColor(Colors.white, BlendMode.src);
+        final ink = Paint()..color = Colors.black;
+        for (int x = 0; x < 1536; x += 4) {
+          canvas.drawRect(Rect.fromLTWH(x.toDouble(), 0, 2, 1536), ink);
+        }
+        final picture = recorder.endRecording();
+        final image = await picture.toImage(1536, 1536);
+        final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+        File('${pathService.tempDir.path}/0.png').writeAsBytesSync(bytes!.buffer.asUint8List());
+        image.dispose();
+        picture.dispose();
+      });
+      readSetting.imageRegionWidthRatio.value = 100;
+      readSetting.enableDoubleTapToScaleUp.value = true;
+      await open(tester, ReadMode.local, ReadDirection.top2bottomList);
+      final scan = find.byWidgetPredicate((w) => w is ExtendedRawImage && w.image?.width == 1536);
+      FilterQuality sampling() => tester.widget<ExtendedRawImage>(scan).filterQuality;
+      expect(sampling(), FilterQuality.medium);
+      final samplePoints = List.generate(40, (i) => Offset(100.5 + i, 130.5));
+      final colors = await _pixels(tester, samplePoints);
+      // Adjacent physical pixels have a 2.4-pixel source footprint. Each
+      // contains ink and paper, even where bilinear sampling chooses solid ink.
+      expect(colors.every((color) => color.r > 0.05 && color.r < 0.95), isTrue);
+
+      await tester.tapAt(const Offset(300, 230));
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tapAt(const Offset(300, 230));
+      await tester.pumpAndSettle();
+      expect(sampling(), FilterQuality.low);
+      await tester.tapAt(const Offset(300, 230));
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tapAt(const Offset(300, 230));
+      await tester.pumpAndSettle();
+      expect(sampling(), FilterQuality.medium);
+      tester.view.physicalSize = const Size(1280, 1040);
+      tester.view.devicePixelRatio = 2;
+      await tester.pumpAndSettle();
+      expect(sampling(), FilterQuality.low);
       expect(tester.takeException(), isNull);
     } finally {
       await fixture.close(tester);

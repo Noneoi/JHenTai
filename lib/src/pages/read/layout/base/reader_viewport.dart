@@ -78,7 +78,7 @@ class _RenderReaderPage extends RenderProxyBox {
   final ReaderViewport viewport;
   int index;
   bool rightToLeft;
-  RenderBox? decoded;
+  _RenderDecodedReaderImage? decoded;
   VoidCallback? _removeObserver;
 
   @override
@@ -135,6 +135,9 @@ class _RenderReaderPage extends RenderProxyBox {
     }
     final bounds = MatrixUtils.transformRect(_transform, image.paintBounds);
     final visible = bounds.intersect(clip);
+    if (!visible.isEmpty) {
+      decoded?.onDisplaySize?.call(bounds.size);
+    }
     final readable = decoded != null && (index != viewport.pageCount - 1 || _atEnd(bounds, visible, frame.size));
     viewport._report(this, visible: !visible.isEmpty, readable: readable);
   }
@@ -161,14 +164,20 @@ class _RenderReaderPage extends RenderProxyBox {
 
 /// Present only while the decoder's current frame is displayed at its fitted size.
 class DecodedReaderImage extends SingleChildRenderObjectWidget {
-  const DecodedReaderImage({super.key, required super.child});
+  const DecodedReaderImage({super.key, this.onDisplaySize, required super.child});
+
+  final ValueChanged<Size>? onDisplaySize;
 
   @override
-  RenderObject createRenderObject(BuildContext context) => _RenderDecodedReaderImage();
+  _RenderDecodedReaderImage createRenderObject(BuildContext context) => _RenderDecodedReaderImage()..onDisplaySize = onDisplaySize;
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderDecodedReaderImage renderObject) => renderObject.onDisplaySize = onDisplaySize;
 }
 
 class _RenderDecodedReaderImage extends RenderProxyBox {
   _RenderReaderPage? _page;
+  ValueChanged<Size>? onDisplaySize;
 
   @override
   void attach(PipelineOwner owner) {
