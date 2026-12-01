@@ -9,17 +9,16 @@ import '../../../model/active_search_filter.dart';
 import '../../../model/gallery_image_page_url.dart';
 import '../../../model/gallery_url.dart';
 import '../../../model/search_config.dart';
-import '../../../model/search_history.dart';
 import '../../../routes/routes.dart';
 import '../../../service/log.dart';
 import '../../../service/quick_search_service.dart';
-import '../../../service/search_history_service.dart';
 import '../../../service/tag_translation_service.dart';
 import '../../../utils/route_util.dart';
 import '../../../widget/eh_wheel_speed_controller.dart';
 import '../../details/details_page_logic.dart';
 import '../../gallery_image/gallery_image_page_logic.dart';
 import '../mixin/search_page_mixin.dart';
+import '../search_history_controls.dart';
 import 'desktop_search_page_tab_logic.dart';
 import 'macos_search_filter_label.dart';
 
@@ -29,6 +28,7 @@ class MacosSearchSuggestions extends StatefulWidget {
   final ValueChanged<String> onSetDraft;
   final void Function(String name, SearchConfig config) onOpenSaved;
   final VoidCallback onManageSaved;
+  final Future<void> Function(Future<void> Function()) presentHistoryDialog;
 
   const MacosSearchSuggestions({
     super.key,
@@ -37,6 +37,7 @@ class MacosSearchSuggestions extends StatefulWidget {
     required this.onSetDraft,
     required this.onOpenSaved,
     required this.onManageSaved,
+    required this.presentHistoryDialog,
   });
 
   @override
@@ -52,8 +53,6 @@ class _MacosSearchSuggestionsState extends State<MacosSearchSuggestions> {
   GalleryUrl? _galleryUrl;
   GalleryImagePageUrl? _imageUrl;
   bool _allTags = false;
-  bool _allHistory = false;
-  bool _editingHistory = false;
 
   @override
   void initState() {
@@ -68,8 +67,6 @@ class _MacosSearchSuggestionsState extends State<MacosSearchSuggestions> {
     if (oldWidget.logic != widget.logic) {
       _removeHistoryListener();
       _listenToHistory();
-      _editingHistory = false;
-      _allHistory = false;
     }
     if (oldWidget.logic != widget.logic || oldWidget.draft != widget.draft) {
       _updateDraft();
@@ -134,8 +131,7 @@ class _MacosSearchSuggestionsState extends State<MacosSearchSuggestions> {
     return ListenableBuilder(
       listenable: quickSearchService,
       builder: (context, _) {
-        final histories = searchHistoryService.histories;
-        final saved = quickSearchService.quickSearchConfigs.entries.toList(growable: false);
+        final saved = quickSearchService.quickSearchEntries;
         return ListTileTheme.merge(
           dense: true,
           minTileHeight: 36,
@@ -160,13 +156,14 @@ class _MacosSearchSuggestionsState extends State<MacosSearchSuggestions> {
                     setState(() => _allTags = true);
                   }),
                 ],
-                if (histories.isNotEmpty) ...[
-                  _historyHeader(context),
-                  if (!widget.logic.state.hideSearchHistory)
-                    ..._previewRows(histories.length, _allHistory || _editingHistory ? histories.length : 3, (_, i) => _historyRow(histories[i]), () {
-                      setState(() => _allHistory = true);
-                    }),
-                ],
+                SearchHistorySection(
+                  logic: widget.logic,
+                  draft: widget.draft,
+                  preview: true,
+                  onUse: widget.onSetDraft,
+                  onAppend: (raw) => widget.onSetDraft('${widget.draft.trimRight()} ${raw.trimLeft()}'),
+                  presentDialog: widget.presentHistoryDialog,
+                ),
                 if (saved.isNotEmpty) ...[
                   _section(context, 'quickSearch'.tr, [
                     IconButton(
@@ -223,73 +220,6 @@ class _MacosSearchSuggestionsState extends State<MacosSearchSuggestions> {
     ];
   }
 
-  Widget _historyHeader(BuildContext context) {
-    final hidden = widget.logic.state.hideSearchHistory;
-    return _section(context, 'searchHistory'.tr, [
-      if (!hidden && tagTranslationService.isReady)
-        IconButton(
-          visualDensity: VisualDensity.compact,
-          iconSize: 17,
-          tooltip: 'useTranslation'.tr,
-          icon: const Icon(Icons.translate),
-          isSelected: widget.logic.state.enableSearchHistoryTranslation,
-          onPressed: widget.logic.toggleEnableSearchHistoryTranslation,
-        ),
-      if (!hidden && _editingHistory)
-        IconButton(
-          visualDensity: VisualDensity.compact,
-          iconSize: 17,
-          tooltip: 'deleteAll'.tr,
-          icon: const Icon(Icons.delete_sweep_outlined),
-          onPressed: widget.logic.handleClearAllSearchHistories,
-        ),
-      if (!hidden)
-        IconButton(
-          visualDensity: VisualDensity.compact,
-          iconSize: 17,
-          tooltip: _editingHistory ? MaterialLocalizations.of(context).closeButtonTooltip : 'edit'.tr,
-          icon: Icon(_editingHistory ? Icons.close : Icons.edit_outlined),
-          onPressed: () => setState(() => _editingHistory = !_editingHistory),
-        ),
-      IconButton(
-        visualDensity: VisualDensity.compact,
-        iconSize: 17,
-        tooltip: (hidden ? 'showSearchHistory' : 'hideSearchHistory').tr,
-        icon: Icon(hidden ? Icons.visibility_outlined : Icons.visibility_off_outlined),
-        onPressed: () {
-          _editingHistory = false;
-          _allHistory = false;
-          widget.logic.toggleHideSearchHistory();
-        },
-      ),
-    ]);
-  }
-
-  Widget _historyRow(SearchHistory history) {
-    final raw = history.rawKeyword;
-    final label = widget.logic.state.enableSearchHistoryTranslation ? history.translatedKeyword ?? raw : raw;
-    return LayoutBuilder(
-      builder: (context, constraints) => ListTile(
-        key: ValueKey('macos-search-history-$raw'),
-        leading: const Icon(Icons.history, size: 18),
-        title: Tooltip(message: raw, child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis)),
-        trailing: ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: constraints.maxWidth * 0.4),
-          child: _editingHistory
-              ? Tooltip(message: 'delete'.tr, child: Icon(Icons.delete_outline, size: 18, color: Theme.of(context).colorScheme.error))
-              : widget.draft.trim().isEmpty
-                  ? Text('searchFillHistory'.tr, maxLines: 1, overflow: TextOverflow.ellipsis)
-                  : TextButton(
-                      key: ValueKey('macos-search-append-$raw'),
-                      onPressed: () => widget.onSetDraft('${widget.draft.trimRight()} ${raw.trimLeft()}'),
-                      child: Text('searchAppendHistory'.tr, maxLines: 1, overflow: TextOverflow.ellipsis),
-                    ),
-        ),
-        onTap: _editingHistory ? () => widget.logic.handleDeleteSearchHistory(history) : () => widget.onSetDraft(raw),
-      ),
-    );
-  }
-
   Widget _tagRow(BuildContext context, TagAutoCompletionMatch match) {
     final theme = Theme.of(context);
     final titleStyle = theme.textTheme.bodyMedium;
@@ -314,18 +244,18 @@ class _MacosSearchSuggestionsState extends State<MacosSearchSuggestions> {
     );
   }
 
-  Widget _savedRow(MapEntry<String, SearchConfig> entry) {
-    final config = entry.value;
+  Widget _savedRow(QuickSearchEntry entry) {
+    final config = entry.config;
     final summary = [
       if (config.keyword?.trim().isNotEmpty ?? false) config.keyword!,
       for (final filter in ActiveSearchFilter.fromConfig(config)) macosSearchFilterLabel(filter, config),
     ].join(' · ');
     return ListTile(
-      key: ValueKey('macos-search-saved-${entry.key}'),
+      key: ValueKey('macos-search-saved-${entry.name}'),
       leading: const Icon(Icons.bookmark_outline, size: 18),
-      title: Text(entry.key, maxLines: 1, overflow: TextOverflow.ellipsis),
+      title: Text(entry.name, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: summary.isEmpty ? null : Text(summary, maxLines: 1, overflow: TextOverflow.ellipsis),
-      onTap: () => widget.onOpenSaved(entry.key, config.copyWith()),
+      onTap: () => widget.onOpenSaved(entry.name, config),
     );
   }
 

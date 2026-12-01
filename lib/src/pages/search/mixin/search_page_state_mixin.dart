@@ -28,8 +28,6 @@ mixin SearchPageStateMixin on BasePageState {
 
   bool hideSearchHistory = false;
 
-  bool inDeleteSearchHistoryMode = false;
-
   GalleryUrl? inputGalleryUrl;
 
   GalleryImagePageUrl? inputGalleryImagePageUrl;

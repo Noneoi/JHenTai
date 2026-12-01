@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:collection/collection.dart';
+import 'package:flutter/foundation.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
 import 'package:jhentai/src/model/search_history.dart';
 import 'package:jhentai/src/service/tag_translation_service.dart';
@@ -12,7 +13,7 @@ import 'local_config_service.dart';
 
 SearchHistoryService searchHistoryService = SearchHistoryService();
 
-class SearchHistoryService with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
+class SearchHistoryService extends ChangeNotifier with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
   SearchHistoryService([this._storage]);
 
   final LocalConfigService? _storage;
@@ -119,6 +120,7 @@ class SearchHistoryService with JHLifeCircleBeanErrorCatch implements JHLifeCirc
   void _publish(LocalConfigSnapshot? snapshot, List<SearchHistory> items) {
     _snapshot = snapshot;
     _histories = List.unmodifiable(items);
+    notifyListeners();
   }
 
   static String _encode(List<SearchHistory> items) => jsonEncode([for (final item in items) item.rawKeyword]);

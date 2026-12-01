@@ -83,7 +83,6 @@ void main() {
     final config = _config();
     final legacy = config.toJson()..remove('publishDateOrder');
     final quickSearches = QuickSearchService()..applyBeanConfig(jsonEncode({'Atlas': legacy}));
-    addTearDown(quickSearches.drawerScrollController.dispose);
     final savedSearch = quickSearches.quickSearchConfigs['Atlas']!;
     expect(savedSearch.publishDateOrder, PublishDateOrder.newestFirst);
 

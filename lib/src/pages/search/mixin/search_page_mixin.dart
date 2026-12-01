@@ -10,20 +10,16 @@ import 'package:jhentai/src/pages/search/mixin/search_page_state_mixin.dart';
 import 'package:jhentai/src/setting/style_setting.dart';
 import 'package:jhentai/src/utils/search_util.dart';
 
-import '../../../database/database.dart';
-import '../../../model/gallery_tag.dart';
-import '../../../model/search_history.dart';
 import '../../../routes/routes.dart';
-import '../../../service/search_history_service.dart';
 import '../../../service/tag_translation_service.dart';
 import '../../../utils/route_util.dart';
 import '../../../widget/eh_gallery_collection.dart';
 import '../../../widget/eh_gallery_list_card_.dart';
 import '../../../widget/eh_search_config_dialog.dart';
-import '../../../widget/eh_tag.dart';
 import '../../../widget/eh_wheel_speed_controller.dart';
 import '../../../widget/gallery_viewport.dart';
 import '../macos_search_card_download.dart';
+import '../search_history_controls.dart';
 import '../search_resume_controls.dart';
 import '../search_page_navigation.dart';
 
@@ -242,108 +238,33 @@ mixin SearchPageMixin<L extends SearchPageLogicMixin, S extends SearchPageStateM
         controller: state.scrollController,
         scrollBehavior: UIConfig.scrollBehaviourWithScrollBarWithMouse,
         slivers: [
-          if (searchHistoryService.histories.isNotEmpty) buildSearchHistory(),
-          if (searchHistoryService.histories.isNotEmpty) buildButtons(context),
+          SearchHistorySection(
+            logic: logic,
+            draft: state.searchConfig.keyword ?? '',
+            onUse: (raw) {
+              if (UIConfig.isMacOS) {
+                _fillHistory(raw);
+              } else {
+                newSearch(keyword: '$raw ');
+              }
+            },
+            onAppend: (raw) => _fillHistory('${(state.searchConfig.keyword ?? '').trimRight()} $raw'.trimLeft()),
+          ),
           buildSuggestions(context),
         ],
       ),
     );
   }
 
-  Widget buildSearchHistory() {
-    return SliverPadding(
-      padding: const EdgeInsets.only(left: 16, right: 16, top: 16),
-      sliver: SliverToBoxAdapter(
-        child: AnimatedSwitcher(
-          duration: const Duration(milliseconds: UIConfig.searchPageAnimationDuration),
-          switchInCurve: Curves.easeIn,
-          switchOutCurve: Curves.easeOut,
-          transitionBuilder: (child, animation) => FadeTransition(opacity: animation, child: SizeTransition(sizeFactor: animation, child: child)),
-          child: state.hideSearchHistory ? const SizedBox() : buildHistoryChips(),
-        ),
-      ),
-    );
-  }
-
-  Widget buildHistoryChips() {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Expanded(
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 7,
-            children: searchHistoryService.histories.map(buildHistoryChip).toList(),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget buildHistoryChip(SearchHistory history) {
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        onTap: () {
-          if (state.inDeleteSearchHistoryMode) {
-            logic.handleDeleteSearchHistory(history);
-          } else {
-            newSearch(keyword: history.rawKeyword + ' ');
-          }
-        },
-        onLongPress: state.inDeleteSearchHistoryMode
-            ? null
-            : () {
-                if (state.searchConfigInitCompleter.isCompleted) {
-                  state.searchConfig.keyword = (state.searchConfig.keyword ?? '').trimLeft() + ' ' + history.rawKeyword;
-                  logic.update([logic.searchFieldId]);
-                }
-              },
-        child: EHTag(
-          tag: GalleryTag(
-            tagData: TagData(
-              namespace: '',
-              key: state.enableSearchHistoryTranslation ? history.translatedKeyword ?? history.rawKeyword : history.rawKeyword,
-            ),
-          ),
-          inDeleteMode: state.inDeleteSearchHistoryMode,
-        ),
-      ),
-    );
-  }
-
-  Widget buildButtons(BuildContext context) {
-    return SliverToBoxAdapter(
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.end,
-        children: [
-          AnimatedSwitcher(
-            duration: const Duration(milliseconds: UIConfig.searchPageAnimationDuration),
-            child: state.hideSearchHistory || !tagTranslationService.isReady
-                ? null
-                : IconButton(
-                    onPressed: logic.toggleEnableSearchHistoryTranslation,
-                    icon: Icon(Icons.translate, size: 20, color: UIConfig.primaryColor((context))),
-                  ),
-          ),
-          AnimatedSwitcher(
-            duration: const Duration(milliseconds: UIConfig.searchPageAnimationDuration),
-            child: GestureDetector(
-              onLongPress: state.hideSearchHistory ? null : logic.handleClearAllSearchHistories,
-              child: IconButton(
-                key: ValueKey(state.hideSearchHistory),
-                onPressed: state.hideSearchHistory ? logic.toggleHideSearchHistory : logic.toggleDeleteSearchHistoryMode,
-                icon: state.hideSearchHistory
-                    ? const Icon(Icons.visibility, size: 20)
-                    : state.inDeleteSearchHistoryMode
-                        ? const Icon(Icons.close, size: 20)
-                        : Icon(Icons.delete, size: 20, color: UIConfig.alertColor(context)),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
+  void _fillHistory(String value) {
+    if (!state.searchConfigInitCompleter.isCompleted) {
+      return;
+    }
+    state.searchConfig.keyword = value;
+    logic.update([logic.searchFieldId, logic.suggestionBodyId]);
+    if (UIConfig.isMacOS) {
+      state.searchFieldFocusNode.requestFocus();
+    }
   }
 
   Widget buildSuggestions(BuildContext context) {

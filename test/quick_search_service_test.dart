@@ -37,12 +37,6 @@ void main() {
     return LocalConfigService(db);
   }
 
-  QuickSearchService searchService(LocalConfigService store) {
-    final service = QuickSearchService(store);
-    addTearDown(service.drawerScrollController.dispose);
-    return service;
-  }
-
   setUp(() async {
     final previousStore = localConfigService;
     final previousSearches = quickSearchService;
@@ -64,7 +58,7 @@ void main() {
     database = File('${root.path}/db.sqlite');
     queries = _Queries();
     store = localConfigService = await connect(database, queries);
-    searches = quickSearchService = searchService(store);
+    searches = quickSearchService = QuickSearchService(store);
   });
 
   test('legacy searches reopen in order and group edits update just one SQLite row', () async {
@@ -84,7 +78,7 @@ void main() {
     });
     await store.write(configKey: ConfigEnum.quickSearch, value: original);
 
-    final reopened = searchService(await connect(database));
+    final reopened = QuickSearchService(await connect(database));
     await reopened.refreshBean();
     expect(reopened.quickSearchEntries.map((entry) => entry.name), ['Atlas', 'Unsorted', 'Volume', 'Later']);
     expect(reopened.quickSearchEntries.every((entry) => entry.group == null), isTrue);
@@ -137,7 +131,7 @@ void main() {
     await searches.moveQuickSearchToNewGroup(searches.quickSearchEntries.last, 'Reference');
     final first = searches.quickSearchEntries.first;
     final oldGroup = searches.quickSearchGroups.single;
-    final other = searchService(await connect(database));
+    final other = QuickSearchService(await connect(database));
     await other.refreshBean();
     expect(other.quickSearchEntries.first.id, first.id);
 
@@ -207,7 +201,7 @@ void main() {
     expect(_readAsLegacy(oldEnvelope.config).keys, ['Atlas', 'Notebook', 'Volume']);
 
     final cleanStore = await connect(File('${root.path}/restored.sqlite'));
-    final clean = quickSearchService = searchService(cleanStore);
+    final clean = quickSearchService = QuickSearchService(cleanStore);
     await cloudConfigService.importFile(await backup.readAsString());
     expect(clean.quickSearchConfigs.keys, ['Atlas', 'Notebook', 'Volume']);
     expect(clean.quickSearchGroups.single, sourceGroup);
@@ -314,7 +308,7 @@ void main() {
       expect(_readAsLegacy(uploaded!['config']).keys, ['Atlas']);
       final downloaded = await jhRequest.requestListConfig(parser: JHResponseParser.listConfigApi2Configs);
       final newStore = await connect(File('${root.path}/cloud-copy.sqlite'));
-      quickSearchService = searchService(newStore);
+      quickSearchService = QuickSearchService(newStore);
       await cloudConfigService.importConfig(downloaded.single);
       expect(quickSearchService.quickSearchGroups.single, searches.quickSearchGroups.single);
       expect(quickSearchService.quickSearchEntries.single.config.keyword, 'atlas');

@@ -8,7 +8,6 @@ import 'package:jhentai/src/setting/preference_setting.dart';
 import 'package:jhentai/src/utils/route_util.dart';
 import 'package:jhentai/src/utils/uuid_util.dart';
 
-import '../../../service/quick_search_service.dart';
 import '../../base/base_page.dart';
 import '../../layout/macos_page_scroll.dart';
 import '../mixin/search_page_mixin.dart';
@@ -41,9 +40,10 @@ class SearchPageMobileV2 extends BasePage<SearchPageMobileV2Logic, SearchPageMob
           key: scaffoldKey,
           appBar: buildAppBar(context),
           drawerEdgeDragWidth: preferenceSetting.drawerGestureEdgeWidth.value.toDouble(),
-          endDrawer: Drawer(width: 278, child: QuickSearchPage(scrollController: quickSearchService.drawerScrollController)),
+          endDrawer: const Drawer(width: 278, child: QuickSearchPage(inDrawer: true)),
           endDrawerEnableOpenDragGesture: preferenceSetting.enableQuickSearchDrawerGesture.isTrue,
-          body: SafeArea(child: buildBody(context)),
+          // The result tree becomes accessible again when a stacked manager and its drawer close.
+          body: Semantics(container: UIConfig.isMacOS, child: SafeArea(child: buildBody(context))),
           floatingActionButton: buildFloatingActionButton(),
           resizeToAvoidBottomInset: false,
         ),

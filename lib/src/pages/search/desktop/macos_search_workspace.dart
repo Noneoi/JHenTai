@@ -9,6 +9,7 @@ import '../../../model/search_config.dart';
 import '../../../routes/routes.dart';
 import '../../../service/quick_search_service.dart';
 import '../../../utils/route_util.dart';
+import '../search_name_dialog.dart';
 import '../search_resume_controls.dart';
 import '../search_page_navigation.dart';
 import 'desktop_search_page_logic.dart';
@@ -31,6 +32,8 @@ enum _SearchAction { save, savePosition, positions, image, date, manage }
 class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
   final _panelFocus = FocusNode(skipTraversal: true);
 
+  bool _historyDialogOpen = false;
+
   DesktopSearchPageTabLogic get logic => widget.logic;
   FocusNode get _inputFocus => logic.state.searchFieldFocusNode;
 
@@ -49,7 +52,7 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
   }
 
   void _focusChanged() {
-    if (logic.isClosed) {
+    if (logic.isClosed || _historyDialogOpen) {
       return;
     }
     if (_inputFocus.hasFocus) {
@@ -59,7 +62,25 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
     }
   }
 
+  Future<void> _presentHistoryDialog(Future<void> Function() open) async {
+    if (_historyDialogOpen) {
+      return;
+    }
+    _historyDialogOpen = true;
+    try {
+      await open();
+    } finally {
+      _historyDialogOpen = false;
+      if (mounted && !logic.isClosed && logic.suggestionsOpen.value && !_panelFocus.hasFocus && !_inputFocus.hasFocus) {
+        _inputFocus.requestFocus();
+      }
+    }
+  }
+
   void _dismiss() {
+    if (_historyDialogOpen) {
+      return;
+    }
     logic.dismissSuggestions();
     if (_panelFocus.hasFocus) {
       _panelFocus.unfocus();
@@ -321,6 +342,7 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
                       logic: logic,
                       draft: value.text,
                       onSetDraft: _fillDraft,
+                      presentHistoryDialog: _presentHistoryDialog,
                       onOpenSaved: (name, config) => Get.find<DesktopSearchPageLogic>().openSavedSearch(name, config),
                       onManageSaved: () => _runAction(_SearchAction.manage),
                     ),
@@ -406,7 +428,13 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
           return;
         }
         final snapshot = logic.state.searchConfig.copyWith(keyword: logic.draftController.text.trim());
-        final name = await Get.dialog<String>(_SaveSearchDialog(initialName: snapshot.computeFullKeywords()));
+        final name = await Get.dialog<String>(SearchNameDialog(
+          title: 'saveAsQuickSearch'.tr,
+          label: 'quickSearchName'.tr,
+          initialName: snapshot.computeFullKeywords(),
+          fieldKey: const ValueKey('macos-search-save-name'),
+          confirmKey: const ValueKey('macos-search-save-confirm'),
+        ));
         if (name != null && mounted && !logic.isClosed) {
           await quickSearchService.addQuickSearch(name, snapshot);
         }
@@ -455,57 +483,6 @@ class _FilterChip extends StatelessWidget {
           ],
         ),
       ),
-    );
-  }
-}
-
-class _SaveSearchDialog extends StatefulWidget {
-  const _SaveSearchDialog({required this.initialName});
-
-  final String initialName;
-
-  @override
-  State<_SaveSearchDialog> createState() => _SaveSearchDialogState();
-}
-
-class _SaveSearchDialogState extends State<_SaveSearchDialog> {
-  late final _name = TextEditingController(text: widget.initialName)..selection = TextSelection(baseOffset: 0, extentOffset: widget.initialName.length);
-  String? _error;
-
-  @override
-  void dispose() {
-    _name.dispose();
-    super.dispose();
-  }
-
-  void _confirm() {
-    if (_name.value.isComposingRangeValid && !_name.value.composing.isCollapsed) {
-      return;
-    }
-    final name = _name.text.trim();
-    if (name.isEmpty) {
-      setState(() => _error = 'pleaseInputValidName'.tr);
-      return;
-    }
-    Navigator.of(context).pop(name);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: Text('saveAsQuickSearch'.tr),
-      content: TextField(
-        key: const ValueKey('macos-search-save-name'),
-        controller: _name,
-        autofocus: true,
-        decoration: InputDecoration(labelText: 'quickSearchName'.tr, errorText: _error),
-        onEditingComplete: () {},
-        onSubmitted: (_) => _confirm(),
-      ),
-      actions: [
-        TextButton(onPressed: () => Navigator.of(context).pop(), child: Text('cancel'.tr)),
-        TextButton(key: const ValueKey('macos-search-save-confirm'), onPressed: _confirm, child: Text('OK'.tr)),
-      ],
     );
   }
 }

@@ -2,7 +2,6 @@ import 'dart:convert';
 
 import 'package:collection/collection.dart';
 import 'package:crypto/crypto.dart';
-import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
 import 'package:jhentai/src/extension/get_logic_extension.dart';
@@ -52,7 +51,6 @@ class QuickSearchService extends GetxController with JHLifeCircleBeanErrorCatch 
   List<QuickSearchEntry> get quickSearchEntries => _entries;
   Map<String, SearchConfig> get quickSearchConfigs => _configs ??= Map.unmodifiable({for (final entry in _entries) entry.name: entry.config});
   List<QuickSearchGroup> get quickSearchGroups => _groups;
-  final ScrollController drawerScrollController = _PersistentScrollController();
 
   @override
   List<JHLifeCircleBean> get initDependencies => [...super.initDependencies, _store];
@@ -368,40 +366,4 @@ class QuickSearchService extends GetxController with JHLifeCircleBeanErrorCatch 
   }
 
   static String _derivedId(Object fields) => 'legacy-${sha256.convert(utf8.encode(jsonEncode(fields)))}';
-}
-
-/// 在 attach 时自动跳回上次记录的偏移量，解决 Drawer 卸载重挂后位置丢失的问题
-class _PersistentScrollController extends ScrollController {
-  double _savedOffset = 0.0;
-
-  _PersistentScrollController() : super(keepScrollOffset: false) {
-    addListener(_onScroll);
-  }
-
-  void _onScroll() {
-    if (hasClients) {
-      _savedOffset = offset;
-    }
-  }
-
-  @override
-  void attach(ScrollPosition position) {
-    super.attach(position);
-    if (_savedOffset > 0.0) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (hasClients && position.hasContentDimensions) {
-          final double target = _savedOffset.clamp(position.minScrollExtent, position.maxScrollExtent);
-          if ((position.pixels - target).abs() > 0.5) {
-            position.jumpTo(target);
-          }
-        }
-      });
-    }
-  }
-
-  @override
-  void dispose() {
-    removeListener(_onScroll);
-    super.dispose();
-  }
 }

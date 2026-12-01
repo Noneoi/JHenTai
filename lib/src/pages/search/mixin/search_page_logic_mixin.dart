@@ -12,13 +12,11 @@ import 'package:jhentai/src/extension/dio_exception_extension.dart';
 import 'package:jhentai/src/extension/get_logic_extension.dart';
 import 'package:jhentai/src/model/gallery_image_page_url.dart';
 import 'package:jhentai/src/model/gallery_url.dart';
-import 'package:jhentai/src/model/search_history.dart';
 import 'package:jhentai/src/pages/base/base_page_logic.dart';
 import 'package:jhentai/src/pages/search/mixin/search_page_state_mixin.dart';
 import 'package:jhentai/src/service/search_history_service.dart';
 import 'package:jhentai/src/utils/check_util.dart';
 import 'package:jhentai/src/utils/string_uril.dart';
-import 'package:jhentai/src/utils/toast_util.dart';
 import 'package:throttling/throttling.dart';
 
 import '../../../config/ui_config.dart';
@@ -34,7 +32,6 @@ import '../../../service/tag_translation_service.dart';
 import '../../../utils/eh_spider_parser.dart';
 import '../../../service/log.dart';
 import '../../../utils/snack_util.dart';
-import '../../../widget/eh_alert_dialog.dart';
 import '../../../widget/loading_state_indicator.dart';
 import 'gallery_search_results.dart';
 
@@ -672,34 +669,6 @@ mixin SearchPageLogicMixin on BasePageLogic {
       state.searchConfig.keyword = '';
     }
     update([searchFieldId]);
-  }
-
-  void toggleDeleteSearchHistoryMode() {
-    state.inDeleteSearchHistoryMode = !state.inDeleteSearchHistoryMode;
-    update([suggestionBodyId]);
-
-    if (state.inDeleteSearchHistoryMode) {
-      toast('tapChip2Delete'.tr);
-    }
-  }
-
-  Future<void> handleClearAllSearchHistories() async {
-    bool? result = await Get.dialog(EHDialog(title: 'deleteAll'.tr + '?'));
-
-    if (result == true) {
-      await searchHistoryService.clearHistory();
-      update([suggestionBodyId]);
-    }
-  }
-
-  Future<void> handleDeleteSearchHistory(SearchHistory history) async {
-    await searchHistoryService.deleteHistory(history);
-
-    /// exit delete mode if there's no history
-    if (searchHistoryService.histories.isEmpty) {
-      state.inDeleteSearchHistoryMode = false;
-    }
-    update([suggestionBodyId]);
   }
 
   void writeHistory() {

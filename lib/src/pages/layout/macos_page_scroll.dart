@@ -71,7 +71,7 @@ class _MacosPageScrollState extends State<MacosPageScroll> {
       }
       return;
     }
-    if (primary == null || primary.context == null || !_active) {
+    if (primary == null || primary.context?.mounted != true || !_active) {
       return;
     }
     if (primary == _scope) {

@@ -11,7 +11,6 @@ import 'package:jhentai/src/pages/layout/mobile_v2/notification/tap_menu_button_
 import 'package:jhentai/src/pages/search/quick_search/quick_search_page.dart';
 import 'package:jhentai/src/pages/setting/setting_page.dart';
 import 'package:jhentai/src/routes/routes.dart';
-import 'package:jhentai/src/service/quick_search_service.dart';
 import 'package:jhentai/src/setting/user_setting.dart';
 import 'package:jhentai/src/utils/route_util.dart';
 import 'package:jhentai/src/widget/horizontal_safe_area.dart';
@@ -89,7 +88,7 @@ class MobileLayoutPageV2 extends StatelessWidget {
   }
 
   Widget buildRightDrawer() {
-    return Drawer(width: 278, child: QuickSearchPage(scrollController: quickSearchService.drawerScrollController));
+    return const Drawer(width: 278, child: QuickSearchPage(inDrawer: true));
   }
 
   Widget buildBottomNavigationBar(BuildContext context) {
