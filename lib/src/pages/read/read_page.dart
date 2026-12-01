@@ -26,14 +26,17 @@ import '../../service/macos_reader_super_resolution.dart';
 import '../../setting/read_setting.dart';
 import '../../utils/route_util.dart';
 import '../../utils/screen_size_util.dart';
+import '../../utils/toast_util.dart';
 import '../../widget/eh_image.dart';
 import 'reader_canvas.dart';
+import 'reader_copy_pages_dialog.dart';
 import 'reader_shortcuts.dart';
 import '../../widget/eh_read_page_stack.dart';
 import '../../widget/eh_thumbnail.dart';
 import '../../widget/loading_state_indicator.dart';
 import 'layout/horizontal_double_column/horizontal_double_column_layout.dart';
 import 'layout/base/reader_upscale_image.dart';
+import 'layout/base/reader_original_pages.dart';
 import 'layout/vertical_list/vertical_list_layout.dart';
 
 /// Hosts the read page of one gallery, and replaces it with the one of another gallery when user switches to the previous or next
@@ -674,11 +677,44 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
               ),
             ),
             Text(logic.isInRight2LeftDirection ? (state.readPageInfo.currentImageIndex + 1).toString() : state.readPageInfo.pageCount.toString())
-                .marginOnly(right: 36, left: 4),
+                .marginOnly(right: ReaderOriginalPages.isSupported ? 4 : 36, left: 4),
+            if (ReaderOriginalPages.isSupported)
+              ExcludeFocus(
+                excluding: !state.isMenuOpen,
+                child: Shortcuts(
+                  shortcuts: const {
+                    SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
+                    SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
+                  },
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: IconButton(
+                      tooltip: 'readerCopyPages'.tr,
+                      icon: const Icon(Icons.copy_all_outlined, color: UIConfig.readPageButtonColor),
+                      onPressed: _copyPages,
+                    ),
+                  ),
+                ),
+              ),
           ],
         ),
       ),
     );
+  }
+
+  Future<void> _copyPages() async {
+    final pages = logic.originalPages;
+    final info = state.readPageInfo;
+    final result = await showDialog<ReaderPageCopyResult>(
+      context: context,
+      builder: (_) => ReaderCopyPagesDialog(pages: pages, pageCount: info.pageCount, initialIndex: info.currentImageIndex),
+    );
+    if (mounted && result != null) {
+      final message = result.status == ReaderPageCopyStatus.copied
+          ? 'readerCopyDone'.trParams({'count': '${result.copiedCount}'})
+          : 'readerCopyCancelled'.tr;
+      toast(message, isShort: false);
+    }
   }
 
   Widget _buildBottomAction() {
