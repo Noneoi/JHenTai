@@ -641,6 +641,8 @@ class zh_TW {
       'holdToZoomHint': '橫向單頁閱讀時，在圖片上按住滑鼠主鍵，移動指標查看細節，放開即回到原處。',
       'doubleTapZoomFactor': '點兩下的放大倍率',
       'doubleTapZoomFactorHint': '以目前適合視窗的大小為 1 倍。再點兩下即可還原。',
+      'wheelZoomModifier': '按住此鍵並滾動滾輪來縮放',
+      'wheelZoomOff': '關閉滾輪縮放',
       'enableDoubleTapToScaleUp': '允許雙擊放大圖片',
       'enableTapDragToScaleUp': '允許單擊後拖曳放大圖片',
       'enableBottomMenu': '開啟底部選單',

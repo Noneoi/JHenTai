@@ -36,7 +36,6 @@ class HorizontalPageLayout extends BaseLayout {
       onPointerScroll: logic.readPageLogic.isInFitWidthReadDirection ? null : logic.onPointerScroll,
       child: PhotoViewGallery.builder(
         backgroundDecoration: const BoxDecoration(),
-        enableCtrlScrollZoom: true,
         itemCount: readPageState.readPageInfo.pageCount,
         scrollPhysics: const ClampingScrollPhysics(),
         pageController: logic.pageController,

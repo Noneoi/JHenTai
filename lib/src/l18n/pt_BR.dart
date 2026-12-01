@@ -642,6 +642,8 @@ class pt_BR {
       'holdToZoomHint': 'Na leitura horizontal de página única, segure o botão principal do mouse sobre a imagem e mova o ponteiro para ver detalhes. Solte para voltar.',
       'doubleTapZoomFactor': 'Ampliação com toque duplo',
       'doubleTapZoomFactorHint': 'A escala parte do tamanho ajustado à tela. Toque duas vezes de novo para voltar a esse tamanho.',
+      'wheelZoomModifier': 'Tecla para ampliar com a roda do mouse',
+      'wheelZoomOff': 'Desativar ampliação com a roda',
       'enableDoubleTapToScaleUp': 'Ativar toque duplo para aumentar a escala',
       'enableTapDragToScaleUp': 'Enable Tap Drag to Scale up',
       'disableGestureWhenScrolling': 'Disable Gesture When Scrolling',

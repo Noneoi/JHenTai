@@ -120,8 +120,7 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
   }
 
   void onPointerScroll(PointerScrollEvent value) {
-    final ctrlPressed = HardwareKeyboard.instance.logicalKeysPressed.any((key) => key == LogicalKeyboardKey.controlLeft || key == LogicalKeyboardKey.controlRight);
-    if (ctrlPressed) {
+    if (readPageLogic.handlesWheelZoom(value)) {
       return;
     }
 

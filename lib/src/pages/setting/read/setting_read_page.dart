@@ -52,6 +52,7 @@ class SettingReadPage extends StatelessWidget {
                   _buildEnableDoubleTapToScaleUp().center(),
                   if (readSetting.enableDoubleTapToScaleUp.value) _buildDoubleTapZoomFactor().center(),
                   _buildEnableTapDragToScaleUp().center(),
+                  if (GetPlatform.isDesktop) _buildWheelZoomModifier().center(),
                   if (GetPlatform.isMacOS)
                     SwitchListTile(
                       title: Text('holdToZoom'.tr),
@@ -271,6 +272,30 @@ class SettingReadPage extends StatelessWidget {
             ],
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildWheelZoomModifier() {
+    String keyLabel(ReaderWheelZoomModifier modifier) => switch (modifier) {
+      ReaderWheelZoomModifier.control => GetPlatform.isMacOS ? '⌃ Control' : 'Ctrl',
+      ReaderWheelZoomModifier.alt => GetPlatform.isMacOS ? '⌥ Option' : 'Alt',
+      ReaderWheelZoomModifier.shift => 'Shift',
+      ReaderWheelZoomModifier.meta => GetPlatform.isMacOS ? '⌘ Command' : (GetPlatform.isWindows ? 'Win' : 'Super'),
+      ReaderWheelZoomModifier.disabled => 'wheelZoomOff'.tr,
+    };
+    return ListTile(
+      title: Text('wheelZoomModifier'.tr),
+      subtitle: DropdownButton<ReaderWheelZoomModifier>(
+        isExpanded: true,
+        value: readSetting.wheelZoomModifier.value,
+        items: [
+          for (final modifier in ReaderWheelZoomModifier.values)
+            DropdownMenuItem(value: modifier, child: Text(keyLabel(modifier))),
+        ],
+        onChanged: (value) {
+          if (value != null) readSetting.saveWheelZoomModifier(value);
+        },
       ),
     );
   }

@@ -89,6 +89,7 @@ abstract class BaseLayout extends StatelessWidget {
       child: ReaderZoomControls(
         doubleTapFactor: readSetting.enableDoubleTapToScaleUp.value ? readSetting.doubleTapZoomFactor.value : null,
         tapDrag: readSetting.enableTapDragToScaleUp.value,
+        handlesWheelZoom: readPageLogic.handlesWheelZoom,
         child: child ?? const SizedBox.shrink(),
       ),
     );

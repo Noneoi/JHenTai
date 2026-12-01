@@ -25,14 +25,13 @@ class VerticalListLayout extends BaseLayout {
       id: logic.verticalLayoutId,
       builder: (_) => PhotoViewGallery.builder(
         backgroundDecoration: const BoxDecoration(),
-        enableCtrlScrollZoom: true,
         scrollDirection: Axis.vertical,
         itemCount: 1,
         builder: (_, __) => zoomPage(
           controller: state.photoViewController,
           child: EHWheelSpeedControllerForReadPage(
             scrollOffsetController: state.scrollOffsetController,
-            stopScrollWhenCtrlPressed: true,
+            ignoreScroll: readPageLogic.handlesWheelZoom,
             onWheelScroll: logic.onWheelScroll,
             child: ScrollablePositionedList.separated(
               physics: const ClampingScrollPhysics(),

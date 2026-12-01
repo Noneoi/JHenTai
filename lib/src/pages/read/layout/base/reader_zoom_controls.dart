@@ -9,10 +9,11 @@ import 'reader_photo_transform.dart';
 /// Uses the fork's combined recognizer so a second tap can still turn into
 /// a one-finger drag. PhotoView continues to handle ordinary pan and pinch.
 class ReaderZoomControls extends StatefulWidget {
-  const ReaderZoomControls({super.key, required this.doubleTapFactor, required this.tapDrag, required this.child});
+  const ReaderZoomControls({super.key, required this.doubleTapFactor, required this.tapDrag, required this.handlesWheelZoom, required this.child});
 
   final double? doubleTapFactor;
   final bool tapDrag;
+  final bool Function(PointerScrollEvent event) handlesWheelZoom;
   final Widget child;
 
   @override
@@ -45,6 +46,20 @@ class _ReaderZoomControlsState extends State<ReaderZoomControls> {
     photo.onZoomUpdate(TapDragZoomUpdateDetails(focalPoint: details.focalPoint, localPoint: photo.viewportPoint(details.focalPoint)));
   }
 
+  void _wheel(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent || !widget.handlesWheelZoom(event)) return;
+    GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+      final photo = _photo;
+      photo.onScaleStart(ScaleStartDetails(focalPoint: event.position));
+      // Keep the original wheel sensitivity. Apply each delta to the last
+      // delivered transform, including multiple wheel ticks within one frame.
+      photo.zoomAt(event.position, photo.scale - event.scrollDelta.dy * 0.05);
+      if (photo.scale == photo.scaleBoundaries.initialScale) {
+        photo.scaleStateController.setInvisibly(PhotoViewScaleState.initial);
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final doubleTap = widget.doubleTapFactor != null;
@@ -52,6 +67,12 @@ class _ReaderZoomControlsState extends State<ReaderZoomControls> {
       fit: StackFit.expand,
       children: [
         widget.child,
+        // A translucent sibling gets first refusal for modified wheel events
+        // while the scrollable and the image menus still receive hit tests.
+        Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerSignal: _wheel,
+        ),
         RawGestureDetector(
           behavior: HitTestBehavior.translucent,
           gestures: {

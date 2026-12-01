@@ -28,6 +28,7 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
   RxBool enableDoubleTapToScaleUp = false.obs;
   static const doubleTapZoomFactors = [1.5, 2.0, 2.5];
   final doubleTapZoomFactor = 2.5.obs;
+  final wheelZoomModifier = ReaderWheelZoomModifier.control.obs;
   final holdToZoom = false.obs;
   RxBool enableTapDragToScaleUp = false.obs;
   RxBool enableBottomMenu = false.obs;
@@ -152,6 +153,7 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
     enableDoubleTapToScaleUp.value = map['enableDoubleTapToScaleUp'] ?? enableDoubleTapToScaleUp.value;
     final factor = map['doubleTapZoomFactor'];
     doubleTapZoomFactor.value = factor is num && doubleTapZoomFactors.contains(factor) ? factor.toDouble() : 2.5;
+    wheelZoomModifier.value = ReaderWheelZoomModifier.values.asNameMap()[map['wheelZoomModifier']] ?? ReaderWheelZoomModifier.control;
     holdToZoom.value = map['holdToZoom'] == true;
     enableTapDragToScaleUp.value = map['enableTapDragToScaleUp'] ?? enableTapDragToScaleUp.value;
     enableBottomMenu.value = map['enableBottomMenu'] ?? enableBottomMenu.value;
@@ -208,6 +210,7 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
       'enablePageTurnAnime': enablePageTurnAnime.value,
       'enableDoubleTapToScaleUp': enableDoubleTapToScaleUp.value,
       'doubleTapZoomFactor': doubleTapZoomFactor.value,
+      'wheelZoomModifier': wheelZoomModifier.value.name,
       'holdToZoom': holdToZoom.value,
       'enableTapDragToScaleUp': enableTapDragToScaleUp.value,
       'enableBottomMenu': enableBottomMenu.value,
@@ -419,6 +422,11 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
     await saveBeanConfig();
   }
 
+  Future<void> saveWheelZoomModifier(ReaderWheelZoomModifier value) async {
+    wheelZoomModifier.value = value;
+    await saveBeanConfig();
+  }
+
   Future<void> saveHoldToZoom(bool value) async {
     holdToZoom.value = value;
     await saveBeanConfig();
@@ -540,6 +548,8 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
 }
 
 enum DeviceDirection { followSystem, landscape, portrait }
+
+enum ReaderWheelZoomModifier { control, alt, shift, meta, disabled }
 
 enum ReaderBackground {
   black(Color(0xFF000000), 'readerBackgroundBlack'),

@@ -641,6 +641,8 @@ class en_US {
       'holdToZoomHint': 'On a horizontal single page, hold the primary mouse button over the image and move to see details. Release to return.',
       'doubleTapZoomFactor': 'Double-tap zoom level',
       'doubleTapZoomFactorHint': 'Relative to the fitted view. Double-tap again to return to fit.',
+      'wheelZoomModifier': 'Hold this key while scrolling to zoom',
+      'wheelZoomOff': 'Turn off wheel zoom',
       'enableDoubleTapToScaleUp': 'Enable Double Tap to Scale up',
       'enableTapDragToScaleUp': 'Enable Tap Drag to Scale up',
       'enableBottomMenu': 'Enable Bottom Menu',

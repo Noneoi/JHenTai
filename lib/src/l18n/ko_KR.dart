@@ -641,6 +641,8 @@ class ko_KR {
       'holdToZoomHint': '가로 한 페이지 보기에서 그림 위에 마우스 기본 버튼을 길게 누르고 움직여 보세요. 버튼을 놓으면 원래 보기로 돌아갑니다.',
       'doubleTapZoomFactor': '두 번 탭할 때의 확대 배율',
       'doubleTapZoomFactorHint': '화면에 맞춘 크기가 기준입니다. 다시 두 번 탭하면 원래 크기로 돌아갑니다.',
+      'wheelZoomModifier': '휠로 확대·축소할 때 누를 키',
+      'wheelZoomOff': '휠 확대·축소 끄기',
       'enableDoubleTapToScaleUp': '두 번 터치해 확대 사용',
       'enableTapDragToScaleUp': 'Enable Tap Drag to Scale up',
       'enableBottomMenu': 'Enable Bottom Menu',

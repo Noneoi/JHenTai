@@ -3,14 +3,19 @@ import 'dart:io';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/l18n/locale_text.dart';
+import 'package:jhentai/src/model/jh_layout.dart';
 import 'package:jhentai/src/model/read_page_info.dart';
 import 'package:jhentai/src/pages/read/layout/base/reader_viewport.dart';
+import 'package:jhentai/src/pages/read/layout/vertical_list/vertical_list_layout_logic.dart';
 import 'package:jhentai/src/pages/read/read_page.dart';
 import 'package:jhentai/src/pages/read/read_page_logic.dart';
+import 'package:jhentai/src/pages/setting/read/setting_read_page.dart';
 import 'package:jhentai/src/setting/read_setting.dart';
+import 'package:jhentai/src/setting/style_setting.dart';
 import 'package:photo_view/src/core/photo_view_core.dart';
 
 import 'fixtures/pump_io.dart';
@@ -93,6 +98,108 @@ void main() {
       final photo = tester.element(find.byType(DecodedReaderImage).hitTestable().first).findAncestorStateOfType<PhotoViewCoreState>()!;
       expect(photo.scale, greaterThan(1.5));
       await tester.pump(const Duration(milliseconds: 350));
+    } finally {
+      await fixture.close(tester);
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
+
+  testWidgets('wheel zoom uses the selected key in the reader and yields to scrolling and pinch', (tester) async {
+    final layout = styleSetting.actualLayout;
+    styleSetting.actualLayout = LayoutMode.desktop;
+    addTearDown(() => styleSetting.actualLayout = layout);
+    try {
+      final reader = await open(tester, ReadDirection.left2rightSinglePage);
+      final visible = find.byType(DecodedReaderImage).hitTestable();
+      PhotoViewCoreState currentPhoto() => tester.element(visible.first).findAncestorStateOfType<PhotoViewCoreState>()!;
+      const point = Offset(270, 160);
+      Future<void> wheel(double dy) async {
+        await tester.sendEventToBinding(PointerScrollEvent(position: point, scrollDelta: Offset(0, dy)));
+        await tester.pumpAndSettle();
+      }
+      final first = currentPhoto();
+      final image = tester.renderObject<RenderBox>(visible.first);
+      final original = image.globalToLocal(point);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await wheel(-5);
+      expect(first.scale, 1.25);
+      await wheel(-5);
+      expect(first.scale, 1.5);
+      expect((image.globalToLocal(point) - original).distance, lessThan(0.01));
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      expect(reader.state.readPageInfo.currentImageIndex, 0);
+
+      // Use the regular 360-pixel settings drawer and switch away from Ctrl.
+      await tester.tapAt(const Offset(320, 260));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('readSetting'.tr));
+      await tester.pumpAndSettle();
+      final enable = find.widgetWithText(SwitchListTile, 'enableDoubleTapToScaleUp'.tr);
+      final settingsList = find.descendant(of: find.byType(SettingReadPage), matching: find.byType(Scrollable)).first;
+      await tester.scrollUntilVisible(enable, 160, scrollable: settingsList);
+      await tester.tap(enable);
+      await tester.pump();
+      final preset = find.widgetWithText(ChoiceChip, '2×');
+      await tester.ensureVisible(preset);
+      await tester.tap(preset);
+      await tester.pump();
+      final select = find.byType(DropdownButton<ReaderWheelZoomModifier>);
+      await tester.scrollUntilVisible(select, 140, scrollable: settingsList);
+      await tester.pumpAndSettle();
+      expect(tester.getSize(select).width, lessThan(360));
+      await tester.tap(select);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('⌥ Option').last);
+      await tester.pumpAndSettle();
+      final restored = ReadSetting()..applyBeanConfig(readSetting.toConfigString());
+      expect(restored.doubleTapZoomFactor.value, 2);
+      expect(restored.wheelZoomModifier.value, ReaderWheelZoomModifier.alt);
+      await tester.tapAt(const Offset(12, 260));
+      await tester.pumpAndSettle();
+      await tester.tapAt(const Offset(320, 260));
+      await tester.pumpAndSettle();
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await wheel(10);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      expect(reader.state.readPageInfo.currentImageIndex, 1);
+      final second = currentPhoto();
+      expect(second.scale, 1);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.altRight);
+      await wheel(-5);
+      expect(second.scale, 1.25);
+      reader.state.focusNode.unfocus();
+      await tester.pump();
+      await wheel(-5);
+      expect(second.scale, 1.25);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.altRight);
+      reader.state.focusNode.requestFocus();
+      readSetting.readDirection.value = ReadDirection.top2bottomList;
+      await tester.pump();
+      await pumpUntil(tester, () => visible.evaluate().isNotEmpty);
+      await tester.pumpAndSettle();
+
+      final list = Get.find<VerticalListLayoutLogic>().state.scrollOffsetController.position;
+      final strip = currentPhoto();
+      final oldOffset = list.pixels;
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+      await wheel(-4);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+      expect(strip.scale, 1.2);
+      expect(list.pixels, oldOffset);
+      await wheel(15);
+      expect(list.pixels, isNot(oldOffset));
+      expect(strip.scale, 1.2);
+
+      readSetting.wheelZoomModifier.value = ReaderWheelZoomModifier.disabled;
+      final pad = await tester.createGesture(kind: PointerDeviceKind.trackpad);
+      await pad.panZoomStart(point);
+      await pad.panZoomUpdate(point, scale: 1.1);
+      await pad.panZoomUpdate(point, scale: 1.45);
+      await pad.panZoomEnd();
+      await tester.pumpAndSettle();
+      expect(strip.scale, greaterThan(1.2));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(tester.takeException(), isNull);
     } finally {
       await fixture.close(tester);
     }

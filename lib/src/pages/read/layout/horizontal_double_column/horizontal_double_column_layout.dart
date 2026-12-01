@@ -28,7 +28,6 @@ class HorizontalDoubleColumnLayout extends BaseLayout {
           if (snapshot.connectionState == ConnectionState.done) {
             return PhotoViewGallery.builder(
               backgroundDecoration: const BoxDecoration(),
-              enableCtrlScrollZoom: true,
               scrollPhysics: const ClampingScrollPhysics(),
               pageController: state.pageController,
               cacheExtent: readPageState.readPageInfo.mode == ReadMode.online

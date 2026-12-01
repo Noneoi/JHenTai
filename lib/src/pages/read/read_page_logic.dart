@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:collection/collection.dart';
 import 'package:dio/dio.dart';
 import 'package:executor/executor.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
@@ -945,6 +946,23 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
       return readSetting.portraitReadDirection.value;
     }
     return readSetting.landscapeReadDirection.value;
+  }
+
+  bool handlesWheelZoom(PointerScrollEvent event) {
+    if (event.scrollDelta.dy == 0 || !state.focusNode.hasPrimaryFocus || !_onlineRouteCurrent || _onlineReaderClosed) {
+      return false;
+    }
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return false;
+    final keys = HardwareKeyboard.instance;
+    final modifier = switch ((keys.isControlPressed, keys.isAltPressed, keys.isShiftPressed, keys.isMetaPressed)) {
+      (true, false, false, false) => ReaderWheelZoomModifier.control,
+      (false, true, false, false) => ReaderWheelZoomModifier.alt,
+      (false, false, true, false) => ReaderWheelZoomModifier.shift,
+      (false, false, false, true) => ReaderWheelZoomModifier.meta,
+      _ => null,
+    };
+    return modifier == readSetting.wheelZoomModifier.value;
   }
 
   void saveReadDirection(ReadDirection value) {
