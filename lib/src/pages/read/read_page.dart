@@ -22,15 +22,22 @@ import 'package:window_manager/window_manager.dart';
 
 import '../../config/ui_config.dart';
 import '../../service/gallery_download/gallery_download_service.dart';
+import '../../service/macos_reader_super_resolution.dart';
 import '../../setting/read_setting.dart';
 import '../../utils/route_util.dart';
 import '../../utils/screen_size_util.dart';
+import '../../utils/toast_util.dart';
 import '../../widget/eh_image.dart';
+import 'reader_canvas.dart';
+import 'reader_copy_pages_dialog.dart';
 import 'reader_shortcuts.dart';
+import 'reader_text_panel.dart';
 import '../../widget/eh_read_page_stack.dart';
 import '../../widget/eh_thumbnail.dart';
 import '../../widget/loading_state_indicator.dart';
 import 'layout/horizontal_double_column/horizontal_double_column_layout.dart';
+import 'layout/base/reader_upscale_image.dart';
+import 'layout/base/reader_original_pages.dart';
 import 'layout/vertical_list/vertical_list_layout.dart';
 
 /// Hosts the read page of one gallery, and replaces it with the one of another gallery when user switches to the previous or next
@@ -61,7 +68,7 @@ class _ReadPageHostState extends State<ReadPage> {
   @override
   Widget build(BuildContext context) {
     if (readPageInfo == null) {
-      return const ColoredBox(color: Colors.black, child: SizedBox.expand());
+      return const ReaderCanvas(child: SizedBox.expand());
     }
 
     return _ReadPageBody(key: ObjectKey(readPageInfo), readPageInfo: readPageInfo!, onSwitchGallery: switchGallery);
@@ -142,7 +149,13 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
           ReadAction.toPrev: logic.toPrev,
           ReadAction.toLeft: logic.toLeft,
           ReadAction.toRight: logic.toRight,
-          ReadAction.back: backRoute,
+          ReadAction.back: () {
+            if (logic.pageText != null) {
+              logic.closePageText();
+            } else {
+              backRoute();
+            }
+          },
           ReadAction.toggleMenu: logic.toggleMenu,
           ReadAction.toggleFirstPageAlone: logic.handleM,
           ReadAction.toggleFullScreen: toggleFullScreen,
@@ -161,7 +174,7 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
                 EHReadPageStack(
                   children: [
                     buildGestureRegion(),
-                    buildLayout(),
+                    ReaderCanvas(child: buildLayout()),
                     GetBuilder<ReadPageLogic>(
                       id: logic.guideOverlayId,
                       builder: (_) => state.showTapZoneGuide
@@ -174,6 +187,18 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
                 buildSwitchGalleryHint(context),
                 buildTopMenu(context),
                 buildBottomMenu(context),
+                if (ReaderOriginalPages.isSupported)
+                  Positioned.fill(
+                    child: GetBuilder<ReadPageLogic>(
+                      id: logic.pageTextId,
+                      builder: (_) {
+                        final session = logic.pageText;
+                        return session == null
+                            ? const SizedBox.shrink()
+                            : ReaderTextPanel(key: ObjectKey(session), session: session, onClose: logic.closePageText);
+                      },
+                    ),
+                  ),
               ],
             ),
           ),
@@ -181,7 +206,7 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
       ),
     );
 
-    if (state.readPageInfo.mode == ReadMode.online) {
+    if (state.readPageInfo.mode == ReadMode.online || ReaderOriginalPages.isSupported) {
       child = PopScope(onPopInvokedWithResult: (didPop, _) {
         if (didPop) {
           logic.closeOnlineReader();
@@ -236,6 +261,13 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
       },
     );
 
+    if (MacosReaderSuperResolution.isSupported) {
+      final layout = child;
+      child = Obx(() => ReaderUpscaleScope(
+            session: logic.configureReaderUpscale(readSetting.autoUpscaleReaderPages.value ? readSetting.readerUpscaleWidthLimit.value : null),
+            child: layout,
+          ));
+    }
     return NotificationListener<ScrollNotification>(
       onNotification: (notification) {
         logic.handleScrollNotification(notification);
@@ -335,7 +367,9 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
                 ),
             child: Container(
               decoration: BoxDecoration(
-                color: UIConfig.readPageRightBottomRegionColor,
+                color: GetPlatform.isMacOS && readSetting.readerBackground.value != ReaderBackground.black
+                    ? Colors.black.withValues(alpha: 0.72)
+                    : UIConfig.readPageRightBottomRegionColor,
                 borderRadius: const BorderRadius.only(topLeft: Radius.circular(8)),
               ),
               alignment: Alignment.center,
@@ -509,18 +543,20 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
                   ),
                 ),
               ),
+              if (MacosReaderSuperResolution.isSupported)
+                Obx(() => IconButton(
+                      tooltip: 'autoUpscaleReaderPages'.tr,
+                      isSelected: readSetting.autoUpscaleReaderPages.value,
+                      icon: const Icon(Icons.auto_awesome_outlined, color: UIConfig.readPageButtonColor),
+                      selectedIcon: Icon(Icons.auto_awesome, color: UIConfig.readPageActiveButtonColor(context)),
+                      onPressed: () => readSetting.saveAutoUpscaleReaderPages(!readSetting.autoUpscaleReaderPages.value),
+                    )),
               if (readSetting.enableBottomMenu.isFalse)
-                ElevatedButton(
-                  child: const Icon(Icons.settings, size: 24, color: UIConfig.readPageButtonColor),
+                IconButton(
+                  tooltip: 'readSetting'.tr,
+                  icon: const Icon(Icons.settings, size: 24, color: UIConfig.readPageButtonColor),
                   onPressed: () => logic.openReadSetting(context),
-                  style: ElevatedButton.styleFrom(
-                    elevation: 0,
-                    padding: const EdgeInsets.all(0),
-                    surfaceTintColor: Colors.transparent,
-                    backgroundColor: Colors.transparent,
-                    shadowColor: Colors.transparent,
-                    minimumSize: const Size(56, 56),
-                  ),
+                  constraints: const BoxConstraints.tightFor(width: 56, height: 56),
                 ),
             ],
           ),
@@ -660,11 +696,51 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
               ),
             ),
             Text(logic.isInRight2LeftDirection ? (state.readPageInfo.currentImageIndex + 1).toString() : state.readPageInfo.pageCount.toString())
-                .marginOnly(right: 36, left: 4),
+                .marginOnly(right: ReaderOriginalPages.isSupported ? 4 : 36, left: 4),
+            if (ReaderOriginalPages.isSupported)
+              ExcludeFocus(
+                excluding: !state.isMenuOpen,
+                child: Shortcuts(
+                  shortcuts: const {
+                    SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
+                    SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
+                  },
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      IconButton(
+                        tooltip: 'readerTextTools'.tr,
+                        icon: const Icon(Icons.text_fields, color: UIConfig.readPageButtonColor),
+                        onPressed: () => logic.openPageText(state.readPageInfo.currentImageIndex),
+                      ),
+                      IconButton(
+                        tooltip: 'readerCopyPages'.tr,
+                        icon: const Icon(Icons.copy_all_outlined, color: UIConfig.readPageButtonColor),
+                        onPressed: _copyPages,
+                      ),
+                    ]),
+                  ),
+                ),
+              ),
           ],
         ),
       ),
     );
+  }
+
+  Future<void> _copyPages() async {
+    final pages = logic.originalPages;
+    final info = state.readPageInfo;
+    final result = await showDialog<ReaderPageCopyResult>(
+      context: context,
+      builder: (_) => ReaderCopyPagesDialog(pages: pages, pageCount: info.pageCount, initialIndex: info.currentImageIndex),
+    );
+    if (mounted && result != null) {
+      final message = result.status == ReaderPageCopyStatus.copied
+          ? 'readerCopyDone'.trParams({'count': '${result.copiedCount}'})
+          : 'readerCopyCancelled'.tr;
+      toast(message, isShort: false);
+    }
   }
 
   Widget _buildBottomAction() {
@@ -705,17 +781,13 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
               },
             ),
           ),
-          GestureDetector(
-            child: AbsorbPointer(
-              child: Material(
-                color: Colors.transparent,
-                child: PopupMenuButton(
-                  icon: const Icon(Icons.settings, color: UIConfig.readPageButtonColor),
-                  itemBuilder: (_) => [],
-                ),
-              ),
+          Material(
+            color: Colors.transparent,
+            child: IconButton(
+              tooltip: 'readSetting'.tr,
+              icon: const Icon(Icons.settings, color: UIConfig.readPageButtonColor),
+              onPressed: () => logic.openReadSetting(context),
             ),
-            onTap: () => logic.openReadSetting(context),
           ),
         ],
       ),

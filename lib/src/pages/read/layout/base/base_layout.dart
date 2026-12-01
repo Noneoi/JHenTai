@@ -7,8 +7,11 @@ import 'package:jhentai/src/setting/read_setting.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
 import '../../../../config/ui_config.dart';
+import '../../../../model/gallery_image.dart';
 import '../../../../network/online_reader_image.dart';
 import '../../../../service/gallery_download/gallery_download_service.dart';
+import '../../../../service/macos_reader_page_files.dart';
+import '../../../../service/macos_reader_super_resolution.dart';
 import '../../../../service/super_resolution_service.dart';
 import '../../../../service/log.dart';
 import '../../../../widget/eh_image.dart';
@@ -16,9 +19,14 @@ import '../../../../widget/icon_text_button.dart';
 import '../../../../widget/loading_state_indicator.dart';
 import '../../read_page_logic.dart';
 import '../../read_page_state.dart';
+import '../../reader_canvas.dart';
 import 'base_layout_logic.dart';
 import 'download_page_placeholder.dart';
 import 'online_reader_body.dart';
+import 'reader_page_frame.dart';
+import 'reader_original_pages.dart';
+import 'reader_page_margins.dart';
+import 'reader_upscale_image.dart';
 import 'reader_viewport.dart';
 
 class ScrollOffsetToScrollController extends ScrollController {
@@ -63,7 +71,7 @@ abstract class BaseLayout extends StatelessWidget {
         );
       }
 
-      return Center(child: Container(color: UIConfig.readPageBackGroundColor));
+      return const SizedBox.expand();
     });
   }
 
@@ -79,14 +87,21 @@ abstract class BaseLayout extends StatelessWidget {
     );
   }
 
-  Widget Function(Widget)? _decodedImageBuilder(int index) {
+  Widget Function(Widget, bool, ReaderDecodedFile?)? _decodedImageBuilder(int index, {GalleryImage? source, OnlineReaderImageLoad? load}) {
     // The first decoded frame still uses the placeholder's dimensions. Measure
     // it only after the new fitted dimensions have reached the image widget.
-    return readPageState.imageContainerSizes[index] == null ? null : _markDecodedImage;
-  }
-
-  static Widget _markDecodedImage(Widget child) {
-    return DecodedReaderImage(child: child);
+    if (readPageState.imageContainerSizes[index] == null) {
+      return null;
+    }
+    return (child, singleFrame, file) {
+      if (!MacosReaderSuperResolution.isSupported || child is! ExtendedRawImage || child.image == null) {
+        return DecodedReaderImage(child: child);
+      }
+      Widget display(RawImage? enhanced) => ReaderPageFrame.display(child, singleFrame: singleFrame, enhanced: enhanced);
+      return source == null || file == null || !singleFrame
+          ? display(null)
+          : ReaderUpscaleImage(index: index, source: source, decoded: file, load: load, original: child, display: display);
+    };
   }
 
   /// online mode: parsing and loading automatically while scrolling
@@ -119,6 +134,7 @@ abstract class BaseLayout extends StatelessWidget {
   /// wait for [readPageLogic] to parse image href in online mode
   Widget _buildParsingHrefsIndicator(BuildContext context, int index) {
     Size placeHolderSize = logic.getPlaceHolderSize(index);
+    final background = ReaderCanvas.backgroundOf(context);
 
     return GestureDetector(
       onTap: () => readPageLogic.beginToParseImageHref(index),
@@ -132,8 +148,9 @@ abstract class BaseLayout extends StatelessWidget {
             children: [
               LoadingStateIndicator(
                 loadingState: readPageState.parseImageHrefsStates[index],
-                idleWidgetBuilder: () => const CircularProgressIndicator(),
-                errorWidgetBuilder: () => const Icon(Icons.warning, color: UIConfig.readPageWarningButtonColor),
+                idleWidgetBuilder: () => CircularProgressIndicator(color: background.indicator),
+                loadingWidgetBuilder: () => UIConfig.loadingAnimation(context, color: background.indicator),
+                errorWidgetBuilder: () => Icon(Icons.warning, color: background.warning),
               ),
               Text(
                 readPageState.parseImageHrefsStates[index] == LoadingState.error ? readPageState.parseImageHrefErrorMsg! : 'parsingPage'.tr,
@@ -149,6 +166,7 @@ abstract class BaseLayout extends StatelessWidget {
   /// wait for [readPageLogic] to parse image url in online mode
   Widget _buildParsingUrlIndicator(BuildContext context, int index) {
     Size placeHolderSize = logic.getPlaceHolderSize(index);
+    final background = ReaderCanvas.backgroundOf(context);
 
     return GestureDetector(
       onTap: () => readPageLogic.beginToParseImageUrl(index, true),
@@ -162,8 +180,9 @@ abstract class BaseLayout extends StatelessWidget {
             children: [
               LoadingStateIndicator(
                 loadingState: readPageState.parseImageUrlStates[index],
-                idleWidgetBuilder: () => const CircularProgressIndicator(),
-                errorWidgetBuilder: () => const Icon(Icons.warning, color: UIConfig.readPageWarningButtonColor),
+                idleWidgetBuilder: () => CircularProgressIndicator(color: background.indicator),
+                loadingWidgetBuilder: () => UIConfig.loadingAnimation(context, color: background.indicator),
+                errorWidgetBuilder: () => Icon(Icons.warning, color: background.warning),
               ),
               Text(
                 readPageState.parseImageUrlStates[index] == LoadingState.error ? readPageState.parseImageUrlErrorMsg[index]! : 'parsingURL'.tr,
@@ -186,28 +205,17 @@ abstract class BaseLayout extends StatelessWidget {
         image: image,
         reader: readPageLogic,
         index: index,
-        builder: (load) => EHImage(
-          onlineReaderLoad: load,
-          galleryImage: image,
-          containerWidth: logic.readPageState.imageContainerSizes[index]?.width ?? logic.getPlaceHolderSize(index).width,
-          containerHeight: logic.readPageState.imageContainerSizes[index]?.height ?? logic.getPlaceHolderSize(index).height,
-          loadingProgressWidgetBuilder: (double progress) => _loadingProgressWidgetBuilder(index, progress),
-          failedWidgetBuilder: (ExtendedImageState state) => _failedWidgetBuilder(index, state),
-          completedWidgetBuilder: (state) => _onImageDecoded(index, state, load: load),
-          decodedImageBuilder: _decodedImageBuilder(index),
-          animateOnlyWhenVisible: true,
-          maxBytes: readSetting.enableMaxImageKilobyte.isTrue ? readSetting.maxImageKilobyte.toInt() * 1024 : null,
-        ),
+        builder: (load) => _buildPageImage(context, index, image, load: load),
       ),
     );
   }
 
   /// loading for online mode
-  Widget _loadingProgressWidgetBuilder(int index, double progress) {
+  Widget _loadingProgressWidgetBuilder(BuildContext context, int index, double progress) {
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        CircularProgressIndicator(value: progress),
+        CircularProgressIndicator(value: progress, color: ReaderCanvas.backgroundOf(context).indicator),
         Text('loading'.tr).marginOnly(top: 8),
         Text((index + 1).toString()).marginOnly(top: 4),
       ],
@@ -215,15 +223,16 @@ abstract class BaseLayout extends StatelessWidget {
   }
 
   /// failed for online mode
-  Widget _failedWidgetBuilder(int index, ExtendedImageState state) {
+  Widget _failedWidgetBuilder(BuildContext context, int index, ExtendedImageState state) {
     log.warning('online image widget build failed', state.lastException);
 
+    final foreground = ReaderCanvas.backgroundOf(context).foreground;
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         IconTextButton(
-          icon: const Icon(Icons.error, color: UIConfig.readPageButtonColor),
-          text: Text('networkError'.tr, style: const TextStyle(color: UIConfig.readPageButtonColor)),
+          icon: Icon(Icons.error, color: foreground),
+          text: Text('networkError'.tr, style: TextStyle(color: foreground)),
           onPressed: () => logic.readPageLogic.reloadImage(index),
         ),
         Text((index + 1).toString()),
@@ -303,20 +312,9 @@ abstract class BaseLayout extends StatelessWidget {
         return GestureDetector(
           onLongPressStart: (details) => logic.showLocalImageContextMenu(index, context, position: details.globalPosition),
           onSecondaryTapDown: (details) => logic.showLocalImageContextMenu(index, context, position: details.globalPosition),
-          child: EHImage(
-            galleryImage: readPageState.images[index]!.copyWith(
-              path: superResolutionService.computeImageOutputRelativePath(readPageState.images[index]!.path!),
-            ),
-            containerWidth: logic.readPageState.imageContainerSizes[index]?.width ?? logic.getPlaceHolderSize(index).width,
-            containerHeight: logic.readPageState.imageContainerSizes[index]?.height ?? logic.getPlaceHolderSize(index).height,
-            clearMemoryCacheWhenDispose: true,
-            loadingWidgetBuilder: () => _loadingWidgetBuilder(context, index),
-            failedWidgetBuilder: (state) => _failedWidgetBuilderForLocalMode(index, state),
-            completedWidgetBuilder: (state) => _onImageDecoded(index, state),
-            decodedImageBuilder: _decodedImageBuilder(index),
-            animateOnlyWhenVisible: true,
-            maxBytes: readSetting.enableMaxImageKilobyte.isTrue ? readSetting.maxImageKilobyte.toInt() * 1024 : null,
-          ),
+          child: _buildPageImage(context, index, readPageState.images[index]!.copyWith(
+            path: superResolutionService.computeImageOutputRelativePath(readPageState.images[index]!.path!),
+          )),
         );
       },
     );
@@ -326,28 +324,62 @@ abstract class BaseLayout extends StatelessWidget {
     return GestureDetector(
       onLongPressStart: (details) => logic.showLocalImageContextMenu(index, context, position: details.globalPosition),
       onSecondaryTapDown: (details) => logic.showLocalImageContextMenu(index, context, position: details.globalPosition),
-      child: EHImage(
-        galleryImage: readPageState.images[index]!,
-        containerWidth: logic.readPageState.imageContainerSizes[index]?.width ?? logic.getPlaceHolderSize(index).width,
-        containerHeight: logic.readPageState.imageContainerSizes[index]?.height ?? logic.getPlaceHolderSize(index).height,
-        clearMemoryCacheWhenDispose: true,
-        pausedWidgetBuilder: () => _localFileStatus(index, paused: true),
-        downloadingWidgetBuilder: () => _localFileStatus(index, paused: false),
-        loadingWidgetBuilder: () => _loadingWidgetBuilder(context, index),
-        failedWidgetBuilder: (state) => _failedWidgetBuilderForLocalMode(index, state),
-        completedWidgetBuilder: (state) => _onImageDecoded(index, state),
-        decodedImageBuilder: _decodedImageBuilder(index),
-        animateOnlyWhenVisible: true,
-        maxBytes: readSetting.enableMaxImageKilobyte.isTrue ? readSetting.maxImageKilobyte.toInt() * 1024 : null,
-      ),
+      child: _buildPageImage(context, index, readPageState.images[index]!),
     );
   }
 
-  Widget _localFileStatus(int index, {required bool paused}) {
+  Widget _buildPageImage(BuildContext context, int index, GalleryImage image, {OnlineReaderImageLoad? load}) {
+    final source = readPageState.images[index]!;
+    final fitted = readPageState.imageContainerSizes[index];
+    Widget build(ReaderMarginCrop? crop, void Function(Object?, Size)? decoded) {
+      final Size container;
+      if (crop == null || fitted == null) {
+        container = fitted ?? logic.getPlaceHolderSize(index);
+      } else {
+        final content = Size(crop.bounds.width * crop.original.width, crop.bounds.height * crop.original.height);
+        container = logic.getImageFittedSize(content, originalSize: crop.original).destination;
+      }
+      return EHImage(
+        onlineReaderLoad: load,
+        galleryImage: image,
+        readerCrop: crop == null ? null : (bounds: crop.bounds, streamKey: crop.streamKey),
+        containerWidth: container.width,
+        containerHeight: container.height,
+        clearMemoryCacheWhenDispose: load == null,
+        loadingProgressWidgetBuilder: load == null ? null : (progress) => _loadingProgressWidgetBuilder(context, index, progress),
+        pausedWidgetBuilder: load == null ? () => _localFileStatus(context, index, paused: true) : null,
+        downloadingWidgetBuilder: load == null ? () => _localFileStatus(context, index, paused: false) : null,
+        loadingWidgetBuilder: load == null ? () => _loadingWidgetBuilder(context, index) : null,
+        failedWidgetBuilder: (state) => load == null ? _failedWidgetBuilderForLocalMode(context, index, state) : _failedWidgetBuilder(context, index, state),
+        completedWidgetBuilder: (state) {
+          final pixels = state.extendedImageInfo?.image;
+          if (decoded != null && pixels != null) {
+            decoded(state.imageStreamKey, Size(pixels.width.toDouble(), pixels.height.toDouble()));
+          }
+          return _onImageDecoded(index, state, load: load);
+        },
+        decodedImageBuilder: _decodedImageBuilder(index, source: load != null || !readPageState.useSuperResolution ? source : null, load: load),
+        animateOnlyWhenVisible: true,
+        maxBytes: readSetting.enableMaxImageKilobyte.isTrue ? readSetting.maxImageKilobyte.toInt() * 1024 : null,
+      );
+    }
+
+    if (!ReaderOriginalPages.isSupported) {
+      return build(null, null);
+    }
+    return Obx(() => ReaderPageMargins(
+          reader: readPageLogic, index: index, source: source, sourcePath: source.path, load: load,
+          enabled: readSetting.trimReaderMargins.value && !readPageLogic.keepPageMargins.contains(index),
+          builder: build,
+        ));
+  }
+
+  Widget _localFileStatus(BuildContext context, int index, {required bool paused}) {
+    final background = ReaderCanvas.backgroundOf(context);
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        if (paused) const Icon(Icons.pause_circle_outline, color: UIConfig.readPageButtonColor) else const CircularProgressIndicator(),
+        if (paused) Icon(Icons.pause_circle_outline, color: background.foreground) else CircularProgressIndicator(color: background.indicator),
         Text((paused ? 'paused' : 'downloading').tr).marginOnly(top: 8),
         Text((index + 1).toString()),
       ],
@@ -359,22 +391,23 @@ abstract class BaseLayout extends StatelessWidget {
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        UIConfig.loadingAnimation(context),
+        UIConfig.loadingAnimation(context, color: ReaderCanvas.backgroundOf(context).indicator),
         Text((index + 1).toString()),
       ],
     );
   }
 
   /// failed for local mode
-  Widget _failedWidgetBuilderForLocalMode(int index, ExtendedImageState state) {
+  Widget _failedWidgetBuilderForLocalMode(BuildContext context, int index, ExtendedImageState state) {
     log.warning('local image widget build failed', state.lastException);
 
+    final background = ReaderCanvas.backgroundOf(context);
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         IconTextButton(
-          icon: const Icon(Icons.sentiment_very_dissatisfied),
-          text: Text('error'.tr, style: const TextStyle(color: UIConfig.readPageButtonColor)),
+          icon: Icon(Icons.sentiment_very_dissatisfied, color: background.indicator),
+          text: Text('error'.tr, style: TextStyle(color: background.foreground)),
           onPressed: state.reLoadImage,
         ),
         Text((index + 1).toString()),

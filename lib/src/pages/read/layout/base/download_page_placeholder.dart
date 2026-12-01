@@ -1,10 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
-import '../../../../config/ui_config.dart';
 import '../../../../service/gallery_download/gallery_download_service.dart';
+import '../../../../setting/read_setting.dart';
 import '../../../../utils/toast_util.dart';
 import '../../read_page_state.dart';
+import '../../reader_canvas.dart';
 
 /// The index is an original image index, including in a two-page spread.
 class DownloadPagePlaceholder extends StatelessWidget {
@@ -16,6 +17,7 @@ class DownloadPagePlaceholder extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final gallery = reader.downloadGallery;
+    final background = ReaderCanvas.backgroundOf(context);
     if (gallery == null || index >= gallery.pageCount) {
       return _content('downloadPageUnavailable'.tr);
     }
@@ -44,17 +46,21 @@ class DownloadPagePlaceholder extends StatelessWidget {
         return _content(
           stage.tr,
           indicator: paused
-              ? const Icon(Icons.pause_circle_outline, color: UIConfig.readPageButtonColor, size: 24)
+              ? Icon(Icons.pause_circle_outline, color: background.foreground, size: 24)
               : transferring
-                  ? _transferProgress(gallery)
-                  : const CircularProgressIndicator(strokeWidth: 2),
+                  ? _transferProgress(gallery, background.indicator)
+                  : CircularProgressIndicator(strokeWidth: 2, color: background.indicator),
           button: GestureDetector(
             // The reader's tap zones also hit-test behind this control.
             // Consume repeated clicks while the button is disabled.
             excludeFromSemantics: true,
             onTap: enabled ? null : () {},
             child: OutlinedButton(
-              style: OutlinedButton.styleFrom(foregroundColor: UIConfig.readPageButtonColor, disabledForegroundColor: Colors.white60),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: background.foreground,
+                disabledForegroundColor: background == ReaderBackground.white ? Colors.black54 : Colors.white60,
+                side: background == ReaderBackground.black ? null : BorderSide(color: background.foreground.withValues(alpha: 0.6)),
+              ),
               onPressed: enabled ? () => _retry(service, gallery) : null,
               child: Text('retryDownloadPage'.tr, semanticsLabel: '$_pageNumber · ${'retryDownloadPage'.tr}'),
             ),
@@ -80,7 +86,7 @@ class DownloadPagePlaceholder extends StatelessWidget {
     );
   }
 
-  Widget _transferProgress(GalleryDownloadInfo gallery) {
+  Widget _transferProgress(GalleryDownloadInfo gallery, Color? color) {
     final speed = gallery.speedComputer;
     double fraction() {
       final total = speed.imageTotalBytes[index];
@@ -92,7 +98,7 @@ class DownloadPagePlaceholder extends StatelessWidget {
       filter: (_) => fraction(),
       builder: (_) {
         final value = fraction();
-        return CircularProgressIndicator(value: value < 0 ? null : value, strokeWidth: 2);
+        return CircularProgressIndicator(value: value < 0 ? null : value, strokeWidth: 2, color: color);
       },
     );
   }

@@ -21,6 +21,9 @@ import 'package:jhentai/src/pages/read/layout/base/online_reader_body.dart';
 import 'package:jhentai/src/pages/read/read_page.dart';
 import 'package:jhentai/src/pages/read/read_page_logic.dart';
 import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
+import 'package:jhentai/src/service/macos_reader_page_files.dart';
+import 'package:jhentai/src/service/macos_reader_super_resolution.dart';
+import 'package:jhentai/src/service/super_resolution_service.dart';
 import 'package:jhentai/src/service/path_service.dart';
 import 'package:jhentai/src/setting/keyboard_shortcut_setting.dart';
 import 'package:jhentai/src/setting/read_setting.dart';
@@ -28,6 +31,7 @@ import 'package:jhentai/src/utils/eh_spider_parser.dart' show HtmlParser;
 import 'package:path/path.dart' as p;
 
 import 'fixtures/pump_io.dart';
+import 'fixtures/reader_file_channel.dart';
 import 'fixtures/reader_image_server.dart';
 import 'fixtures/reader_workflow.dart';
 
@@ -169,6 +173,161 @@ void main() {
     await pumpOperation(tester, request.write(_gray.sublist(0, 8)));
     final progress = find.descendant(of: body(index), matching: find.byType(CircularProgressIndicator, skipOffstage: false), skipOffstage: false);
     await pumpUntil(tester, () => tester.widgetList<CircularProgressIndicator>(progress).any((indicator) => indicator.value == 8 / _gray.length));
+  }
+
+  if (MacosReaderSuperResolution.isSupported) {
+    testReader('automatic page upscaling yields to offline work and keeps the decoded revision on retry', (tester) async {
+      readSetting.readDirection.value = ReadDirection.left2rightSinglePage;
+      readSetting.preloadPageCount.value = 1;
+      final native = _ReaderUpscaler()..install();
+      final enhanced = File(p.join(pathService.tempDir.path, 'result.png'));
+      await tester.runAsync(() => _writePage(enhanced, 2, 2));
+      final url = server.url('/cover.png');
+      final cache = cacheFile(url)..writeAsBytesSync(_blue);
+      await mount(tester, (reader) => reader.state.images[0] = GalleryImage(url: url));
+      final reader = await open(tester, 0);
+      await pumpUntil(tester, () => reader.state.imageContainerSizes[0] != null && reader.state.imageContainerSizes[1] != null);
+      reader.toggleMenu();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Automatic page upscaling'));
+      await pumpUntil(tester, () => native.requests.isNotEmpty);
+      final first = native.requests.single;
+      final release = Completer<void>();
+      final offline = superResolutionService.executor.scheduleTask<void>(0, () => release.future);
+      try {
+        await pumpUntil(tester, () => native.cancelled.contains(first.id));
+        first.ready(enhanced);
+        await tester.pumpAndSettle();
+        expect(native.requests.length, 1);
+        expect(await pixels(tester, 0), [42, 77, 209, 255]);
+        final replacement = File(p.join(pathService.tempDir.path, 'replacement.png'))..writeAsBytesSync(_gray);
+        replacement.renameSync(cache.path);
+      } finally {
+        release.complete();
+        await pumpOperation(tester, offline);
+      }
+      await pumpUntil(tester, () => native.requests.length == 2);
+      final retry = native.requests.last;
+      expect(retry.args, containsPair('path', cache.path));
+      expect(retry.args, containsPair('revision', base64Encode(_blue)));
+      retry.ready(enhanced);
+      await pumpUntil(tester, () => native.requests.length == 3);
+      expect(native.requests.last.args, containsPair('foreground', false));
+      final wrong = find.descendant(of: body(0), matching: find.byWidgetPredicate((w) => w is RawImage && w.image?.width == 2));
+      expect(wrong, findsNothing);
+      expect(await pixels(tester, 0), [42, 77, 209, 255]);
+      expect(cache.readAsBytesSync(), _gray);
+      expect(server.targets, isEmpty);
+      expect(site.calls, isEmpty);
+    });
+
+    testReader('automatic page upscaling uses the loaded body and promotes its cached neighbor, discarding a late reload result', (tester) async {
+      final native = _ReaderUpscaler()..install();
+      final enhanced = File(p.join(pathService.tempDir.path, 'enhanced.png'));
+      await tester.runAsync(() => _writePage(enhanced, 2, 2));
+      readSetting.readDirection.value = ReadDirection.left2rightSinglePage;
+      readSetting.preloadPageCount.value = 1;
+      const live = '/body.png';
+      const neighbor = '/neighbor.png';
+      final neighborFile = cacheFile(server.url(neighbor))..writeAsBytesSync(_gray);
+      await mount(tester, (reader) {
+        reader.state.images[0] = GalleryImage(url: server.url(live), width: 2400);
+        reader.state.images[1] = GalleryImage(url: server.url(neighbor), reloadKey: 'neighbor-node');
+      });
+      final reader = await open(tester, 0);
+      final bodyRequest = await getRequest(tester, live, 1);
+      await pumpOperation(tester, bodyRequest.complete(_blue));
+      expect(await pixels(tester, 0), [42, 77, 209, 255]);
+      await pumpUntil(tester, () => reader.state.imageContainerSizes[0] != null && reader.state.imageContainerSizes[1] != null);
+      expect(native.requests, isEmpty);
+      reader.toggleMenu();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Automatic page upscaling'));
+      await pumpUntil(tester, () => native.requests.isNotEmpty);
+      final first = native.requests.first;
+      expect(first.args, containsPair('path', cacheFile(server.url(live)).path));
+      expect(first.args, containsPair('widthLimit', 720));
+      expect(first.args, containsPair('foreground', true));
+      expect(await pixels(tester, 0), [42, 77, 209, 255]);
+      final originalRect = tester.getRect(find.descendant(of: body(0), matching: find.byType(ExtendedRawImage)));
+      first.ready(enhanced);
+      final derived = find.descendant(of: body(0), matching: find.byWidgetPredicate((w) => w is RawImage && w.image?.width == 2));
+      await pumpUntil(tester, () => derived.evaluate().isNotEmpty && native.requests.length == 2);
+      expect(tester.getRect(derived), originalRect);
+      readSetting.readerImageBrightness.value = 50;
+      await tester.pump();
+      expect(tester.widget<RawImage>(derived).color, Colors.black.withValues(alpha: 0.5));
+      expect(tester.widget<RawImage>(derived).colorBlendMode, BlendMode.srcATop);
+      expect(tester.getRect(derived), originalRect);
+      final prefetched = native.requests[1];
+      expect(prefetched.args, containsPair('foreground', false));
+      expect(prefetched.args, containsPair('path', neighborFile.path));
+      expect(cacheFile(server.url(live)).readAsBytesSync(), _blue);
+      expect(server.targets, [live]);
+      expect(site.calls, isEmpty);
+
+      reader.jump2ImageIndex(1);
+      await pumpUntil(tester, () => native.promoted.contains(prefetched.id));
+      site.url = server.url(neighbor);
+      reader.reloadImage(1);
+      final refresh = await getRequest(tester, neighbor, 1);
+      await pumpOperation(tester, refresh.complete(_blue));
+      await pumpUntil(tester, () => native.requests.where((r) => r.args['path'] == neighborFile.path).length == 2);
+      expect(native.cancelled, contains(prefetched.id));
+      prefetched.ready(enhanced);
+      final replacement = native.requests.lastWhere((r) => r.args['path'] == neighborFile.path);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      await pumpUntil(tester, () => native.cancelled.contains(replacement.id));
+      replacement.ready(enhanced);
+      readSetting.autoUpscaleReaderPages.value = false;
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      expect(await pixels(tester, 1), [42, 77, 209, 255]);
+      expect(neighborFile.readAsBytesSync(), _blue);
+      expect(server.targets, [live, neighbor]);
+      expect(site.calls, [(1, 'neighbor-node', false)]);
+      expect(tester.takeException(), isNull);
+    });
+
+    testReader('automatic page upscaling honors the stored pixel limit and leaves ineligible or failed downloads at their fitted size', (tester) async {
+      final native = _ReaderUpscaler()..install();
+      final page = File(p.join(pathService.tempDir.path, '0.png'));
+      final longPage = File(p.join(pathService.tempDir.path, '1.png'));
+      await tester.runAsync(() async {
+        await _writePage(page, 720, 720);
+        await _writePage(longPage, 72, 360);
+      });
+      for (int index = 2; index < fixture.pageCount; index++) {
+        longPage.copySync(p.join(pathService.tempDir.path, '$index.png'));
+      }
+      final original = page.readAsBytesSync();
+      readSetting.readDirection.value = ReadDirection.right2leftDoubleColumn;
+      readSetting.preloadPageCountLocal.value = 0;
+      readSetting.autoUpscaleReaderPages.value = true;
+      await mount(tester, (_) {});
+      final reader = await open(tester, 0, ReadMode.downloaded);
+      await pumpUntil(tester, () => reader.state.imageContainerSizes[0] != null && reader.state.imageContainerSizes[1] != null);
+      expect(reader.state.visibleImageIndices.value, [0, 1]);
+      final size = reader.state.imageContainerSizes[0];
+      expect(native.requests, isEmpty);
+      await pumpOperation(tester, readSetting.saveReaderUpscaleWidthLimit(1080));
+      await pumpUntil(tester, () => native.requests.isNotEmpty);
+      final call = native.requests.single;
+      expect(call.args, containsPair('path', page.path));
+      expect(call.args, containsPair('widthLimit', 1080));
+      call.reply.complete({'status': 'modelUnavailable'});
+      await tester.pump();
+      final restored = ReadSetting()..applyBeanConfig(readSetting.toConfigString());
+      expect(restored.autoUpscaleReaderPages.value, isTrue);
+      expect(restored.readerUpscaleWidthLimit.value, 1080);
+      expect(reader.state.imageContainerSizes[0], size);
+      expect(reader.state.visibleImageIndices.value, [0, 1]);
+      final displayed = find.byWidgetPredicate((w) => w is ExtendedRawImage && w.image?.width == 720);
+      expect(displayed, findsOneWidget);
+      expect(page.readAsBytesSync(), original);
+      expect(server.targets, isEmpty);
+    });
   }
 
   for (final resized in [false, true]) {
@@ -411,6 +570,64 @@ void main() {
         if (!pending.isCompleted) {
           pending.complete(GalleryImage(url: site.url));
         }
+      }
+    });
+  }
+}
+
+Future<void> _writePage(File file, int width, int height) async {
+  final recorder = ui.PictureRecorder();
+  ui.Canvas(recorder).drawColor(const Color(0xff11aa77), ui.BlendMode.src);
+  final picture = recorder.endRecording();
+  final image = await picture.toImage(width, height);
+  final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+  file.writeAsBytesSync(bytes!.buffer.asUint8List());
+  image.dispose();
+  picture.dispose();
+}
+
+class _UpscaleRequest {
+  _UpscaleRequest(this.id, this.args);
+  final int id;
+  final Map args;
+  final reply = Completer<Map<String, Object>>();
+
+  void ready(File file) => reply.complete({
+        'status': 'ready', 'path': file.path, 'width': 2, 'height': 2,
+        'sourceDigest': 'fixture', 'modelId': 'fixture',
+      });
+}
+
+class _ReaderUpscaler {
+  final requests = <_UpscaleRequest>[];
+  final cancelled = <int>{};
+  final promoted = <int>{};
+
+  void install() {
+    const channel = MethodChannel('jhentai/reader_super_resolution');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(macosReaderPageOperations, readerFileOperation);
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      final args = call.arguments as Map;
+      final id = args['id'] as int;
+      switch (call.method) {
+        case 'cancel':
+          cancelled.add(id);
+          return null;
+        case 'promote':
+          promoted.add(id);
+          return null;
+        default:
+          final request = _UpscaleRequest(id, args);
+          requests.add(request);
+          return request.reply.future;
+      }
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(macosReaderPageOperations, null);
+      messenger.setMockMethodCallHandler(channel, null);
+      for (final request in requests.where((r) => !r.reply.isCompleted)) {
+        request.reply.complete({'status': 'cancelled'});
       }
     });
   }

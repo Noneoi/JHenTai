@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:drift/drift.dart';
+import 'package:flutter/foundation.dart';
 import 'package:get/get_core/src/get_main.dart';
 import 'package:get/get_instance/get_instance.dart';
 import 'package:get/get_state_manager/src/simple/get_controllers.dart';
@@ -40,7 +41,9 @@ class SuperResolutionService extends GetxController with JHLifeCircleBeanErrorCa
   LoadingState downloadState = LoadingState.idle;
   String downloadProgress = '0%';
 
-  EHExecutor executor = EHExecutor(concurrency: 1);
+  final _busy = ValueNotifier(false);
+  ValueListenable<bool> get busy => _busy;
+  late final EHExecutor executor = EHExecutor(onBusyChanged: (busy) => _busy.value = busy);
 
   util.Table<int, SuperResolutionType, SuperResolutionInfo> superResolutionInfoTable = util.Table();
 

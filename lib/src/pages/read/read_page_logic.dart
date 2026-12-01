@@ -14,6 +14,9 @@ import 'package:jhentai/src/extension/dio_exception_extension.dart';
 import 'package:jhentai/src/extension/get_logic_extension.dart';
 import 'package:jhentai/src/model/tap_zone_config.dart';
 import 'package:jhentai/src/pages/read/layout/base/base_layout_logic.dart';
+import 'package:jhentai/src/pages/read/layout/base/reader_original_pages.dart';
+import 'package:jhentai/src/pages/read/layout/base/reader_page_margins.dart';
+import 'package:jhentai/src/pages/read/layout/base/reader_upscale_image.dart';
 import 'package:jhentai/src/pages/read/layout/base/reader_viewport.dart';
 import 'package:jhentai/src/pages/read/layout/horizontal_double_column/horizontal_double_column_layout_logic.dart';
 import 'package:jhentai/src/pages/read/layout/horizontal_list/horizontal_list_layout_logic.dart';
@@ -37,6 +40,7 @@ import '../../network/eh_request.dart';
 import '../../network/online_reader_image.dart';
 import '../../routes/routes.dart';
 import '../../service/local_config_service.dart';
+import '../../service/macos_reader_language.dart';
 import '../../service/log.dart';
 import '../../service/read_progress_service.dart';
 import '../../setting/preference_setting.dart';
@@ -48,6 +52,7 @@ import '../../widget/auto_mode_interval_dialog.dart';
 import '../../widget/eh_image.dart';
 import '../../widget/loading_state_indicator.dart';
 import '../home_page.dart';
+import 'reader_text_session.dart';
 import '../setting/read/setting_read_page.dart';
 import '../setting/read/tap_zone/setting_tap_zone_page.dart';
 import '../setting/keyboard_shortcuts/setting_keyboard_shortcuts_page.dart';
@@ -69,6 +74,7 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   final String sliderId = 'sliderId';
   final String tapZoneId = 'tapZoneId';
   final String guideOverlayId = 'guideOverlayId';
+  final String pageTextId = 'pageTextId';
   final String switchGalleryHintId = 'switchGalleryHintId';
 
   ReadPageState state;
@@ -146,13 +152,64 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   bool _onlineRouteCurrent = true;
   bool _appShowsReader = true;
   bool _onlineReaderClosed = false;
+  ReaderUpscaleSession? _readerUpscale;
+  final keepPageMargins = <int>{}.obs;
+  late final marginQueue = ReaderMarginQueue();
+  ReaderOriginalPages? _originalPages;
+  ReaderTextSession? pageText;
+
+  void openPageText(int index) {
+    if (!MacosReaderLanguage.isSupported || _onlineReaderClosed || !_appShowsReader || index < 0 || index >= state.readPageInfo.pageCount) {
+      return;
+    }
+    final visible = state.visibleImageIndices.value;
+    if (visible.isNotEmpty && !visible.contains(index)) {
+      return;
+    }
+    if (state.isMenuOpen) {
+      toggleMenu();
+    }
+    pageText?.dispose();
+    pageText = ReaderTextSession(originalPages, index);
+    updateSafely([pageTextId]);
+  }
+
+  void closePageText() {
+    final session = pageText;
+    if (session == null) {
+      return;
+    }
+    pageText = null;
+    session.dispose();
+    if (!_onlineReaderClosed) {
+      updateSafely([pageTextId]);
+    }
+  }
+
+  ReaderOriginalPages get originalPages {
+    final reader = state;
+    return _originalPages ??= ReaderOriginalPages(reader, isOpen: () => !_onlineReaderClosed && identical(reader, state));
+  }
+
+  ReaderUpscaleSession? configureReaderUpscale(int? widthLimit) {
+    if (_onlineReaderClosed) {
+      return null;
+    }
+    if (_readerUpscale?.widthLimit != widthLimit) {
+      _readerUpscale?.dispose();
+      _readerUpscale = widthLimit == null
+          ? null
+          : ReaderUpscaleSession(widthLimit, state.visibleImageIndices, originalPages, showing: _appShowsReader && _onlineRouteCurrent);
+    }
+    return _readerUpscale;
+  }
 
   @override
   void onInit() {
     super.onInit();
     _retainedDownload?.retainImages(owner: runtimeType.toString());
+    _appShowsReader = _showsReader(WidgetsBinding.instance.lifecycleState);
     if (state.readPageInfo.mode == ReadMode.online) {
-      _appShowsReader = _showsReader(WidgetsBinding.instance.lifecycleState);
       state.visibleImageIndices.addListener(_syncOnlineViewport);
       _syncOnlineViewport();
     }
@@ -378,29 +435,52 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final visible = _showsReader(state);
-    if (_onlineReaderClosed || this.state.readPageInfo.mode != ReadMode.online || _appShowsReader == visible) {
+    if (_onlineReaderClosed || _appShowsReader == visible) {
       return;
     }
     _appShowsReader = visible;
-    _syncOnlineViewport();
+    if (!visible) {
+      closePageText();
+    }
+    _readerUpscale?.showing = _appShowsReader && _onlineRouteCurrent;
+    if (this.state.readPageInfo.mode == ReadMode.online) {
+      _syncOnlineViewport();
+    }
   }
 
   void setOnlineRouteCurrent(bool current) {
-    if (_onlineRouteCurrent == current || _onlineReaderClosed || state.readPageInfo.mode != ReadMode.online) {
+    if (_onlineRouteCurrent == current || _onlineReaderClosed) {
       return;
     }
     _onlineRouteCurrent = current;
-    _syncOnlineViewport();
+    if (!current) {
+      closePageText();
+    }
+    _readerUpscale?.showing = _appShowsReader && _onlineRouteCurrent;
+    if (state.readPageInfo.mode == ReadMode.online) {
+      _syncOnlineViewport();
+    }
   }
 
   bool isOnlinePageVisible(int index) => !_onlineReaderClosed && _visibleOnlinePages.contains(index);
 
-  OnlineReaderImageLoad attachOnlineBody(int index) {
-    final load = OnlineReaderImageLoad(visible: isOnlinePageVisible(index), refresh: _bodyRefreshes[index]);
+  OnlineReaderImageLoad attachOnlineBody(int index, GalleryImage image) {
+    final refresh = _bodyRefreshes[index];
+    final load = OnlineReaderImageLoad(
+      visible: isOnlinePageVisible(index),
+      refresh: refresh,
+      onCacheReady: ReaderOriginalPages.isSupported
+          ? (url, file, stamp) {
+              if (!_onlineReaderClosed && identical(_bodyRefreshes[index], refresh)) {
+                originalPages.rememberOnline(index, image, url, file, stamp);
+              }
+            }
+          : null,
+    );
     if (_onlineReaderClosed) {
       return load..cancel();
     }
-    if (!_canLoadOnlinePage(index)) {
+    if (!identical(state.images.elementAtOrNull(index), image) || !_canLoadOnlinePage(index)) {
       load.cancel();
     }
     (_onlineBodies[index] ??= {}).add(load);
@@ -473,10 +553,17 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   }
 
   void closeOnlineReader() {
-    if (_onlineReaderClosed || state.readPageInfo.mode != ReadMode.online) {
+    if (_onlineReaderClosed) {
       return;
     }
     _onlineReaderClosed = true;
+    closePageText();
+    _originalPages?.dispose();
+    _readerUpscale?.dispose();
+    _readerUpscale = null;
+    if (state.readPageInfo.mode != ReadMode.online) {
+      return;
+    }
     state.visibleImageIndices.removeListener(_syncOnlineViewport);
     for (final token in [..._hrefParses.values, ..._urlParses.values]) {
       token.cancel();
@@ -692,6 +779,10 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
     }
     _reloadKeys.putIfAbsent(index, () => state.images[index]?.reloadKey);
     _bodyRefreshes[index] = OnlineReaderImageRefresh();
+    if (pageText?.index == index) {
+      closePageText();
+    }
+    _originalPages?.forgetOnline(index);
     _urlParses.remove(index)?.cancel();
     _onlineBodies[index]?.forEach((load) => load.cancel());
     state.images[index] = null;
@@ -895,6 +986,7 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   bool get isInRight2LeftDirection => ReadSetting.isRight2LeftDirection(effectiveReadDirection);
 
   void toggleMenu() {
+    closePageText();
     state.isMenuOpen = !state.isMenuOpen;
     update([topMenuId, bottomMenuId, rightBottomInfoId]);
   }
@@ -978,6 +1070,9 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   }
 
   void handleSlide(double pageNo) {
+    if ((pageNo - 1).toInt() != state.readPageInfo.currentImageIndex) {
+      closePageText();
+    }
     state.readPageInfo.currentImageIndex = (pageNo - 1).toInt();
     update([sliderId, pageNoId]);
   }
@@ -1170,6 +1265,9 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
     }
     final previousAnchor = state.visibleImageIndices.value.firstOrNull;
     state.updateVisibleImageIndices(visible);
+    if (pageText != null && !visible.contains(pageText!.index)) {
+      closePageText();
+    }
     if (visible.isEmpty) {
       return;
     }
@@ -1193,6 +1291,7 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
     }
 
     state.readPageInfo.currentImageIndex = index;
+    closePageText();
     update([sliderId, pageNoId, thumbnailNoId]);
   }
 

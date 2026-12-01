@@ -22,8 +22,8 @@ class PreparedSingleImageSave {
   final String sourcePath;
 }
 
-Future<PreparedSingleImageSave> prepareLocalSingleImageSave(File source, {String? fileNameStem}) {
-  return _prepareImage(source, sourceName: basename(source.path), fileNameStem: fileNameStem);
+Future<PreparedSingleImageSave> prepareLocalSingleImageSave(File source, {String? fileNameStem, String? sourceName}) {
+  return _prepareImage(source, sourceName: sourceName ?? basename(source.path), fileNameStem: fileNameStem);
 }
 
 /// Online files live until the caller finishes using the source, including the save panel.

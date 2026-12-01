@@ -249,11 +249,6 @@ class VerticalListLayoutLogic extends BaseLayoutLogic with ListLayoutLogicMixin 
 
   /// Compute image container size
   @override
-  FittedSizes getImageFittedSize(Size imageSize) {
-    return applyBoxFit(
-      BoxFit.contain,
-      Size(imageSize.width, imageSize.height),
-      Size(readPageState.displayRegionSize.width * readPageLogic.effectiveImageRegionWidthRatio / 100, double.infinity),
-    );
-  }
+  Size getImageLayoutLimit(Size originalSize) =>
+      Size(readPageState.displayRegionSize.width * readPageLogic.effectiveImageRegionWidthRatio / 100, double.infinity);
 }

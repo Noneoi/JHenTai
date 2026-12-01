@@ -7,6 +7,7 @@ import 'package:jhentai/src/model/tap_zone_config.dart';
 import 'package:jhentai/src/service/log.dart';
 
 import '../service/jh_service.dart';
+import '../service/macos_reader_super_resolution.dart';
 
 ReadSetting readSetting = ReadSetting();
 
@@ -15,6 +16,9 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
   RxBool keepScreenAwakeWhenReading = true.obs;
   RxBool enableCustomReadBrightness = false.obs;
   RxInt customBrightness = 50.obs;
+  final readerBackground = ReaderBackground.black.obs;
+  final readerImageBrightness = 100.obs;
+  final trimReaderMargins = false.obs;
   RxInt imageSpace = 6.obs;
   RxBool showThumbnails = true.obs;
   RxBool showScrollBar = true.obs;
@@ -52,6 +56,8 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
           ? false.obs
           : true.obs;
   RxInt maxImageKilobyte = (1024 * 5).obs;
+  final autoUpscaleReaderPages = false.obs;
+  final readerUpscaleWidthLimit = MacosReaderSuperResolution.defaultWidthLimit.obs;
   RxBool autoDetectWebtoon = false.obs;
 
   static bool isListDirection(ReadDirection d) =>
@@ -130,6 +136,10 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
     keepScreenAwakeWhenReading.value = map['keepScreenAwakeWhenReading'] ?? keepScreenAwakeWhenReading.value;
     enableCustomReadBrightness.value = map['enableCustomReadBrightness'] ?? enableCustomReadBrightness.value;
     customBrightness.value = map['customBrightness'] ?? customBrightness.value;
+    readerBackground.value = ReaderBackground.values.asNameMap()[map['readerBackground']] ?? ReaderBackground.black;
+    final brightness = map['readerImageBrightness'];
+    readerImageBrightness.value = brightness is int ? brightness.clamp(0, 100) : 100;
+    trimReaderMargins.value = map['trimReaderMargins'] == true;
     imageSpace.value = map['imageSpace'] ?? imageSpace.value;
     showThumbnails.value = map['showThumbnails'] ?? showThumbnails.value;
     showScrollBar.value = map['showScrollBar'] ?? showScrollBar.value;
@@ -162,6 +172,11 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
     landscapeDisplayFirstPageAlone.value = map['landscapeDisplayFirstPageAlone'] ?? map['displayFirstPageAlone'] ?? landscapeDisplayFirstPageAlone.value;
     enableMaxImageKilobyte.value = map['enableMaxImageKilobyte'] ?? enableMaxImageKilobyte.value;
     maxImageKilobyte.value = map['maxImageKilobyte'] ?? maxImageKilobyte.value;
+    autoUpscaleReaderPages.value = map['autoUpscaleReaderPages'] == true;
+    final widthLimit = map['readerUpscaleWidthLimit'];
+    readerUpscaleWidthLimit.value = widthLimit is int && MacosReaderSuperResolution.widthLimits.contains(widthLimit)
+        ? widthLimit
+        : MacosReaderSuperResolution.defaultWidthLimit;
     enableOrientationSpecificReadDirection.value = map['enableOrientationSpecificReadDirection'] ?? enableOrientationSpecificReadDirection.value;
     autoDetectWebtoon.value = map['autoDetectWebtoon'] ?? autoDetectWebtoon.value;
     /// On first load, migrate existing readDirection to both portrait and landscape
@@ -176,6 +191,9 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
       'keepScreenAwakeWhenReading': keepScreenAwakeWhenReading.value,
       'enableCustomReadBrightness': enableCustomReadBrightness.value,
       'customBrightness': customBrightness.value,
+      'readerBackground': readerBackground.value.name,
+      'readerImageBrightness': readerImageBrightness.value,
+      'trimReaderMargins': trimReaderMargins.value,
       'imageSpace': imageSpace.value,
       'showThumbnails': showThumbnails.value,
       'showScrollBar': showScrollBar.value,
@@ -207,6 +225,8 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
       'landscapeDisplayFirstPageAlone': landscapeDisplayFirstPageAlone.value,
       'enableMaxImageKilobyte': enableMaxImageKilobyte.value,
       'maxImageKilobyte': maxImageKilobyte.value,
+      'autoUpscaleReaderPages': autoUpscaleReaderPages.value,
+      'readerUpscaleWidthLimit': readerUpscaleWidthLimit.value,
       'enableOrientationSpecificReadDirection': enableOrientationSpecificReadDirection.value,
       'autoDetectWebtoon': autoDetectWebtoon.value,
       'portraitReadDirection': portraitReadDirection.value.index,
@@ -241,6 +261,21 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
   Future<void> saveCustomBrightness(int value) async {
     log.debug('saveCustomBrightness:$value');
     customBrightness.value = value;
+    await saveBeanConfig();
+  }
+
+  Future<void> saveReaderBackground(ReaderBackground value) async {
+    readerBackground.value = value;
+    await saveBeanConfig();
+  }
+
+  Future<void> saveReaderImageBrightness(int value) async {
+    readerImageBrightness.value = value.clamp(0, 100);
+    await saveBeanConfig();
+  }
+
+  Future<void> saveTrimReaderMargins(bool value) async {
+    trimReaderMargins.value = value;
     await saveBeanConfig();
   }
 
@@ -449,6 +484,18 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
     await saveBeanConfig();
   }
 
+  Future<void> saveAutoUpscaleReaderPages(bool value) async {
+    autoUpscaleReaderPages.value = value;
+    await saveBeanConfig();
+  }
+
+  Future<void> saveReaderUpscaleWidthLimit(int value) async {
+    if (MacosReaderSuperResolution.widthLimits.contains(value)) {
+      readerUpscaleWidthLimit.value = value;
+      await saveBeanConfig();
+    }
+  }
+
   Future<void> saveEnableOrientationSpecificReadDirection(bool value) async {
     log.debug('saveEnableOrientationSpecificReadDirection:$value');
     enableOrientationSpecificReadDirection.value = value;
@@ -475,6 +522,17 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
 }
 
 enum DeviceDirection { followSystem, landscape, portrait }
+
+enum ReaderBackground {
+  black(Color(0xFF000000), 'readerBackgroundBlack'),
+  white(Color(0xFFFFFFFF), 'readerBackgroundWhite'),
+  darkGray(Color(0xFF303030), 'readerBackgroundDarkGray');
+
+  const ReaderBackground(this.color, this.labelKey);
+
+  final Color color;
+  final String labelKey;
+}
 
 enum ReadDirection {
   top2bottomList,

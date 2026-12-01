@@ -17,8 +17,11 @@ import 'dart:io' as io;
 import 'dart:ui' as ui;
 
 import '../network/online_reader_image.dart';
+import '../pages/read/reader_canvas.dart';
 import '../service/gallery_download/download_path_resolver.dart';
 import '../service/gallery_download/gallery_download_service.dart';
+import '../service/macos_reader_page_files.dart';
+import '../service/macos_reader_super_resolution.dart';
 
 typedef LoadingProgressWidgetBuilder = Widget Function(double);
 typedef FailedWidgetBuilder = Widget Function(ExtendedImageState state);
@@ -48,7 +51,8 @@ class EHImage extends StatefulWidget {
   final PausedWidgetBuilder? pausedWidgetBuilder;
   final LoadingWidgetBuilder? loadingWidgetBuilder;
   final CompletedWidgetBuilder? completedWidgetBuilder;
-  final Widget Function(Widget image)? decodedImageBuilder;
+  final Widget Function(Widget image, bool singleFrame, ReaderDecodedFile? file)? decodedImageBuilder;
+  final ({Rect bounds, Object streamKey})? readerCrop;
   final bool disableAnimation;
 
   /// If true, an animated image only plays its animation while it is visible in
@@ -85,6 +89,7 @@ class EHImage extends StatefulWidget {
     this.loadingWidgetBuilder,
     this.completedWidgetBuilder,
     this.decodedImageBuilder,
+    this.readerCrop,
   }) : super(key: key);
 
   const EHImage.autoLayout({
@@ -112,6 +117,7 @@ class EHImage extends StatefulWidget {
     this.loadingWidgetBuilder,
     this.completedWidgetBuilder,
     this.decodedImageBuilder,
+    this.readerCrop,
   }) : super(key: key);
 
   @override
@@ -252,8 +258,7 @@ class _EHImageState extends State<EHImage> {
           case LoadState.completed:
             state.returnLoadStateChangedWidget = true;
 
-            Widget child = widget.completedWidgetBuilder?.call(state) ?? _buildExtendedRawImage(state);
-            child = widget.decodedImageBuilder?.call(child) ?? child;
+            Widget child = _buildDecodedImage(state);
 
             if (widget.borderRadius != BorderRadius.zero) {
               child = ClipRRect(child: child, borderRadius: widget.borderRadius);
@@ -292,8 +297,8 @@ class _EHImageState extends State<EHImage> {
     final ImageProvider provider;
     if (widget.disableAnimation && isAnimatedFile) {
       provider = _SingleFrameExtendedFileImageProvider(file);
-    } else if (widget.animateOnlyWhenVisible && !widget.disableAnimation && isAnimatedFile) {
-      provider = _GateExtendedFileImageProvider(file, _gate);
+    } else if (widget.animateOnlyWhenVisible && !widget.disableAnimation && (isAnimatedFile || MacosReaderSuperResolution.isSupported)) {
+      provider = _GateExtendedFileImageProvider(file, isAnimatedFile ? _gate : null);
     } else {
       provider = ExtendedFileImageProvider(file);
     }
@@ -320,8 +325,7 @@ class _EHImageState extends State<EHImage> {
           case LoadState.completed:
             state.returnLoadStateChangedWidget = true;
 
-            Widget child = widget.completedWidgetBuilder?.call(state) ?? _buildExtendedRawImage(state);
-            child = widget.decodedImageBuilder?.call(child) ?? child;
+            Widget child = _buildDecodedImage(state);
 
             child = ClipRRect(child: child, borderRadius: widget.borderRadius);
 
@@ -354,20 +358,54 @@ class _EHImageState extends State<EHImage> {
     return cur / (compressed ?? total ?? cur * 100);
   }
 
-  Widget _buildExtendedRawImage(ExtendedImageState state) {
+  Widget _buildDecodedImage(ExtendedImageState state) {
+    Widget decorate(Widget image) {
+      final builder = widget.decodedImageBuilder;
+      if (builder == null) {
+        return image;
+      }
+      final key = state.imageStreamKey;
+      final singleFrame = widget.onlineReaderLoad?.hasSingleFrame ?? (key != null && _singleFrameStreams[key] == true);
+      final file = widget.onlineReaderLoad?.decodedFile ?? (key == null ? null : _decodedFiles[key]);
+      return builder(image, singleFrame, file);
+    }
+
+    final custom = widget.completedWidgetBuilder?.call(state);
+    if (custom != null) {
+      return decorate(custom);
+    }
+    final crop = widget.readerCrop;
+    if (crop != null && identical(crop.streamKey, state.imageStreamKey)) {
+      final frame = state.extendedImageInfo!;
+      final pixels = frame.image;
+      final rect = Rect.fromLTRB(crop.bounds.left * pixels.width, crop.bounds.top * pixels.height,
+          crop.bounds.right * pixels.width, crop.bounds.bottom * pixels.height);
+      return LayoutBuilder(builder: (context, constraints) {
+        final destination = applyBoxFit(BoxFit.contain, rect.size, constraints.biggest).destination;
+        return ReaderCanvas.buildImage(context, (tint) => decorate(ExtendedRawImage(
+              image: pixels, sourceRect: rect, width: destination.width, height: destination.height,
+              fit: BoxFit.fill, scale: frame.scale, color: tint, colorBlendMode: BlendMode.srcATop,
+            )));
+      });
+    }
     FittedSizes fittedSizes = applyBoxFit(
       widget.fit,
       Size(state.extendedImageInfo!.image.width.toDouble(), state.extendedImageInfo!.image.height.toDouble()),
       Size(widget.containerWidth ?? double.infinity, widget.containerHeight ?? double.infinity),
     );
 
-    return ExtendedRawImage(
-      image: state.extendedImageInfo?.image,
-      height: fittedSizes.destination.height == 0 ? null : fittedSizes.destination.height,
-      width: fittedSizes.destination.width == 0 ? null : fittedSizes.destination.width,
-      scale: state.extendedImageInfo?.scale ?? 1.0,
-      fit: widget.fit,
-    );
+    return ReaderCanvas.buildImage(context, (tint) {
+      final image = ExtendedRawImage(
+        image: state.extendedImageInfo?.image,
+        height: fittedSizes.destination.height == 0 ? null : fittedSizes.destination.height,
+        width: fittedSizes.destination.width == 0 ? null : fittedSizes.destination.width,
+        scale: state.extendedImageInfo?.scale ?? 1.0,
+        fit: widget.fit,
+        color: tint,
+        colorBlendMode: BlendMode.srcATop,
+      );
+      return decorate(image);
+    });
   }
 }
 
@@ -523,16 +561,52 @@ class _PausableCodec implements ui.Codec {
   }
 }
 
+// Stream identity survives widget rebuilds, cache hits and resize wrappers.
+final _singleFrameStreams = Expando<bool>();
+final _decodedFiles = Expando<ReaderDecodedFile>();
+
 class _GateExtendedFileImageProvider extends ExtendedFileImageProvider {
   // ignore: prefer_const_constructors_in_immutables
   _GateExtendedFileImageProvider(super.file, this.gate);
 
-  final EHImageAnimationGate gate;
+  final EHImageAnimationGate? gate;
+
+  // Non-gated files share the original cache key with covers and other readers.
+  // A stream warmed by a different provider keeps low sampling if its codec's
+  // frame count is unknown.
+  @override
+  Future<FileImage> obtainKey(ImageConfiguration configuration) =>
+      gate == null ? SynchronousFuture(ExtendedFileImageProvider(file)) : super.obtainKey(configuration);
+
+  @override
+  ImageStreamCompleter loadImage(FileImage key, ImageDecoderCallback decode) {
+    if (!MacosReaderSuperResolution.isSupported) {
+      return super.loadImage(key, decode);
+    }
+    late final ImageStreamCompleter stream;
+    Future<ui.Codec> load() async {
+      final input = await readReaderPageForDecode(file);
+      if (input.bytes.isEmpty) {
+        imageCache.evict(key);
+        throw StateError('Empty image file');
+      }
+      final codec = await instantiateImageCodec(input.bytes, decode);
+      _singleFrameStreams[stream] = codec.frameCount == 1;
+      final stamp = input.stamp;
+      if (stamp != null && codec.frameCount == 1) {
+        _decodedFiles[stream] = (path: file.path, revision: stamp.revision);
+      }
+      return codec;
+    }
+    stream = MultiFrameImageStreamCompleter(codec: load(), scale: key.scale, debugLabel: file.path);
+    return stream;
+  }
 
   @override
   Future<ui.Codec> instantiateImageCodec(Uint8List data, ImageDecoderCallback decode) async {
     final ui.Codec codec = await super.instantiateImageCodec(data, decode);
-    return codec.frameCount > 1 ? _PausableCodec(codec, gate) : codec;
+    final gate = this.gate;
+    return gate != null && codec.frameCount > 1 ? _PausableCodec(codec, gate) : codec;
   }
 }
 
