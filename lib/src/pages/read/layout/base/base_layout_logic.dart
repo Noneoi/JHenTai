@@ -103,7 +103,7 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
   }
 
   @mustCallSuper
-  void jump2ImageIndex(int imageIndex) {
+  FutureOr<void> jump2ImageIndex(int imageIndex) {
     if (imageIndex != readPageState.readPageInfo.currentImageIndex) {
       readPageLogic.closePageText();
     }

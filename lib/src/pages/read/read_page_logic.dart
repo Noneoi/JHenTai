@@ -19,6 +19,7 @@ import 'package:jhentai/src/extension/dio_exception_extension.dart';
 import 'package:jhentai/src/extension/get_logic_extension.dart';
 import 'package:jhentai/src/model/tap_zone_config.dart';
 import 'package:jhentai/src/pages/read/layout/base/base_layout_logic.dart';
+import 'package:jhentai/src/pages/read/layout/base/list_layout_logic_mixin.dart';
 import 'package:jhentai/src/pages/read/layout/base/reader_original_pages.dart';
 import 'package:jhentai/src/pages/read/layout/base/reader_page_margins.dart';
 import 'package:jhentai/src/pages/read/layout/base/reader_upscale_image.dart';
@@ -62,6 +63,13 @@ import 'reader_text_session.dart';
 import '../setting/read/setting_read_page.dart';
 import '../setting/read/tap_zone/setting_tap_zone_page.dart';
 import '../setting/keyboard_shortcuts/setting_keyboard_shortcuts_page.dart';
+
+class _SliderJump {
+  _SliderJump(this.destination);
+
+  int destination;
+  int? paintedReadIndex;
+}
 
 class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   final String pageId = 'pageId';
@@ -484,6 +492,7 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
     }
     _appShowsReader = visible;
     if (!visible) {
+      cancelSlide();
       closePageText();
     }
     _readerUpscale?.showing = _appShowsReader && _onlineRouteCurrent;
@@ -498,6 +507,7 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
     }
     _onlineRouteCurrent = current;
     if (!current) {
+      cancelSlide();
       closePageText();
     }
     _readerUpscale?.showing = _appShowsReader && _onlineRouteCurrent;
@@ -730,6 +740,8 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
       return;
     }
     _onlineReaderClosed = true;
+    _sliderPreview = null;
+    _sliderJump = null;
     closePageText();
     _originalPages?.dispose();
     _readerUpscale?.dispose();
@@ -1194,6 +1206,8 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   }
 
   void onEffectiveSettingChanged() {
+    cancelSlide();
+    interruptSliderJump();
     clearImageContainerSized();
     state.readPageInfo.initialIndex = state.readPageInfo.currentImageIndex;
     _syncDisplayFirstPageAloneToState();
@@ -1299,6 +1313,7 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
     closePageText();
     state.isMenuOpen = !state.isMenuOpen;
     if (!state.isMenuOpen) {
+      cancelSlide();
       resetThumbnailScroll();
       state.focusNode.requestFocus();
     }
@@ -1388,7 +1403,43 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
     layoutLogic.jump2ImageIndex(pageIndex);
   }
 
+  // Keep a continuous thumb position separate from the painted original.
+  // A repaint can report that same original again on every drag frame.
+  double? _sliderPreview;
+  bool _slideCancelled = false;
+  _SliderJump? _sliderJump;
+
+  double get sliderValue => _sliderPreview ?? (_sliderJump?.destination ?? state.readPageInfo.currentImageIndex) + 1.0;
+  bool get isSliderJump => _sliderJump != null;
+
+  void startSlide(double pageNo) {
+    _slideCancelled = false;
+    _sliderPreview = pageNo;
+  }
+
+  void cancelSlide() {
+    if (_sliderPreview == null) {
+      return;
+    }
+    // Slider also calls onChangeEnd when its drag recognizer is cancelled.
+    _slideCancelled = true;
+    _sliderPreview = null;
+    if (WidgetsBinding.instance.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+      updateSafelyInNextFrame([sliderId, pageNoId]);
+    } else {
+      updateSafely([sliderId, pageNoId]);
+    }
+  }
+
   void handleSlide(double pageNo) {
+    if (UIConfig.isMacOS) {
+      if (_slideCancelled || _onlineReaderClosed) {
+        return;
+      }
+      _sliderPreview = pageNo;
+      updateSafely([sliderId, pageNoId]);
+      return;
+    }
     if ((pageNo - 1).toInt() != state.readPageInfo.currentImageIndex) {
       closePageText();
     }
@@ -1397,9 +1448,64 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   }
 
   void handleSlideEnd(double pageNo) {
-    jump2ImageIndex((pageNo - 1).toInt());
-    // The slider may already have set currentImageIndex before the page paints.
-    updateSafely([thumbnailNoId]);
+    final index = (pageNo - 1).toInt();
+    if (!UIConfig.isMacOS) {
+      jump2ImageIndex(index);
+      // The slider may already have set currentImageIndex before the page paints.
+      updateSafely([thumbnailNoId]);
+      return;
+    }
+    if (_sliderPreview == null || _onlineReaderClosed) {
+      return;
+    }
+    _sliderPreview = null;
+    _browsingThumbnails = false;
+    final jump = _sliderJump;
+    if (jump == null) {
+      unawaited(_jumpFromSlider(index));
+    } else {
+      jump.destination = index;
+    }
+    updateSafely([sliderId, pageNoId]);
+  }
+
+  // An indexed scroll can briefly paint both lists. Wait for the final
+  // composition and coalesce further releases until the old list detaches.
+  Future<void> _jumpFromSlider(int target) async {
+    final jump = _sliderJump = _SliderJump(target);
+    try {
+      while (_sliderJump == jump) {
+        final index = jump.destination;
+        await layoutLogic.jump2ImageIndex(index);
+        if (_sliderJump != jump) {
+          return;
+        }
+        await WidgetsBinding.instance.endOfFrame;
+        if (jump.destination == index) {
+          break;
+        }
+      }
+    } finally {
+      if (_sliderJump == jump) {
+        _sliderJump = null;
+        _recordVisiblePages(state.visibleImageIndices.value, jump.paintedReadIndex);
+        updateSafely([sliderId, pageNoId]);
+      }
+    }
+  }
+
+  void interruptSliderJump() {
+    if (_sliderJump != null) {
+      _sliderJump = null;
+      updateSafely([sliderId, pageNoId]);
+    }
+  }
+
+  void followReaderScroll() {
+    if (isSliderJump && isInListReadDirection) {
+      (layoutLogic as ListLayoutLogicMixin).stopSliderTransition();
+    }
+    followReader();
   }
 
   // The list publishes cell edges after layout. Resume only the latest
@@ -1453,6 +1559,8 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   // Only a new action in the reader supersedes browsing the strip.
   // A late body report or a deferred spread jump still belongs to the old turn.
   void followReader([int? target]) {
+    cancelSlide();
+    interruptSliderJump();
     if (!_browsingThumbnails) {
       return;
     }
@@ -1463,7 +1571,7 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   }
 
   void resetThumbnailScroll() {
-    followReader();
+    _browsingThumbnails = false;
     _thumbnailDestination = null;
     _thumbnailLayoutPixels = null;
     _thumbnailScroll = null;
@@ -1781,10 +1889,17 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   }
 
   void _recordVisiblePages(List<int> visible, int? readIndex) {
-    if (isClosed) {
+    if (isClosed || (_onlineReaderClosed && UIConfig.isMacOS)) {
       return;
     }
     state.updateVisibleImageIndices(visible);
+    final jump = _sliderJump;
+    if (jump != null) {
+      // Loading still follows the real viewport. Only the final painted
+      // pages may move the strip or become the saved reading position.
+      jump.paintedReadIndex = readIndex;
+      return;
+    }
     final session = pageText;
     if (session != null) {
       if (_waitingForTextImage && (visible.isEmpty || readIndex == session.index)) {

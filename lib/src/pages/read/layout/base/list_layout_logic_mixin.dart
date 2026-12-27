@@ -80,8 +80,26 @@ mixin ListLayoutLogicMixin on BaseLayoutLogic {
 
   bool isAtBoundary(bool next) => _view(next)?.atBoundary ?? false;
 
+  // Unlike a pointer down, a relative scroll doesn't stop an incoming
+  // indexed list. Cancel that transition at the visible original's offset.
+  void stopSliderTransition() {
+    final position = _position;
+    if (position == null || readPageState.readPageInfo.mode != ReadMode.online) {
+      return;
+    }
+    for (final index in readPageState.visibleImageIndices.value) {
+      final offset = readPageLogic.readerViewport.listOffset(index, position);
+      if (offset != null) {
+        final pixels = position.pixels - offset;
+        state.itemScrollController.jumpTo(index: index);
+        scrollOffsetController.position.jumpTo(pixels);
+        return;
+      }
+    }
+  }
+
   void onWheelScroll(bool next) {
-    readPageLogic.followReader();
+    readPageLogic.followReaderScroll();
     if (isAtBoundary(next)) {
       readPageLogic.handleTurnPageBeyondBoundary(next);
     }
@@ -118,7 +136,7 @@ mixin ListLayoutLogicMixin on BaseLayoutLogic {
     final first = view.items.first;
     final finishLastImage = automatic && first.index == readPageState.readPageInfo.pageCount - 1;
     if (mode == TurnPageMode.screen || (mode == TurnPageMode.adaptive && view.items.length == 1) || finishLastImage) {
-      readPageLogic.followReader();
+      readPageLogic.followReaderScroll();
       final distance = screenDistance(view.position);
       scrollOffsetController.animateScroll(
         offset: next ? distance : -distance,
@@ -134,41 +152,44 @@ mixin ListLayoutLogicMixin on BaseLayoutLogic {
   static const _instant = Duration(milliseconds: 1);
   static const _animated = Duration(milliseconds: 200);
 
-  bool _scrollTo(int index, Duration duration) {
+  Future<void>? _scrollTo(int index, Duration duration) {
     final position = _position;
     if (!_active || index < 0 || index >= readPageState.readPageInfo.pageCount || position == null) {
-      return false;
+      return null;
     }
     final time = duration > Duration.zero ? duration : _instant;
     final visible = readPageState.visibleImageIndices.value;
-    // Online jumps must keep both request owners through the transition.
-    if (readPageState.readPageInfo.mode == ReadMode.online || visible.isEmpty) {
-      state.itemScrollController.scrollTo(index: index, duration: time);
-    } else if (time == _instant && !visible.contains(index)) {
+    final online = readPageState.readPageInfo.mode == ReadMode.online;
+    if (!online && visible.isNotEmpty && time == _instant && !visible.contains(index)) {
       // File pages can replace several cached placeholders at once. Keep
       // the requested page at the origin as the preceding pages change size.
       state.itemScrollController.jumpTo(index: index);
-    } else {
-      final target = position.isScrollingNotifier.value ? null : readPageLogic.readerViewport.listOffset(index, position);
+      return Future.value();
+    }
+    // A nearby slider target can still have the placeholder's published
+    // offset after decoding. Measure the mounted original before animating.
+    if ((!online || readPageLogic.isSliderJump) && visible.isNotEmpty && !position.isScrollingNotifier.value) {
+      final target = readPageLogic.readerViewport.listOffset(index, position);
       if (target != null) {
-        position.animateTo(target.clamp(position.minScrollExtent, position.maxScrollExtent), duration: time, curve: Curves.linear);
-      } else {
-        state.itemScrollController.scrollTo(index: index, duration: time);
+        return position.animateTo(target.clamp(position.minScrollExtent, position.maxScrollExtent), duration: time, curve: Curves.linear);
       }
     }
-    return true;
+    // Distant online jumps must keep both request owners through the transition.
+    return state.itemScrollController.scrollTo(index: index, duration: time);
   }
 
   @override
-  void jump2ImageIndex(int imageIndex) {
-    if (_scrollTo(imageIndex, _instant)) {
+  Future<void>? jump2ImageIndex(int imageIndex) {
+    final done = _scrollTo(imageIndex, _instant);
+    if (done != null) {
       super.jump2ImageIndex(imageIndex);
     }
+    return done;
   }
 
   @override
   void scroll2ImageIndex(int imageIndex, [Duration? duration]) {
-    if (_scrollTo(imageIndex, duration ?? _animated)) {
+    if (_scrollTo(imageIndex, duration ?? _animated) != null) {
       super.scroll2ImageIndex(imageIndex, duration);
     }
   }

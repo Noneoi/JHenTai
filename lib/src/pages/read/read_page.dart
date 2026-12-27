@@ -289,6 +289,17 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
             child: layout,
           ));
     }
+    if (UIConfig.isMacOS) {
+      child = Listener(
+        onPointerDown: (_) => logic.interruptSliderJump(),
+        onPointerPanZoomStart: (_) {
+          if (logic.isSliderJump) {
+            logic.followReaderScroll();
+          }
+        },
+        child: child,
+      );
+    }
     return NotificationListener<ScrollNotification>(
       onNotification: (notification) {
         logic.handleScrollNotification(notification);
@@ -427,7 +438,7 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
   Widget _buildPageNoInfo() {
     return GetBuilder<ReadPageLogic>(
       id: logic.pageNoId,
-      builder: (_) => Text('${state.readPageInfo.currentImageIndex + 1}/${state.readPageInfo.pageCount}'),
+      builder: (_) => Text('${logic.sliderValue.toInt()}/${state.readPageInfo.pageCount}'),
     );
   }
 
@@ -781,6 +792,19 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
     );
   }
 
+  Widget _buildProgressSlider() {
+    final slider = Slider(
+      min: 1,
+      max: state.readPageInfo.pageCount.toDouble(),
+      value: logic.sliderValue,
+      thumbColor: UIConfig.readPageForeGroundColor,
+      onChangeStart: UIConfig.isMacOS ? logic.startSlide : null,
+      onChanged: logic.handleSlide,
+      onChangeEnd: logic.handleSlideEnd,
+    );
+    return UIConfig.isMacOS ? Listener(onPointerCancel: (_) => logic.cancelSlide(), child: slider) : slider;
+  }
+
   Widget _buildSlider() {
     final compact = _compactMenus(context);
     return GetBuilder<ReadPageLogic>(
@@ -791,7 +815,7 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            Text(logic.isInRight2LeftDirection ? state.readPageInfo.pageCount.toString() : (state.readPageInfo.currentImageIndex + 1).toString())
+            Text(logic.isInRight2LeftDirection ? state.readPageInfo.pageCount.toString() : logic.sliderValue.toInt().toString())
                 .marginOnly(left: compact ? 8 : 36, right: 4),
             Expanded(
               child: Column(
@@ -802,21 +826,14 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
                       color: Colors.transparent,
                       child: RotatedBox(
                         quarterTurns: logic.isInRight2LeftDirection ? 2 : 0,
-                        child: Slider(
-                          min: 1,
-                          max: state.readPageInfo.pageCount.toDouble(),
-                          value: state.readPageInfo.currentImageIndex + 1.0,
-                          thumbColor: UIConfig.readPageForeGroundColor,
-                          onChanged: logic.handleSlide,
-                          onChangeEnd: logic.handleSlideEnd,
-                        ),
+                        child: _buildProgressSlider(),
                       ),
                     ),
                   ),
                 ],
               ),
             ),
-            Text(logic.isInRight2LeftDirection ? (state.readPageInfo.currentImageIndex + 1).toString() : state.readPageInfo.pageCount.toString())
+            Text(logic.isInRight2LeftDirection ? logic.sliderValue.toInt().toString() : state.readPageInfo.pageCount.toString())
                 .marginOnly(right: compact ? 8 : ReaderOriginalPages.isSupported ? 4 : 36, left: 4),
             if (!compact && ReaderOriginalPages.isSupported)
               ExcludeFocus(
