@@ -16,7 +16,9 @@ import 'package:system_network_proxy_platform_interface/system_network_proxy_pla
 import 'gallery_selection.dart' show selectionMetadata;
 import 'linked_gallery_pages.dart';
 
-String favoritePageHtml(List<(int, String, String)> rows, {String? prev, String? next, bool published = false, String Function(int index)? tokenAt}) {
+String favoritePageHtml(List<(int, String, String)> rows,
+    {String? prev, String? next, bool published = false, String Function(int index)? tokenAt, int? Function(int index)? folderAt}) {
+  const colors = ['000', 'f00', 'fa0', 'dd0', '080', '9f4', '4bf', '00f', '508', 'e8e'];
   return '''
 <div class="nosel"><div class="fp">Sample folder</div></div>
 <div class="searchnav"><div><select><option selected>${published ? 'Published Time' : 'Favorited Time'}</option></select></div></div>
@@ -25,11 +27,13 @@ ${next == null ? '' : '<a id="unext" href="/favorites.php?next=$next">Next</a>'}
 <table class="itg gltc"><tbody>
 ${rows.indexed.map((entry) {
     final (gid, title, category) = entry.$2;
+    final folder = folderAt?.call(entry.$1);
+    final badge = folder == null ? '' : ' style="border-color:#${colors[folder]};" title="Shelf $folder"';
     return '''
 <tr>
   <td class="gl1c"><div class="cn">$category</div></td>
   <td class="gl2c"><div class="glthumb"><div><img src="https://example.invalid/cover" style="height:10px;width:10px"></div></div>
-    <div><div id="posted_$gid">2024-05-12 12:00</div><div class="ir" style="background-position:-16px -1px"></div></div></td>
+    <div><div id="posted_$gid"$badge>2024-05-12 12:00</div><div class="ir" style="background-position:-16px -1px"></div></div></td>
   <td class="gl3c glname"><a href="https://e-hentai.org/g/$gid/${tokenAt?.call(entry.$1) ?? 'fixture001'}/"><div class="glink">$title</div></a></td>
 </tr>''';
   }).join()}
@@ -41,6 +45,7 @@ class FavoriteBrowseSite {
 
   final HttpServer server;
   final _LoopbackOverrides _transport;
+  set afterSocketOpen(Future<void> Function(Uri, HttpClientRequest)? callback) => _transport.afterSocketOpen = callback;
   final _oldHttp = HttpOverrides.current;
   final _oldProxy = SystemNetworkProxyPlatform.instance;
   final _oldRequest = ehRequest;
@@ -54,15 +59,41 @@ class FavoriteBrowseSite {
   String? popular;
   String? ranklist;
   String Function(GalleryUrl)? detail;
+  FutureOr<String> Function(HttpRequest)? imagePage;
+  FutureOr<String> Function(HttpRequest)? settingsPage;
+  void Function(HttpRequest)? prepareDetailResponse;
   FutureOr<String> Function(HttpRequest)? myTags;
   FutureOr<bool> Function(HttpRequest)? popup;
   FutureOr<bool> Function(HttpRequest, String)? tagSuggestions;
   bool offline = false;
   bool expectSignedIn = true;
+  int expectedMember = 991;
   final requests = <(String, String)>[];
   final queries = <Map<String, String>>[];
   final details = <GalleryUrl>[];
   final metadata = <List<int>>[];
+
+  // Keep the application's initial request object for its one cold start.
+  // This fixture wires the loopback transport only, without supplying any
+  // cache state or changing the production client's activation conditions.
+  static Future<FavoriteBrowseSite> startApplicationClient({bool allowEx = false}) async {
+    final site = FavoriteBrowseSite._(await HttpServer.bind(InternetAddress.loopbackIPv4, 0), allowEx);
+    site.server.listen(site._serve);
+    try {
+      SystemNetworkProxyPlatform.instance = _NoProxy();
+      networkSetting = NetworkSetting()..proxyType.value = JProxyType.direct;
+      userSetting = UserSetting();
+      ehSetting = EHSetting();
+      await userSetting.initBean();
+      await ehSetting.initBean();
+      await HttpOverrides.runWithHttpOverrides(ehRequest.doInitBean, site._transport);
+      HttpOverrides.global = site._transport;
+      return site;
+    } catch (_) {
+      await site.close();
+      rethrow;
+    }
+  }
 
   static Future<FavoriteBrowseSite> start({bool allowEx = false}) async {
     final site = FavoriteBrowseSite._(await HttpServer.bind(InternetAddress.loopbackIPv4, 0), allowEx);
@@ -123,8 +154,14 @@ class FavoriteBrowseSite {
         }));
         return;
       }
+      if (request.uri.path == '/uconfig.php' && settingsPage != null) {
+        expectSync(request.method, 'GET');
+        request.response.headers.contentType = ContentType.html;
+        request.response.write(await settingsPage!(request));
+        return;
+      }
       if (expectSignedIn) {
-        expectSync(request.headers.value(HttpHeaders.cookieHeader), contains('ipb_member_id=991'));
+        expectSync(request.headers.value(HttpHeaders.cookieHeader), contains('ipb_member_id=$expectedMember'));
       } else {
         expectSync(request.cookies.map((cookie) => cookie.name), isNot(contains('ipb_member_id')));
         expectSync(request.cookies.map((cookie) => cookie.name), isNot(contains('ipb_pass_hash')));
@@ -149,10 +186,13 @@ class FavoriteBrowseSite {
         final query = request.uri.queryParameters;
         queries.add(query);
         request.response.write(await (favoritePage?.call(request) ?? reply(query)));
+      } else if (request.uri.path.startsWith('/s/') && imagePage != null) {
+        request.response.write(await imagePage!(request));
       } else {
         expectSync(request.uri.queryParameters, {'p': '0', 'hc': '0'});
         final gallery = GalleryUrl.parse('https://${request.requestedUri.host}${request.uri.path}');
         details.add(gallery);
+        prepareDetailResponse?.call(request);
         request.response.write(detail?.call(gallery) ?? detailPageHtml(gallery, pages: 2));
       }
     } finally {
@@ -192,21 +232,23 @@ class _LoopbackOverrides extends HttpOverrides {
   final int port;
   final bool allowEx;
   final clients = <HttpClient>[];
+  Future<void> Function(Uri, HttpClientRequest)? afterSocketOpen;
 
   @override
   HttpClient createHttpClient(SecurityContext? context) {
     final native = createProxyHttpClient()..findProxy = (_) => 'DIRECT';
     clients.add(native);
-    return _LoopbackClient(native, port, allowEx);
+    return _LoopbackClient(native, this);
   }
 }
 
 class _LoopbackClient implements HttpClient {
-  _LoopbackClient(this.native, this.port, this.allowEx);
+  _LoopbackClient(this.native, this.transport);
 
   final HttpClient native;
-  final int port;
-  final bool allowEx;
+  final _LoopbackOverrides transport;
+  int get port => transport.port;
+  bool get allowEx => transport.allowEx;
 
   @override
   Future<HttpClientRequest> openUrl(String method, Uri url) async {
@@ -215,6 +257,10 @@ class _LoopbackClient implements HttpClient {
     expectSync(url.host, isIn(url.path == '/api.php' ? apiHosts : hosts));
     final request = await native.openUrl(method, Uri.http('127.0.0.1:$port', url.path, url.queryParameters));
     request.headers.set(HttpHeaders.hostHeader, url.host);
+    final gate = transport.afterSocketOpen;
+    if (gate != null) {
+      await gate(url, request);
+    }
     return request;
   }
 

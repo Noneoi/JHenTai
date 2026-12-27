@@ -35,9 +35,22 @@ class _GalleryUpgradeMigrator {
   }
 
   Future<GalleryDownloadInfo?> _loadPreviousGallery(GalleryDownloadInfo gallery) async {
-    final oldGallery = _service.galleries.firstWhereOrNull((candidate) => candidate.galleryUrl == gallery.oldVersionGalleryUrl);
-    await oldGallery?.ensureImagesLoaded();
-    return oldGallery;
+    // All page copies share the source until this work finishes or is cancelled.
+    final work = gallery._downloadWork;
+    if (work == null) {
+      return null;
+    }
+    final source = work.upgradeSource;
+    if (source != null && !_service._taskHasBeenRemoved(source)) {
+      if (source.images == null) {
+        await source.ensureImagesLoaded(retained: true);
+      }
+      return source;
+    }
+    work.releaseUpgradeSource();
+    final previous = work.upgradeSource = _service.galleries.firstWhereOrNull((candidate) => candidate.galleryUrl == gallery.oldVersionGalleryUrl);
+    await previous?.retainImages(owner: 'GalleryUpgrade');
+    return previous;
   }
 
   Future<bool> _copyMatchingImage(

@@ -27,11 +27,17 @@ class FixtureRanklistLogic extends RanklistPageLogic {
   DateTime? get ranklistCooldownUntil => gate?.cooldownUntil;
 
   @override
+  DateTime? get ranklistSiteDeadline => gate?.activeSiteDeadline;
+  @override
+  bool get canRecheckRanklist => gate?.canRecheckNetwork ?? false;
+
+  @override
   Future<RanklistPageInfo> requestRanklistPage(
     RanklistType type,
     int pageIndex, {
     CancelToken? cancelToken,
     bool allowAfterCooldown = false,
+    bool recheckNetwork = false,
     void Function(bool waiting, DateTime? until)? onWaitChanged,
   }) async {
     Future<Response<String>> send() async {
@@ -44,10 +50,22 @@ class FixtureRanklistLogic extends RanklistPageLogic {
       );
     }
 
+    final parser = EHSpiderParser.ranklistParserFor(type.siteParameter, pageIndex);
+    RanklistPageInfo? verified;
     final response = gate == null
         ? await send()
-        : await gate!.request<String>(cancelToken: cancelToken!, send: send, allowAfterCooldown: allowAfterCooldown, onWaitChanged: onWaitChanged);
-    return EHSpiderParser.ranklistParserFor(type.siteParameter, pageIndex)(response.headers, response.data);
+        : await gate!.request<String>(
+            cancelToken: cancelToken!,
+            send: send,
+            allowAfterCooldown: allowAfterCooldown,
+            onWaitChanged: onWaitChanged,
+            validateNetworkRecheck: recheckNetwork
+                ? (reply) async {
+                    verified = parser(reply.headers, reply.data);
+                  }
+                : null,
+          );
+    return verified ?? parser(response.headers, response.data);
   }
 
   // Production parsing, navigation and filtering stay in use. The fixture has no user database.

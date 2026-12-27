@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
+import '../../setting/user_setting.dart';
 import 'ranklist_filter.dart';
 import 'ranklist_page_logic.dart';
 import 'ranklist_timing_dialog.dart';
@@ -108,13 +109,30 @@ class _RanklistFilterBarState extends State<RanklistFilterBar> {
       ),
     );
 
+    final hidden = widget.logic.state.useHiddenTags;
+    final tagSwitch = Obx(() {
+      final signedIn = userSetting.hasLoggedIn();
+      return Tooltip(
+        message: signedIn ? 'rankHiddenScope'.tr : 'needLoginToOperate'.tr,
+        child: TextButton.icon(
+          style: TextButton.styleFrom(visualDensity: VisualDensity.compact, tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+          onPressed: signedIn ? () => widget.logic.toggleHiddenTags(!hidden) : null,
+          icon: Icon(hidden ? Icons.check_box_outlined : Icons.check_box_outline_blank, size: 17),
+          label: Wrap(spacing: 5, children: [
+            Text('rankHiddenTags'.tr),
+            if (hidden) Text('(${widget.logic.state.hiddenTagCount})'),
+          ]),
+        ),
+      );
+    });
+
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           LayoutBuilder(builder: (context, constraints) {
-            if (constraints.maxWidth < MediaQuery.textScalerOf(context).scale(360) + kMinInteractiveDimension) {
+            if (constraints.maxWidth < MediaQuery.textScalerOf(context).scale(266) + kMinInteractiveDimension) {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -130,9 +148,13 @@ class _RanklistFilterBarState extends State<RanklistFilterBar> {
               liveRegion: true,
               child: Text(_errorKey!.tr, style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error)),
             ),
-          Padding(
-            padding: const EdgeInsets.only(top: 4),
-            child: Text('rankFilterScope'.tr, style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+          Wrap(
+            spacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text('rankFilterScope'.tr, style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+              Semantics(checked: hidden, child: tagSwitch),
+            ],
           ),
           if (filters.isNotEmpty)
             Wrap(

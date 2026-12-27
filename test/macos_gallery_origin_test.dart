@@ -18,6 +18,7 @@ import 'package:jhentai/src/pages/details/details_page_logic.dart';
 import 'package:jhentai/src/pages/home_page.dart';
 import 'package:jhentai/src/routes/routes.dart';
 import 'package:jhentai/src/service/archive_download_service.dart';
+import 'package:jhentai/src/service/favorite_write_service.dart';
 import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
 import 'package:jhentai/src/service/local_block_rule_service.dart';
 import 'package:jhentai/src/service/quick_search_service.dart';
@@ -64,10 +65,8 @@ class _Shelves {
     final host = request.requestedUri.host;
     lists.add(host);
     final category = entries[host]!.category;
-    const colors = ['000', 'f00', 'fa0', 'dd0', '080', '9f4', '4bf', '00f', '508', 'e8e'];
-    return favoritePageHtml([(_gid, _title(host), 'Non-H')])
+    return favoritePageHtml([(_gid, _title(host), 'Non-H')], folderAt: (_) => category)
         .replaceFirst(_address(_eh).url, _address(host).url)
-        .replaceFirst('id="posted_$_gid"', 'id="posted_$_gid" style="border-color:#${colors[category]};" title="Shelf $category"')
         .replaceFirst(
             '<div class="fp">Sample folder</div>',
             [
@@ -98,7 +97,11 @@ class _Shelves {
         request.response.statusCode = HttpStatus.serviceUnavailable;
         return false;
       }
-      entries[host] = (category: int.parse(form['favcat']!), note: form['favnote']!);
+      if (form['favcat'] == 'favdel') {
+        entries.remove(host);
+      } else {
+        entries[host] = (category: int.parse(form['favcat']!), note: form['favnote']!);
+      }
       request.response.write('<script>window.close();</script>');
     }
     return false;
@@ -170,6 +173,17 @@ void main() {
         await tester.pump();
       }
 
+      Future<void> changeFromCard(String host, int? folder, {bool stale = false}) async {
+        final action = folder == null ? 'remove-favorite' : 'favorite';
+        await click(find.byKey(ValueKey('gallery-$action-card-0-71'), skipOffstage: false));
+        await click(folder == null ? find.widgetWithText(FilledButton, 'removeFromFavorites'.tr) : find.byKey(ValueKey('favorite-target-$folder')));
+        final result = find.byKey(const ValueKey('favorite-result-0-71'));
+        await pumpUntil(tester, () => result.evaluate().isNotEmpty);
+        expect(find.descendant(of: result, matching: find.textContaining((stale ? 'favoriteSourceFolderChanged' : 'success').tr)), findsOneWidget);
+        await click(find.widgetWithText(TextButton, MaterialLocalizations.of(tester.element(find.byType(AlertDialog))).closeButtonLabel));
+        shelves.expectForms(host, ['GET', if (!stale) ...['POST ${folder ?? 'favdel'}', 'GET']]);
+      }
+
       Future<void> loaded() => pumpUntil(tester, () => DetailsPageLogic.current?.state.loadingState == LoadingState.success);
       Future<void> changed(int count) =>
           pumpUntil(tester, () => shelves.forms.length == count && DetailsPageLogic.current?.state.favoriteState == LoadingState.idle);
@@ -192,6 +206,8 @@ void main() {
         toRoute<void>(Routes.details, arguments: DetailsPageArgument(galleryUrl: _address(host), gallery: cachedListing), offAllBefore: false);
         await tester.pump();
         await loaded();
+        // A cached response may beat the slide-in of the rightmost primary action.
+        await pumpUntil(tester, () => heart.hitTestable().evaluate().length == 1);
       }
 
       try {
@@ -296,14 +312,13 @@ void main() {
         expect(listing.favoriteTagIndex, 6);
         expect(listing.galleryUrl.url, _address(_ex).url);
 
+        if (width > 600) {
+          await changeFromCard(_ex, 8);
+          expect(find.descendant(of: heart, matching: find.text('Shelf 8')), findsOneWidget);
+          expect(mirror.favoriteTagIndex, 2);
+        }
         await back();
-        await click(find.byKey(const ValueKey('gallery-favorite-card-0-71'), skipOffstage: false));
-        await click(find.byKey(const ValueKey('favorite-target-7')));
-        await pumpUntil(
-            tester, () => find.text('favoriteChangeResults'.tr).evaluate().isNotEmpty && find.byType(LinearProgressIndicator).hitTestable().evaluate().isEmpty);
-        expect(find.descendant(of: find.byKey(const ValueKey('favorite-result-0-71')), matching: find.textContaining('success'.tr)), findsOneWidget);
-        await click(find.widgetWithText(TextButton, MaterialLocalizations.of(tester.element(find.byType(AlertDialog))).closeButtonLabel));
-        shelves.expectForms(_ex, ['GET', 'POST 7', 'GET']);
+        await changeFromCard(_ex, 7);
         expect(shelves.entries, {_eh: (category: 2, note: _ehNote), _ex: (category: 7, note: _exNote)});
 
         // A direct EX link has no listing to supply its current folder. Read it only on demand.
@@ -353,6 +368,13 @@ void main() {
         expect(find.descendant(of: heart, matching: find.text('Shelf 2')), findsOneWidget);
         await save();
         expect(await saved(), {_address(_ex).url: _title(_ex), _address(_eh).url: _title(_eh)});
+        if (width > 600) {
+          final source = DetailsPageLogic.current!.state;
+          await changeFromCard(_eh, 6);
+          expect(source.gallery!.favoriteTagIndex, 6);
+          expect(source.galleryDetails!.favoriteTagIndex, 6);
+          expect(find.descendant(of: heart, matching: find.text('Shelf 6')), findsOneWidget);
+        }
         userSetting.defaultFavoriteIndex.value = 4;
         await click(heart);
         await changed(3);
@@ -372,6 +394,109 @@ void main() {
         await back();
         await pumpUntil(tester, () => card(_ex).hitTestable().evaluate().isNotEmpty);
 
+        // A direct, same-site detail explicitly offers to add this gallery.
+        ehSetting.redirect2Eh.value = false;
+        await pumpOperation(tester, ehRequest.removeCacheByGalleryUrlAndPage(_address(_ex).url, 0));
+        if (width > 600) {
+          // The right column was opened directly and shares no row with the listing.
+          await openUrl(_ex);
+          final direct = DetailsPageLogic.current!;
+          expect(direct.state.gallery, isNull);
+          await changeFromCard(_ex, 6);
+          expect(direct.state.galleryDetails!.favoriteTagIndex, 6);
+          expect(find.descendant(of: heart, matching: find.text('Shelf 6')), findsOneWidget);
+
+          final alternate = _address(_ex).copyWith(token: 'fixture002');
+          site.popup = (request) {
+            expectSync(request.uri.queryParameters['t'], alternate.token);
+            expectSync(request.method, 'GET');
+            request.response.write(favoritePopupHtml(alternate, (category: 9, note: 'other edition')));
+            return false;
+          };
+          final other = await pumpOperation(tester, writes.change([alternate], session: writes.currentSession, action: const FavoriteWriteAction.setCategory(9)));
+          expect(other.items.single.isConfirmed, isTrue);
+          site.popup = shelves.popup;
+          expect(direct.displayedFavorite.index, 6);
+          shelves.entries[_ex] = (category: 5, note: _exNote);
+          await changeFromCard(_ex, null, stale: true);
+          expect(direct.displayedFavorite.index, 6);
+          shelves.entries[_ex] = (category: 6, note: _exNote);
+          await changeFromCard(_ex, null);
+          expect(direct.state.galleryDetails!.isFavorite, isFalse);
+          expect(find.descendant(of: heart, matching: find.byIcon(Icons.favorite_border)), findsOneWidget);
+
+          // With the old folder as default, the next click must add, never try to remove again.
+          preferenceSetting.enableDefaultFavorite.value = true;
+          userSetting.defaultFavoriteIndex.value = 6;
+          await click(heart);
+          await changed(3);
+          shelves.expectForms(_ex, ['GET', 'POST 6', 'GET']);
+          expect(shelves.entries[_ex], (category: 6, note: ''));
+          preferenceSetting.enableDefaultFavorite.value = false;
+          await back();
+          expect(direct.isClosed, isTrue);
+        }
+        shelves.entries.remove(_ex);
+        site.detail = (gallery) => '${detailPageHtml(gallery)}<div id="fav"><div class="i"></div><a id="favoritelink">Add to Favorites</a></div>';
+        await openUrl(_ex);
+        final listsBefore = shelves.lists.length;
+        final longName = 'Long folder name with more than one line ' * 4;
+        favoriteSetting.favoriteTagNames[9] = longName;
+        await click(heart);
+        expect(tile(3), findsOneWidget);
+        expect(find.descendant(of: chooser, matching: find.text(longName)), findsOneWidget);
+        expect(tester.widget<EHFavoriteDialog>(chooser).loadFavorite, isNull);
+        shelves.expectForms(_ex, []);
+        await click(find.descendant(of: chooser, matching: find.byIcon(Icons.edit_note)));
+        await tester.enterText(note, _exNote);
+        await click(tile(3));
+        await changed(3);
+        shelves.expectForms(_ex, ['GET', 'POST 3', 'GET']);
+        expect(shelves.lists.length, listsBefore);
+        expect(shelves.entries[_ex], (category: 3, note: _exNote));
+        await back();
+
+        // A second client already added it. Cold statistics are a separate request.
+        shelves.entries[_ex] = (category: 8, note: _exNote);
+        favoriteSetting = FavoriteSetting();
+        await openUrl(_ex);
+        await click(heart);
+        final choices = find.descendant(of: chooser, matching: find.byWidgetPredicate((w) => w is ListTile && w.onTap != null));
+        expect(choices, findsNWidgets(10));
+        await pumpUntil(tester, () => favoriteSetting.inited && tile(3).evaluate().isNotEmpty);
+        expect(shelves.lists.length, listsBefore + 1);
+        await tester.tapAt(const Offset(2, 2));
+        await tester.pumpAndSettle();
+        expect(chooser, findsNothing);
+        shelves.expectForms(_ex, []);
+        await click(heart);
+        await click(tile(6));
+        await pumpUntil(tester, () => DetailsPageLogic.current!.state.favoriteState == LoadingState.error);
+        shelves.expectForms(_ex, ['GET']);
+        expect(shelves.entries[_ex], (category: 8, note: _exNote));
+        await openChooser();
+        expect(tester.widget<ListTile>(tile(8)).selected, isTrue);
+        expect(tester.widget<TextField>(note).controller!.text, _exNote);
+        await click(tile(6));
+        await changed(4);
+        shelves.expectForms(_ex, ['GET', 'GET', 'POST 6', 'GET']);
+        expect(shelves.entries[_ex], (category: 6, note: _exNote));
+        site.favoritePage = (request) => shelves.list(request).replaceFirst('Shelf 6', longName);
+        await pumpOperation(tester, favoriteSetting.fetchDataFromEH());
+        expect(find.descendant(of: heart, matching: find.text(longName)), findsOneWidget);
+        await back();
+
+        // A matching source URL without a favorite control is still inconclusive.
+        site.detail = detailPageHtml;
+        await openUrl(_ex);
+        await openChooser();
+        expect(tester.widget<TextField>(note).controller!.text, _exNote);
+        shelves.expectForms(_ex, ['GET']);
+        await tester.tapAt(const Offset(2, 2));
+        await tester.pumpAndSettle();
+        await back();
+
+        await pumpOperation(tester, ehRequest.removeCacheByGalleryUrlAndPage(_address(_ex).url, 0));
         site.detail = (gallery) => detailPageHtml(gallery.copyWith(token: 'fixture002'));
         toRoute<void>(Routes.details, arguments: DetailsPageArgument(galleryUrl: _address(_ex)), offAllBefore: false);
         await pumpUntil(tester, () => DetailsPageLogic.current?.state.loadingState == LoadingState.error);

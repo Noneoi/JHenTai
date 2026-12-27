@@ -4,6 +4,7 @@ import FlutterMacOS
 @main
 class AppDelegate: FlutterAppDelegate {
   override func applicationWillFinishLaunching(_ notification: Notification) {
+    addApplicationLifecycleDelegate(GalleryLinks.shared)
     GalleryDownloadNotifications.shared.start()
     super.applicationWillFinishLaunching(notification)
   }

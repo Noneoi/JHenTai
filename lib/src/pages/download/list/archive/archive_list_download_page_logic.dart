@@ -66,41 +66,41 @@ class ArchiveListDownloadPageLogic extends GetxController
   }
 
   @override
-  Future<void> doRenameGroup(String oldGroup, String newGroup) async {
+  Future<bool> doRenameGroup(String oldGroup, String newGroup) async {
     await state.displayGroupsCompleter.future;
-
-    state.displayGroups.remove(oldGroup);
-    return super.doRenameGroup(oldGroup, newGroup);
+    final saved = await super.doRenameGroup(oldGroup, newGroup);
+    if (saved && oldGroup != newGroup) {
+      state.displayGroups.remove(oldGroup);
+    }
+    return saved;
   }
 
   @override
   Future<void> handleRemoveItem(ArchiveDownloadedData archive) async {
+    final selected = bindArchiveAction(archive);
+    final remove = archiveDownloadService.prepareArchiveDeletion(archive.gid, displayed: archive);
     bool confirmed = await confirmDestructiveAction(title: 'delete'.tr + '?');
-    if (!confirmed) {
+    final displayed = selected();
+    if (!confirmed || displayed == null) {
       return;
     }
-    state.groupedListController.removeElement(archive).then((_) async {
+    await state.groupedListController.removeElement(displayed);
+    if (selected() != null) {
+      await remove();
       state.selectedGids.remove(archive.gid);
-      await archiveDownloadService.deleteArchive(archive.gid);
-      updateGalleryDownloadBadges();
-    });
-  }
-
-  @override
-  void handleResumeAllTasks() {
-    archiveDownloadService.resumeAllDownloadArchive();
+    }
+    updateSafely([bodyId]);
+    updateGalleryDownloadBadges();
   }
 
   @override
   Future<void> selectAllItem() async {
     await state.displayGroupsCompleter.future;
 
-    List<ArchiveDownloadedData> archives = [];
-    for (String group in state.displayGroups) {
-      archives.addAll(archiveDownloadService.archivesWithGroup(group));
+    final groups = archiveDownloadService.groupArchives();
+    for (final group in state.displayGroups) {
+      state.selectedGids.addAll(groups[group]?.map((archive) => archive.gid) ?? const []);
     }
-
-    multiSelectDownloadPageState.selectedGids.addAll(archives.map((archive) => archive.gid));
     updateSafely(multiSelectDownloadPageState.selectedGids.map((gid) => '$itemCardId::$gid').toList());
   }
 

@@ -66,14 +66,14 @@ class _GalleryMetadataStore {
   }
 
   /// Cancel any pending throttled write and flush the latest state to disk now.
-  Future<void> flush(GalleryDownloadInfo gallery, GalleryDownloadRun run) async {
+  Future<void> flush(GalleryDownloadInfo gallery, GalleryDownloadRun run, {DownloadRestoreFile? source}) async {
     final int gid = gallery.gid;
     if (!identical(_service.galleryDownloadInfos[gid], gallery) || gallery._downloadRun != run) {
       return;
     }
     _metadataSaveTimers.remove(gid)?.cancel();
     _dirty.remove(gid);
-    await _withWrite(gid, () => _write(gallery, run));
+    await _withWrite(gid, () => _write(gallery, run, source: source));
   }
 
   Future<T> _withWrite<T>(int gid, Future<T> Function() write) async {
@@ -188,7 +188,7 @@ class _GalleryMetadataStore {
     }
   }
 
-  Future<void> _write(GalleryDownloadInfo gallery, GalleryDownloadRun run) async {
+  Future<void> _write(GalleryDownloadInfo gallery, GalleryDownloadRun run, {DownloadRestoreFile? source}) async {
     bool isCurrent() => identical(_service.galleryDownloadInfos[gallery.gid], gallery) && gallery._downloadRun == run;
     try {
       if (!isCurrent()) {
@@ -206,9 +206,11 @@ class _GalleryMetadataStore {
         if (!await _hasCurrentDownloadRoot(db, path.normalize(root), allowUnset: true)) {
           return;
         }
-        final staged = await _stageSnapshot(data, root, gallery: gallery);
+        final staged = await _stageSnapshot(data, root, gallery: gallery, source: source);
         try {
-          _publishSnapshot(staged);
+          if (source?.isCurrent != false) {
+            _publishSnapshot(staged);
+          }
         } finally {
           staged.discard();
         }
@@ -223,6 +225,7 @@ class _GalleryMetadataStore {
     String root, {
     GalleryDownloadInfo? gallery,
     GalleryBatchDiskScope? scope,
+    DownloadRestoreFile? source,
   }) async {
     final rows = await GalleryImageDao.selectImagesByGalleryId(data.gid);
     final images = List<Map<String, dynamic>?>.filled(data.pageCount, null);
@@ -235,7 +238,9 @@ class _GalleryMetadataStore {
       }
     }
     final directory = DownloadPathResolver.computeGalleryDownloadAbsolutePath(data);
-    if (!path.equals(root, downloadSetting.downloadPath.value) || scope?._isCurrent == false) {
+    if (!path.equals(root, downloadSetting.downloadPath.value) ||
+        scope?._isCurrent == false ||
+        (source != null && (!path.equals(directory, source.directory) || !source.isCurrent))) {
       throw const _RepairDiskFailure('download folder changed while saving restore metadata');
     }
     final staged = _StagedGalleryImage.open(root, path.join(directory, metadataFileName));
@@ -294,97 +299,88 @@ class _GalleryMetadataStore {
     return _encode(gallery, images);
   }
 
-  /// Parsed metadata for a single gallery's restore. The store has applied
-  /// all compatibility back-fills (missing fields, sanitizedTitle, recomputed
-  /// image paths after download-location change, and the downloaded-status
-  /// sanity check).
-  static ({GalleryDownloadedData gallery, List<GalleryImage?> images})? readForRestore(io.Directory galleryDir) {
-    final Map<String, dynamic>? raw = read(galleryDir);
+  /// Keep page numbers stable across sparse or damaged snapshots. A malformed
+  /// row must neither shift the next page nor be written back as a deletion.
+  static ({GalleryDownloadedData gallery, List<GalleryImage?> images, bool damaged})? readForRestore(DownloadRestoreFile source) {
+    final raw = source.read();
     if (raw == null) {
       return null;
     }
 
-    GalleryDownloadedData gallery = GalleryDownloadedData.fromJson(raw['gallery']);
+    final data = raw['gallery'] as Map<String, dynamic>;
+    data['downloadOriginalImage'] ??= false;
+    data['sortOrder'] ??= 0;
+    data['insertTime'] ??= DateTime.now().toString();
+    data['priority'] ??= GalleryDownloadService.defaultDownloadGalleryPriority;
+    data['groupName'] ??= 'default';
+    data['tags'] ??= '';
+    data.putIfAbsent('tagRefreshTime', () => DateTime.now().toString());
 
-    /// The scanned directory is where the bytes actually live. Old metadata
-    /// has no sanitizedTitle, and metadata produced by an earlier buggy restore
-    /// may contain a title computed with the newer byte-based rule. Reconcile
-    /// both cases to the actual `{gid} - {title}` directory on disk.
-    final String restoredSanitizedTitle = DownloadPathResolver.resolveSanitizedGalleryTitleForRestore(
+    var gallery = GalleryDownloadedData.fromJson(data);
+    if (gallery.gid != source.gid ||
+        !_validGalleryPageCount(gallery.pageCount) ||
+        gallery.downloadStatusIndex < 0 ||
+        gallery.downloadStatusIndex >= DownloadStatus.values.length) {
+      return null;
+    }
+    final title = DownloadPathResolver.resolveSanitizedGalleryTitleForRestore(
       gid: gallery.gid,
       rawTitle: gallery.title,
       persistedSanitizedTitle: gallery.sanitizedTitle,
-      galleryDirectoryPath: galleryDir.path,
+      galleryDirectoryPath: source.directory,
     );
-    if (gallery.sanitizedTitle != restoredSanitizedTitle) {
-      gallery = gallery.copyWith(sanitizedTitle: Value(restoredSanitizedTitle));
-    }
+    gallery = gallery.copyWith(sanitizedTitle: Value(title));
 
-    List<GalleryImage?> images = (jsonDecode(raw['images']) as List).map((_map) => _map == null ? null : GalleryImage.fromJson(_map)).toList();
-
-    /// To deal with changed download location, compute download path again.
-    for (int serialNo = 0; serialNo < images.length; serialNo++) {
-      if (images[serialNo] == null) {
+    final saved = jsonDecode(raw['images'] as String) as List;
+    final images = List<GalleryImage?>.filled(gallery.pageCount, null);
+    var damaged = saved.length > images.length;
+    int downloaded = 0;
+    for (int serial = 0; serial < saved.length && serial < images.length; serial++) {
+      if (saved[serial] == null) {
         continue;
       }
-      final image = images[serialNo]!;
-      if (image.url.isEmpty && image.originalImageUrl == null && image.downloadSourceRevision == null) {
-        images[serialNo] = null;
-        continue;
+      try {
+        final image = GalleryImage.fromJson(saved[serial] as Map<String, dynamic>);
+        if (image.url.isEmpty && image.originalImageUrl == null && image.downloadSourceRevision == null) {
+          continue;
+        }
+        final url = _downloadUrlFor(gallery, image);
+        final relative = DownloadPathResolver.computeImageDownloadRelativePath(
+          gallery,
+          url.isEmpty ? image.originalImageUrl ?? '' : url,
+          serial,
+          storedPath: image.path,
+        );
+        final file = DownloadPathResolver.computeImageDownloadAbsolutePathFromRelativePath(relative);
+        if (!path.equals(path.dirname(file), source.directory) || !_isPageName(path.basename(file), serial)) {
+          throw const FormatException('Invalid restored image path');
+        }
+        final type = io.FileSystemEntity.typeSync(file, followLinks: false);
+        if (type != io.FileSystemEntityType.file && type != io.FileSystemEntityType.notFound) {
+          throw const FormatException('Expected a regular restored image');
+        }
+        image.path = relative;
+        image.imageHash ??= '';
+        images[serial] = image;
+        if (image.downloadStatus == DownloadStatus.downloaded) {
+          downloaded++;
+        }
+      } catch (error, stack) {
+        damaged = true;
+        log.error('Ignoring invalid image at gid ${gallery.gid}, page $serial', error, stack);
       }
-      image.path = DownloadPathResolver.computeImageDownloadRelativePath(gallery, _downloadUrlFor(gallery, image), serialNo, storedPath: image.path);
-      image.imageHash ??= '';
     }
 
-    /// For some reason, downloaded status is not updated correctly, check it again
-    if (gallery.downloadStatusIndex != DownloadStatus.downloaded.index) {
-      int downloadedImageCount = images.fold(0, (total, image) => total + (image?.downloadStatus == DownloadStatus.downloaded ? 1 : 0));
-      if (downloadedImageCount == gallery.pageCount) {
-        gallery = gallery.copyWith(downloadStatusIndex: DownloadStatus.downloaded.index);
-      }
-    }
-
-    return (gallery: gallery, images: images);
-  }
-
-  /// Read + parse the metadata file in [galleryDir]. Returns null if the file
-  /// is missing or unparseable. Compatibility back-fills (for fields added in
-  /// later versions) are applied to the gallery map before returning.
-  static Map<String, dynamic>? read(io.Directory galleryDir) {
-    io.File metadataFile = io.File(path.join(galleryDir.path, metadataFileName));
-    if (!metadataFile.existsSync()) {
+    if (damaged && images.every((image) => image == null)) {
       return null;
     }
-
-    try {
-      Map metadata = jsonDecode(metadataFile.readAsStringSync());
-
-      /// compatible with new field
-      (metadata['gallery'] as Map).putIfAbsent('downloadOriginalImage', () => false);
-      (metadata['gallery'] as Map).putIfAbsent('sortOrder', () => 0);
-      if ((metadata['gallery'] as Map)['insertTime'] == null) {
-        (metadata['gallery'] as Map)['insertTime'] = DateTime.now().toString();
-      }
-      if ((metadata['gallery'] as Map)['priority'] == null) {
-        (metadata['gallery'] as Map)['priority'] = GalleryDownloadService.defaultDownloadGalleryPriority;
-      }
-      if ((metadata['gallery'] as Map)['groupName'] == null) {
-        (metadata['gallery'] as Map)['groupName'] = 'default';
-      }
-      if (metadata['tags'] == null) {
-        (metadata['gallery'] as Map)['tags'] = '';
-      }
-      if (metadata['tagRefreshTime'] == null) {
-        (metadata['gallery'] as Map)['tagRefreshTime'] = DateTime.now().toString();
-      }
-
-      return {
-        'gallery': metadata['gallery'],
-        'images': metadata['images'],
-      };
-    } catch (e, st) {
-      log.error('Read gallery metadata failed: ${metadataFile.path}', e, st);
-      return null;
+    // Never restart interrupted network work during restore. Sparse completed
+    // snapshots with explicit null slots remain eligible for page repair.
+    if (downloaded == gallery.pageCount) {
+      gallery = gallery.copyWith(downloadStatusIndex: DownloadStatus.downloaded.index);
+    } else if (damaged || gallery.downloadStatusIndex == DownloadStatus.downloading.index) {
+      gallery = gallery.copyWith(downloadStatusIndex: DownloadStatus.paused.index);
     }
+    return (gallery: gallery, images: images, damaged: damaged);
   }
 }

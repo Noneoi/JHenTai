@@ -73,14 +73,16 @@ class _EHFavoriteDialogState extends State<EHFavoriteDialog> {
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
                         selected: _original.category == index,
                         selectedTileColor: UIConfig.favoriteDialogTileColor(context),
-                        leading: Text(
+                        title: Text(
                           tagName,
                           style: const TextStyle(fontSize: UIConfig.favoriteDialogLeadingTextSize),
                         ),
-                        trailing: Text(
-                          favoriteSetting.favoriteCounts[index].toString(),
-                          style: TextStyle(fontSize: UIConfig.favoriteDialogTrailingTextSize, color: UIConfig.favoriteDialogCountTextColor(context)),
-                        ),
+                        trailing: favoriteSetting.favoriteCounts[index] < 0
+                            ? null
+                            : Text(
+                                favoriteSetting.favoriteCounts[index].toString(),
+                                style: TextStyle(fontSize: UIConfig.favoriteDialogTrailingTextSize, color: UIConfig.favoriteDialogCountTextColor(context)),
+                              ),
                         onTap: () => _finish(index == _original.category ? const FavoritePopupValue(null, '') : FavoritePopupValue(index, _controller.text)),
                       ),
                     )
@@ -89,10 +91,10 @@ class _EHFavoriteDialogState extends State<EHFavoriteDialog> {
                 ListTile(
                   dense: true,
                   contentPadding: const EdgeInsets.only(left: 12, right: 12),
-                  leading: Row(
+                  title: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      if (preferenceSetting.enableDefaultFavorite.isTrue) Text('asYourDefault'.tr),
+                      if (preferenceSetting.enableDefaultFavorite.isTrue) Flexible(child: Text('asYourDefault'.tr)),
                       if (preferenceSetting.enableDefaultFavorite.isTrue) Checkbox(value: remember, onChanged: (value) => setState(() => remember = value!)),
                     ],
                   ),

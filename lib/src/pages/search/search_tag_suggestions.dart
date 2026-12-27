@@ -51,6 +51,15 @@ typedef _Input = ({String text, String query, int replaceEnd, _SiteTerm? term});
 typedef _Session = ({EHRequest request, SearchResumeSite site, int siteRevision, int accountRevision});
 typedef _SiteLookup = ({_Session session, String query});
 
+// Keep the canonical namespace with the result for preference changes. A simple
+// value type also avoids rechecking nested match records as the map grows.
+class _LocalSuggestion {
+  const _LocalSuggestion(this.namespace, this.match);
+
+  final String namespace;
+  final TagAutoCompletionMatch match;
+}
+
 /// Owns a single Mac suggestion surface. The owner clears it when the
 /// surface ceases to represent the current editing session.
 class MacosTagSuggestionsController extends ChangeNotifier {
@@ -95,8 +104,8 @@ class MacosTagSuggestionsController extends ChangeNotifier {
   int _inputRevision = 0;
   bool _disposed = false;
 
-  final _local = <SearchTagIdentity, TagAutoCompletionMatch>{};
-  Iterable<MapEntry<SearchTagIdentity, TagAutoCompletionMatch>> _rankedLocal = const [];
+  final _local = <SearchTagIdentity, _LocalSuggestion>{};
+  Iterable<_LocalSuggestion> _rankedLocal = const [];
   List<TagAutoCompletionMatch> _site = const [];
   late int _visibleLocalLimit;
   List<SearchTagSuggestion> _matches = const [];
@@ -253,8 +262,9 @@ class MacosTagSuggestionsController extends ChangeNotifier {
           continue;
         }
         final current = _local[identity];
-        if (current == null || (!_hasTranslation(current.tagData) && _hasTranslation(candidate.tagData))) {
-          _local[identity] = candidate.searchText == input.text ? candidate : _withInputSpan(candidate, input);
+        if (current == null || (!_hasTranslation(current.match.tagData) && _hasTranslation(candidate.tagData))) {
+          final match = candidate.searchText == input.text ? candidate : _withInputSpan(candidate, input);
+          _local[identity] = _LocalSuggestion(identity.namespace, match);
         }
       }
       _rankLocalMatches();
@@ -344,13 +354,13 @@ class MacosTagSuggestionsController extends ChangeNotifier {
   }
 
   void _rankLocalMatches() {
-    _rankedLocal = _prioritize(_local.entries, (entry) => entry.key.namespace);
+    _rankedLocal = _prioritize(_local.values, (row) => row.namespace);
     _publishMatches();
   }
 
   void _publishMatches() {
     final visible = <SearchTagSuggestion>[
-      for (final entry in _rankedLocal.take(_visibleLocalLimit)) (match: entry.value, source: TagSuggestionSource.local),
+      for (final row in _rankedLocal.take(_visibleLocalLimit)) (match: row.match, source: TagSuggestionSource.local),
       for (final match in _site) (match: match, source: TagSuggestionSource.site),
     ];
     _matches = List.unmodifiable(_prioritize<SearchTagSuggestion>(visible, (row) => row.match.tagData.searchIdentity?.namespace));

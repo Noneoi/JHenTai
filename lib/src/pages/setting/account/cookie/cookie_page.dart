@@ -29,9 +29,17 @@ class CookiePage extends StatefulWidget {
   State<CookiePage> createState() => _CookiePageState();
 }
 
-class _CookiePageState extends State<CookiePage> {
+class _CookiePageState extends State<CookiePage> with SafeSetStateMixin {
   Dio? _dio;
+  CancelToken? _refreshToken;
   LoadingState _refreshIgneousState = LoadingState.idle;
+
+  @override
+  void dispose() {
+    _refreshToken?.cancel();
+    _dio?.close(force: true);
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -92,13 +100,19 @@ class _CookiePageState extends State<CookiePage> {
   }
 
   Future<void> _refreshIgneousCookie() async {
-    if (!userSetting.hasLoggedIn()) {
+    if (!mounted || !userSetting.hasLoggedIn()) {
       return;
     }
 
+    final requests = ehRequest;
+    if (requests.accountInvalid) {
+      toast('favoriteSourceChanged'.tr);
+      return;
+    }
+    var current = requests.captureSession();
     await _initDio();
 
-    if (_refreshIgneousState == LoadingState.loading) {
+    if (!mounted || !current() || !userSetting.hasLoggedIn() || _refreshIgneousState == LoadingState.loading) {
       return;
     }
 
@@ -107,78 +121,59 @@ class _CookiePageState extends State<CookiePage> {
     });
 
     try {
-      Response response = await _dio!.request(
+      final account = userSetting.ipbMemberId.value;
+      final session = userSetting.ipbPassHash.value;
+      final response = await _dio!.request(
         EHConsts.EXIndex,
+        cancelToken: _refreshToken = CancelToken(),
         options: Options(headers: {
           'cookie': CookieUtil.parse2String(
             [
-              Cookie('ipb_member_id', userSetting.ipbMemberId.value.toString()),
-              Cookie('ipb_pass_hash', userSetting.ipbPassHash.value!),
+              Cookie('ipb_member_id', account.toString()),
+              Cookie('ipb_pass_hash', session!),
             ],
           )
         }),
       );
 
-      log.info('Refresh igneous cookie, set-cookie: ${response.headers.value('set-cookie')}');
+      log.info('Cookie refresh returned HTTP ${response.statusCode}');
 
-      List<String>? cookiePairs = response.headers.value('set-cookie')?.split(';');
-      if (cookiePairs == null) {
-        snack('refreshIgneousFailed'.tr, 'Sad panda');
-        setStateSafely(() {
-          _refreshIgneousState = LoadingState.error;
-        });
+      if (!mounted || !current() || account != userSetting.ipbMemberId.value || session != userSetting.ipbPassHash.value) {
+        setStateSafely(() => _refreshIgneousState = LoadingState.idle);
         return;
       }
-
-      for (String cookiePair in cookiePairs) {
-        String name = cookiePair.split('=')[0];
-        String value = cookiePair.split('=')[1];
-        if (name != EHConsts.igneousCookieName) {
-          continue;
-        }
-
-        if (value == 'mystery') {
-          snack('refreshIgneousFailed'.tr, 'Sad panda');
-          setStateSafely(() {
-            _refreshIgneousState = LoadingState.error;
-          });
-          return;
-        }
-
-        ehRequest.storeEHCookies([Cookie(name, value)]);
+      final saved = await CookieUtil.saveRefreshedIgneous(response.headers[HttpHeaders.setCookieHeader], (cookies) {
+        return requests.saveRefreshedAccess(cookies, () => mounted && current() && _refreshToken?.isCancelled != true,
+            () => current = requests.captureSession());
+      });
+      if (!mounted || !current()) {
+        setStateSafely(() => _refreshIgneousState = LoadingState.idle);
+        return;
+      }
+      if (saved) {
         toast('success'.tr);
-        setStateSafely(() {
-          _refreshIgneousState = LoadingState.success;
-        });
+      } else {
+        snack('refreshIgneousFailed'.tr, 'Sad panda');
+      }
+      setStateSafely(() => _refreshIgneousState = saved ? LoadingState.success : LoadingState.error);
+    } catch (e, stack) {
+      if (!mounted) {
         return;
       }
-
-      snack('refreshIgneousFailed'.tr, 'Sad panda');
-      setStateSafely(() {
-        _refreshIgneousState = LoadingState.error;
-      });
-      return;
-    } on DioException catch (e) {
-      log.error('Refresh igneous failed: ${e.errorMsg}');
-      snack('refreshIgneousFailed'.tr, e.errorMsg ?? '');
-      setStateSafely(() {
-        _refreshIgneousState = LoadingState.error;
-      });
-      return;
-    } on EHSiteException catch (e) {
-      log.error('Refresh igneous failed: ${e.message}');
-      snack('refreshIgneousFailed'.tr, e.message);
-      setStateSafely(() {
-        _refreshIgneousState = LoadingState.error;
-      });
-      return;
-    } catch (e, s) {
-      log.error('Refresh igneous failed: $e');
-      snack('refreshIgneousFailed'.tr, e.toString());
-      setStateSafely(() {
-        _refreshIgneousState = LoadingState.error;
-      });
-      return;
+      if (!current()) {
+        setStateSafely(() => _refreshIgneousState = LoadingState.idle);
+        return;
+      }
+      log.error('Cookie refresh failed', e.runtimeType, stack);
+      final message = switch (e) {
+        DioException e => e.errorMsg ?? '',
+        EHSiteException e => e.message,
+        _ => 'operationFailed'.tr,
+      };
+      snack('refreshIgneousFailed'.tr, message);
+      setStateSafely(() => _refreshIgneousState = LoadingState.error);
+    } finally {
+      _refreshToken = null;
     }
   }
 

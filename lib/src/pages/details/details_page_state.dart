@@ -6,6 +6,7 @@ import 'package:jhentai/src/widget/loading_state_indicator.dart';
 
 import '../../model/gallery_metadata.dart';
 import '../../model/thumbnail_group.dart';
+import 'details_tags.dart';
 
 class DetailsPageState with Scroll2TopStateMixin {
   /// Address selected by the reader, including the site that owns its favorite.
@@ -20,6 +21,7 @@ class DetailsPageState with Scroll2TopStateMixin {
   Gallery? gallery;
 
   GalleryDetail? galleryDetails;
+  DetailsTagSelection? tagSelection;
 
   /// used for rating
   String? apikey;
@@ -46,4 +48,30 @@ class DetailsPageState with Scroll2TopStateMixin {
   LoadingState ratingState = LoadingState.idle;
 
   String? errorMessage;
+
+  /// Reuse completed responses across a Mac layout change. In-flight work
+  /// belongs to the old route, including any pending writes or reader opens.
+  void restoreBook(DetailsPageState previous) {
+    if (previous.loadingState == LoadingState.loading && previous.galleryDetails == null) {
+      return;
+    }
+    galleryDetails = previous.galleryDetails;
+    tagSelection = previous.tagSelection;
+    contentUrl = previous.contentUrl;
+    apikey = previous.apikey;
+    galleryMetadata = previous.galleryMetadata;
+    copyRighter = previous.copyRighter;
+    // An in-progress refresh does not invalidate the last usable response.
+    loadingState = previous.loadingState == LoadingState.loading ? LoadingState.success : previous.loadingState;
+    // An interrupted or failed write needs a fresh site check before the
+    // next edit, just as it does when staying in the same layout.
+    if (previous.favoriteState == LoadingState.error || previous.favoriteState == LoadingState.loading) {
+      favoriteState = LoadingState.error;
+    }
+    nextPageIndexToLoadThumbnails = previous.nextPageIndexToLoadThumbnails;
+    additionalThumbnails.addAll(previous.additionalThumbnails);
+    if (previous.loadingThumbnailsState != LoadingState.loading) {
+      loadingThumbnailsState = previous.loadingThumbnailsState;
+    }
+  }
 }

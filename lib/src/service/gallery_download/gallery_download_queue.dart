@@ -216,6 +216,7 @@ class _GalleryDownloadQueue {
   void _release(_GalleryWork work) {
     final gallery = work.gallery;
     gallery._downloadWork = null;
+    work.releaseUpgradeSource();
     if (work.admitted) {
       _active.remove(work);
     } else {
@@ -236,6 +237,7 @@ class _GalleryDownloadQueue {
 
 class _GalleryWork {
   final GalleryDownloadInfo gallery;
+  GalleryDownloadInfo? upgradeSource;
   final items = <_GalleryWorkItem>{};
   bool admitted = false;
   bool draining = false;
@@ -245,6 +247,11 @@ class _GalleryWork {
 
   _GalleryWork(this.gallery) {
     updateOrder();
+  }
+
+  void releaseUpgradeSource() {
+    upgradeSource?.releaseImages(owner: 'GalleryUpgrade');
+    upgradeSource = null;
   }
 
   // Keep comparator keys stable until this work is removed from the tree.

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 class IconTextButton extends StatelessWidget {
   final double? height;
   final double? width;
+  final ButtonStyle? inlineStyle;
   final Icon icon;
   final Widget text;
   final VoidCallback? onPressed;
@@ -13,6 +14,7 @@ class IconTextButton extends StatelessWidget {
     Key? key,
     this.height,
     this.width,
+    this.inlineStyle,
     required this.icon,
     required this.text,
     this.onPressed,
@@ -22,6 +24,21 @@ class IconTextButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (inlineStyle != null) {
+      return GestureDetector(
+        onSecondaryTap: onSecondaryTap,
+        onLongPress: onLongPress,
+        child: TextButton(
+          style: inlineStyle,
+          onPressed: onPressed,
+          child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+            icon,
+            const SizedBox(width: 6),
+            Flexible(child: text),
+          ]),
+        ),
+      );
+    }
     return SizedBox(
       height: height,
       width: width,

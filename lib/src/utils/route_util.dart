@@ -8,8 +8,22 @@ import 'package:jhentai/src/service/gallery_download/mac_download_notification_s
 import 'package:jhentai/src/service/log.dart';
 import 'package:jhentai/src/setting/style_setting.dart';
 
+import '../config/ui_config.dart';
 import '../model/jh_layout.dart';
+import '../pages/details/details_page_logic.dart';
+import '../pages/details/mac_detail_tabs.dart';
 import '../pages/layout/desktop/desktop_layout_page_logic.dart';
+
+export 'package:jhentai/src/routes/routes.dart' show popRightRoute;
+
+// These Mac lists are desktop tabs, but the drawer opens standalone routes
+// in mobile and tablet layouts. Resolve the side again after a resize.
+bool _isLocalDesktopTab(String? name) =>
+    (name == Routes.readLater || name == Routes.localTagSubscriptions) && UIConfig.isMacOS && styleSetting.isInDesktopLayout;
+
+extension on EHPage {
+  Side get layoutSide => _isLocalDesktopTab(name) ? Side.left : side;
+}
 
 /// adaptive to different layout
 Future<T?>? toRoute<T>(
@@ -32,7 +46,7 @@ Future<T?>? toRoute<T>(
     );
   }
 
-  if (page.side == Side.left) {
+  if (page.layoutSide == Side.left) {
     if (styleSetting.isInDesktopLayout) {
       DesktopLayoutPageLogic logic = Get.find<DesktopLayoutPageLogic>();
 
@@ -165,7 +179,7 @@ void backRoute<T>({
   bool closeOverlays = false,
   bool canPop = true,
 }) {
-  Side side = Routes.pages.firstWhereOrNull((page) => page.name == currentRoute)?.side ?? Side.fullScreen;
+  Side side = Routes.pages.firstWhereOrNull((page) => page.name == currentRoute)?.layoutSide ?? Side.fullScreen;
 
   return Get.back(
     result: result,
@@ -203,25 +217,6 @@ void popLeftRoute<T>({
   );
 }
 
-/// pop current active right route triggered by esc or fifth button or system back button
-
-void popRightRoute<T>({
-  T? result,
-  bool closeOverlays = false,
-  bool canPop = true,
-}) {
-  return Get.back(
-    result: result,
-    closeOverlays: closeOverlays,
-    canPop: canPop,
-    id: styleSetting.isInMobileLayout
-        ? null
-        : styleSetting.isInV2Layout
-            ? rightV2
-            : right,
-  );
-}
-
 /// pop current route and push a new route
 Future<T?>? offRoute<T>(
   String routeName, {
@@ -229,7 +224,7 @@ Future<T?>? offRoute<T>(
   bool preventDuplicates = true,
   Map<String, String>? parameters,
 }) {
-  Side side = Routes.pages.firstWhereOrNull((page) => page.name == routeName)?.side ?? Side.fullScreen;
+  Side side = Routes.pages.firstWhereOrNull((page) => page.name == routeName)?.layoutSide ?? Side.fullScreen;
 
   return Get.offNamed(
     routeName,
@@ -252,7 +247,7 @@ Future<T?>? offRoute<T>(
 
 /// pop routes until [predicate] match
 void untilRoute({String? currentRoute, required RoutePredicate predicate}) {
-  Side side = Routes.pages.firstWhereOrNull((page) => page.name == currentRoute)?.side ?? Side.fullScreen;
+  Side side = Routes.pages.firstWhereOrNull((page) => page.name == currentRoute)?.layoutSide ?? Side.fullScreen;
 
   return Get.until(
     predicate,
@@ -277,7 +272,7 @@ void untilRoute2DesktopHomePage() {
 
 /// check if route with [routeName] is at top
 bool isRouteAtTop(String routeName) {
-  Side side = Routes.pages.firstWhereOrNull((page) => page.name == routeName)?.side ?? Side.fullScreen;
+  Side side = Routes.pages.firstWhereOrNull((page) => page.name == routeName)?.layoutSide ?? Side.fullScreen;
 
   if (styleSetting.isInMobileLayout || side == Side.fullScreen) {
     return Get.currentRoute == routeName;
@@ -439,7 +434,12 @@ List<RouteSettings> _popOpenedRoutes(LayoutMode layout) {
   if (layout == LayoutMode.tabletV2 || layout == LayoutMode.tablet) {
     return [..._popRoutesAbove(Routes.mobileLayoutV2, id: leftV2), ..._popRoutesAbove(Routes.blank, id: rightV2)];
   }
-  return [..._popRoutesAbove(Routes.desktopHome, id: left), ..._popRoutesAbove(Routes.blank, id: right)];
+  final tab = Get.isRegistered<DesktopLayoutPageLogic>() ? Get.find<DesktopLayoutPageLogic>().state.selectedHomeRoute.value : null;
+  return [
+    if (_isLocalDesktopTab(tab)) RouteSettings(name: tab),
+    ..._popRoutesAbove(Routes.desktopHome, id: left),
+    ..._popRoutesAbove(Routes.blank, id: right),
+  ];
 }
 
 /// Pop pages above [baseRouteName] in navigator [id], return their settings in the order they were pushed.
@@ -466,7 +466,20 @@ List<RouteSettings> _popRoutesAbove(String baseRouteName, {int? id}) {
 
       /// routes that are not pages, e.g. dialogs, are just popped
       if (side != null) {
-        routes.insert(0, route.settings);
+        if (UIConfig.isMacOS && route.settings.name == Routes.details) {
+          final child = routes.firstOrNull?.name;
+          final hasChild = child == Routes.comment || child == Routes.thumbnails;
+          final owner = DetailsPageLogic.forRoute(route);
+          if (hasChild && (owner == null || !owner.canAccess || owner.state.galleryDetails == null)) {
+            routes.removeAt(0);
+          }
+          final settings = MacDetailTabs.settingsForRelayout(route, hasChild: hasChild);
+          if (settings != null) {
+            routes.insert(0, settings);
+          }
+        } else {
+          routes.insert(0, route.settings);
+        }
       }
       return false;
     },
@@ -552,5 +565,5 @@ void _pushRoutesOneByOne(List<RouteSettings> routes, void Function(RouteSettings
 }
 
 Side? _sideOfRoute(String? routeName) {
-  return Routes.pages.firstWhereOrNull((page) => page.name == routeName?.split('?')[0])?.side;
+  return Routes.pages.firstWhereOrNull((page) => page.name == routeName?.split('?')[0])?.layoutSide;
 }

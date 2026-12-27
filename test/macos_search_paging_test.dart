@@ -29,6 +29,7 @@ import 'package:jhentai/src/routes/routes.dart';
 import 'package:jhentai/src/service/archive_download_service.dart';
 import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
 import 'package:jhentai/src/service/local_config_service.dart';
+import 'package:jhentai/src/service/local_tag_subscription_service.dart';
 import 'package:jhentai/src/service/quick_search_service.dart';
 import 'package:jhentai/src/service/search_resume_service.dart';
 import 'package:jhentai/src/service/tag_translation_service.dart';
@@ -57,13 +58,182 @@ import 'fixtures/pump_io.dart';
 import 'fixtures/ranklist_pages.dart';
 
 void main() {
-  test('both result page actions have labels in each supported language', () {
+  test('result page actions and detail tag selection have labels in each supported language', () {
     for (final locale in LocaleText().keys.values) {
       expect(locale['previousSearchPage'], isNotEmpty);
       expect(locale['nextSearchPage'], isNotEmpty);
+      expect(locale['selectMultipleTags'], isNotEmpty);
     }
   });
+
+  testWidgets('Mac detail tabs use the actual search result and leave editor shortcuts alone', (t) async {
+    final w = _Window(t, wide: true, oldest: false);
+    await w.mount();
+    try {
+      w.site.detail = (gallery) => '${detailPageHtml(gallery)}${_otherTags(['linen'])}';
+      await w.click(find.byIcon(Icons.search).hitTestable().first);
+      await t.enterText(w.input, 'Paper');
+      await t.testTextInput.receiveAction(TextInputAction.search);
+      await pumpUntil(t, () => w.logic.state.galleries.length == 36);
+      await w.frames();
+      final rows = w.logic.state.galleryViewport.visibleGalleries.where((row) => w.cards(row).hitTestable().evaluate().isNotEmpty).take(2).toList();
+      await w.click(w.cards(rows.first).hitTestable());
+      await pumpUntil(t, () => DetailsPageLogic.current?.state.galleryDetails != null);
+      final first = DetailsPageLogic.current!;
+      await w.click(_selectTags);
+      await w.click(find.text('linen'));
+      expect(_selectedTags(1), findsOneWidget);
+      await t.tap(w.cards(rows.last).hitTestable(), kind: PointerDeviceKind.mouse, buttons: kSecondaryMouseButton);
+      await w.frames();
+      await w.click(find.text('openInNewDetailTab'.tr));
+      await pumpUntil(t, () => DetailsPageLogic.current?.state.galleryDetails?.galleryUrl.gid == rows.last.gid);
+      final second = DetailsPageLogic.current!;
+      expect(second.argument.searchSource?.config.keyword, 'Paper');
+      expect(_selectTags, findsOneWidget);
+      expect(find.byTooltip(rows.first.title), findsOneWidget);
+      await t.enterText(w.input, 'New draft');
+      await t.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await w.press(LogicalKeyboardKey.keyW);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      expect(DetailsPageLogic.current, same(second));
+      expect(second.isClosed, isFalse);
+      await w.click(find.byTooltip(rows.first.title));
+      expect(DetailsPageLogic.current, same(first));
+      expect(first.argument.searchSource?.config.keyword, 'Paper');
+      expect(_selectedTags(1), findsOneWidget);
+      expect(w.requests, hasLength(1));
+    } finally {
+      await w.close();
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
+
+  testWidgets('detail tag selection links aliases, checks limits and restores single click after cancel', (t) async {
+    final w = _Window(t, wide: false, oldest: false);
+    await w.mount(locale: const Locale('ru', 'RU'));
+    try {
+      const labels = ['paper', 'foil', 'ink', 'pencil', 'canvas', 'frame'];
+      final longest = 'k' * (200 - r'other:"$"'.length);
+      const alias = '<div id="td_o:paper" class="gt"><a class="tup">paper</a></div>';
+      final tags = _otherTags([...labels, 'bad+key', longest], extra: alias);
+      w.site.detail = (gallery) => '${detailPageHtml(gallery)}$tags';
+      await _openTaggedDetails(w, 671);
+      final cancel = find.widgetWithText(TextButton, 'cancel'.tr);
+      await w.click(_selectTags);
+      expect(t.getRect(_selectedTags(0)).overlaps(t.getRect(cancel)), isFalse);
+      await w.click(find.text('bad+key'));
+      expect(find.text('localTagInvalid'.tr), findsOneWidget);
+      expect(t.widget<FilledButton>(_selectedTags(0)).onPressed, isNull);
+      await w.click(find.text(longest));
+      expect(_selectedTags(1), findsOneWidget);
+      expect(find.text('localTagInvalid'.tr), findsNothing);
+      await w.click(find.text('paper'));
+      expect(find.text('localTagQueryTooLong'.trParams({'limit': '200'})), findsOneWidget);
+      expect(_selectedTags(1), findsOneWidget);
+      await w.click(cancel);
+      await w.click(_selectTags);
+      final full = find.widgetWithText(EHTag, 'paper');
+      final abbreviated = find.widgetWithText(EHTag, 'paper↑');
+      await w.click(abbreviated);
+      expect(_selectedTags(1), findsOneWidget);
+      expect(t.widget<EHTag>(full).selected, isTrue);
+      expect(t.widget<EHTag>(abbreviated).selected, isTrue);
+      await w.click(full);
+      expect(_selectedTags(0), findsOneWidget);
+      expect(t.widget<EHTag>(abbreviated).selected, isFalse);
+      for (final label in labels) {
+        await w.click(find.text(label));
+      }
+      expect(find.text('localTagTooMany'.trParams({'limit': '5'})), findsOneWidget);
+      expect(_selectedTags(5), findsOneWidget);
+      expect(t.widget<EHTag>(find.widgetWithText(EHTag, 'frame')).selected, isFalse);
+      expect(t.widget<EHTag>(abbreviated).selected, isTrue);
+      await w.click(abbreviated);
+      expect(_selectedTags(4), findsOneWidget);
+      expect(t.widget<EHTag>(full).selected, isFalse);
+      await w.click(find.text('frame'));
+      expect(_selectedTags(5), findsOneWidget);
+      expect(find.text('localTagTooMany'.trParams({'limit': '5'})), findsNothing);
+      await w.click(cancel);
+      expect(w.requests, isEmpty);
+      await w.click(find.text('paper'));
+      await pumpUntil(t, () => w.requests.isNotEmpty && w.logic.state.galleries.isNotEmpty);
+      expect(w.requests.single['f_search'], r'other:"paper$"');
+      expect(w.logic.state.searchConfig.keyword, r'other:"paper$"');
+      expect(await pumpOperation(t, localTagSubscriptionService.listTags()), isEmpty);
+    } finally {
+      await w.close();
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
+
+  testWidgets('detail tag selection is scoped to a gallery response across navigation, refresh and relayout', (t) async {
+    final w = _Window(t, wide: true, oldest: false);
+    await w.mount();
+    try {
+      w.site.detail = (gallery) => '${detailPageHtml(gallery)}${_otherTags(['paper', 'foil'])}';
+      await _openTaggedDetails(w, 672);
+      final first = DetailsPageLogic.current!;
+      await w.click(_selectTags);
+      await w.click(find.text('paper'));
+      await _openTaggedDetails(w, 673);
+      await w.click(_selectTags);
+      expect(_selectedTags(0), findsOneWidget);
+      await w.click(find.text('foil'));
+      backRoute(currentRoute: Routes.details);
+      await w.frames();
+      expect(DetailsPageLogic.current, same(first));
+      first.onTagVoted(first.state.galleryDetails!.tags['other']!.first, true, false);
+      await w.frames();
+      expect(t.widget<EHTag>(find.widgetWithText(EHTag, 'paper↑')).selected, isTrue);
+      expect(t.widget<EHTag>(find.widgetWithText(EHTag, 'foil')).selected, isFalse);
+      await pumpOperation(t, first.handleRefresh());
+      await w.frames();
+      await w.click(_selectTags);
+      expect(_selectedTags(0), findsOneWidget);
+      await w.click(find.text('foil'));
+      t.view.physicalSize = const Size(380, 800);
+      await pumpUntil(t, () => styleSetting.actualLayout == LayoutMode.mobileV2 && _selectTags.evaluate().isNotEmpty);
+      await w.frames();
+      expect(DetailsPageLogic.current!.state.galleryUrl.gid, 672);
+      await w.click(_selectTags);
+      expect(_selectedTags(0), findsOneWidget);
+      expect(w.requests, isEmpty);
+      // Relayout also started the mobile home loads. Finish them before closing the loopback server.
+      final dashboard = Get.find<DashboardPageLogic>().state;
+      await pumpUntil(t, () => dashboard.galleries.isNotEmpty && dashboard.popularGalleries.isNotEmpty);
+    } finally {
+      await w.close();
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
+
+  testWidgets('non-Mac detail tags retain single-click search without a selection action', (t) async {
+    final w = _Window(t, wide: false, oldest: false);
+    await w.mount();
+    try {
+      w.site.detail = (gallery) => '${detailPageHtml(gallery)}${_otherTags(['paper', 'foil'])}';
+      await _openTaggedDetails(w, 674);
+      expect(_selectTags, findsNothing);
+      await w.click(find.text('foil'));
+      await pumpUntil(t, () => w.requests.isNotEmpty && w.logic.state.galleries.isNotEmpty);
+      expect(w.requests.single['f_search'], r'other:"foil$"');
+    } finally {
+      await w.close();
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows), skip: !Platform.isMacOS);
+
   for (final wide in [true, false]) {
+    testWidgets('detail tag selection opens one exact, saveable search on the original site, wide=$wide', (t) async {
+      final window = _Window(t, wide: wide, oldest: false);
+      final previousLibrary = tagTranslationService;
+      tagTranslationService = TagTranslationService()..loadingState.value = LoadingState.success;
+      await window.mount(allowEx: true);
+      try {
+        await _searchTagsFromDetails(window);
+      } finally {
+        tagTranslationService = previousLibrary;
+        await window.close();
+      }
+    }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
+
     testWidgets('Home opens a category search from a result and an independent detail, wide=$wide', (t) async {
       final window = _Window(t, wide: wide, oldest: false);
       await window.mount(allowEx: true);
@@ -138,6 +308,120 @@ void main() {
       }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
     }
   }
+}
+
+Finder get _selectTags => find.text('selectMultipleTags'.tr);
+Finder _selectedTags(int count) => find.widgetWithText(FilledButton, 'localTagSearchSelected'.trParams({'count': '$count'}));
+
+String _otherTags(List<String> labels, {String extra = ''}) => '''
+  <div id="taglist"><table><tbody><tr><td class="tc">other:</td><td>
+    ${labels.map((label) => '<div id="td_other:$label" class="gt"><a>$label</a></div>').join()}
+    $extra
+  </td></tr></tbody></table></div>''';
+
+Future<void> _openTaggedDetails(_Window w, int gid, {bool isEH = true}) async {
+  final gallery = selectionGallery(gid, isEH: isEH);
+  toRoute(Routes.details, arguments: DetailsPageArgument(galleryUrl: gallery.galleryUrl), preventDuplicates: false, offAllBefore: false);
+  await pumpUntil(w.t, () {
+    final state = DetailsPageLogic.current?.state;
+    return state?.galleryDetails?.galleryUrl.gid == gid && state?.loadingState == LoadingState.success;
+  });
+  await w.frames();
+}
+
+Future<void> _searchTagsFromDetails(_Window w) async {
+  final t = w.t;
+  preferenceSetting.enableTagZHTranslation.value = true;
+  preferenceSetting.showGalleryTagVoteStatus.value = true;
+  for (final (namespace, key) in [('artist', 'ink book'), ('artist', 'ink pen'), ('group', 'ink book'), ('circle', 'ink book')]) {
+    final tag = TagData(namespace: namespace, key: key, tagName: namespace == 'circle' ? '墨书社' : '墨书');
+    await pumpOperation(t, appDb.into(appDb.tag).insert(tag));
+  }
+  final hosts = <String>[];
+  w.site.detail = (gallery) => '''${detailPageHtml(gallery)}
+    <div id="taglist"><table><tbody><tr><td class="tc">artist:</td><td>
+      <div id="td_artist:ink_book" class="gtl"><a class="tup">ink book</a></div>
+      <div id="td_artist:ink_book" class="gt"><a class="tdn">ink book</a></div>
+      <div id="td_artist:ink_pen" class="gt"><a>ink pen</a></div>
+    </td></tr><tr><td class="tc">group:</td><td>
+      <div id="td_group:ink_book" class="gt"><a>ink book</a></div>
+    </td></tr><tr><td class="tc">circle:</td><td>
+      <div id="td_circle:ink_book" class="gt"><a>ink book</a></div>
+    </td></tr></tbody></table></div>''';
+  w.site.searchPage = (request) {
+    final params = request.uri.queryParameters;
+    if (params.containsKey('f_search')) {
+      hosts.add(request.requestedUri.host);
+      w.requests.add(params);
+    }
+    return w.page(w.range(701, 12));
+  };
+  ehSetting.site.value = w.wide ? 'EH' : 'EX';
+  await _openTaggedDetails(w, 670, isEH: !w.wide);
+  // The EX address redirects to EH to load the detail, but the search still belongs to EX.
+  expect(w.site.details.single.isEH, isTrue);
+  final artist = find.widgetWithText(EHTag, '墨书↑');
+  final duplicate = find.widgetWithText(EHTag, '墨书↓');
+  final pen = find.byWidgetPredicate((widget) => widget is EHTag && widget.tag.tagData.key == 'ink pen');
+  final group = find.byWidgetPredicate((widget) => widget is EHTag && widget.tag.tagData.namespace == 'group');
+  final circle = find.widgetWithText(EHTag, '墨书社');
+  expect(t.widget<EHTag>(artist).showTagStatus, isTrue);
+  expect(t.widget<EHTag>(artist).selected, isNull);
+  await w.click(_selectTags);
+  expect(t.widget<FilledButton>(_selectedTags(0)).onPressed, isNull);
+  await w.click(artist);
+  expect(_selectedTags(1), findsOneWidget);
+  expect(find.descendant(of: duplicate, matching: find.byIcon(Icons.check_box_rounded)), findsOneWidget);
+  expect(t.widget<EHTag>(pen).selected, isFalse);
+  expect(t.widget<EHTag>(group).selected, isFalse);
+  await w.click(duplicate);
+  expect(_selectedTags(0), findsOneWidget);
+  Focus.of(t.element(find.text('墨书↑'))).requestFocus();
+  await w.frames();
+  await w.press(LogicalKeyboardKey.space);
+  expect(_selectedTags(1), findsOneWidget);
+  if (w.wide) {
+    await t.tap(group, buttons: kSecondaryMouseButton, kind: PointerDeviceKind.mouse);
+  } else {
+    await t.longPress(group);
+  }
+  await pumpUntil(t, () => find.text('localTagSubscribe'.tr).evaluate().isNotEmpty);
+  await w.frames();
+  await w.click(find.descendant(of: find.byType(EHTagDialog), matching: find.byIcon(Icons.close)));
+  expect(_selectedTags(1), findsOneWidget);
+  await w.click(group);
+  expect(_selectedTags(2), findsOneWidget);
+  expect(t.widget<EHTag>(circle).selected, isTrue);
+  await w.click(circle);
+  expect(_selectedTags(1), findsOneWidget);
+  expect(t.widget<EHTag>(group).selected, isFalse);
+  await w.click(circle);
+  expect(t.widget<EHTag>(group).selected, isTrue);
+  await w.click(pen);
+  expect(w.requests, isEmpty);
+  expect(await pumpOperation(t, localTagSubscriptionService.listTags()), isEmpty);
+  await w.click(_selectedTags(3));
+  await pumpUntil(t, () => w.requests.isNotEmpty && w.logic.state.galleries.isNotEmpty);
+  await w.frames();
+  const query = r'artist:"ink book$" group:"ink book$" artist:"ink pen$"';
+  expect(hosts, [w.wide ? 'exhentai.org' : 'e-hentai.org']);
+  expect(w.requests, [
+    {'f_search': query, 'f_cats': '0'}
+  ]);
+  final config = w.logic.state.searchConfig;
+  expect(config.searchType, SearchType.gallery);
+  expect(config.tags!.map((tag) => tag.namespace), ['artist', 'group', 'artist']);
+  expect(config.tags![1].tagName, '墨书社');
+  expect(config.keyword, isNull);
+  if (w.wide) {
+    expect(_selectTags, findsOneWidget);
+    expect(t.widget<EHTag>(artist).selected, isNull);
+  }
+  const name = 'Ink notes';
+  await w.saveQuickSearch(name);
+  expect(quickSearchService.quickSearchConfigs[name]!.computeFullKeywords(), query);
+  expect(w.requests, hasLength(1));
+  expect(await pumpOperation(t, localTagSubscriptionService.listTags()), isEmpty);
 }
 
 Future<void> _searchCategoryFromDetails(_Window w) async {
@@ -690,15 +974,10 @@ Future<void> _searchWithTags(_Window w) async {
 
   const name = 'Field archive';
   final beforeSave = w.site.requests.length;
+  await w.saveQuickSearch(name);
   if (w.wide) {
-    await action(find.byKey(const ValueKey('macos-search-save')));
-    await t.enterText(w.key('macos-search-save-name'), name);
-    await w.click(w.key('macos-search-save-confirm'));
     await action(find.byKey(const ValueKey('macos-search-manage')));
   } else {
-    await action(find.text('saveAsQuickSearch'.tr));
-    await t.enterText(_field('quickSearchName'), name);
-    await w.click(confirm);
     await w.click(find.byTooltip('quickSearch'.tr));
   }
   final preset = find.widgetWithText(ListTile, name).hitTestable();
@@ -818,7 +1097,7 @@ class _Window {
 
   Iterable<int> range(int start, int count) => Iterable.generate(count, (i) => start + i);
 
-  Future<void> mount({bool allowEx = false}) async {
+  Future<void> mount({bool allowEx = false, Locale locale = const Locale('en', 'US')}) async {
     fixture = (await t.runAsync(GallerySelectionFixture.create))!;
     addTearDown(fixture.close);
     site = (await t.runAsync(() => FavoriteBrowseSite.start(allowEx: allowEx)))!;
@@ -917,7 +1196,8 @@ class _Window {
         getPages: Routes.pages,
         navigatorObservers: [FullScreenPageObserver()],
         translations: LocaleText(),
-        locale: const Locale('en', 'US'),
+        locale: locale,
+        supportedLocales: [locale],
         localizationsDelegates: GlobalMaterialLocalizations.delegates));
     await frames();
     expect(styleSetting.actualLayout, wide ? LayoutMode.desktop : LayoutMode.mobileV2);
@@ -932,6 +1212,16 @@ class _Window {
   Future<void> click(Finder f) async {
     await t.tap(f);
     await frames();
+  }
+
+  Future<void> saveQuickSearch(String name) async {
+    await click(menu);
+    final save = wide ? find.byKey(const ValueKey('macos-search-save')) : find.text('saveAsQuickSearch'.tr);
+    await t.ensureVisible(save);
+    await click(save);
+    await t.enterText(wide ? key('macos-search-save-name') : _field('quickSearchName'), name);
+    await click(wide ? key('macos-search-save-confirm') : _confirmFilter);
+    await pumpUntil(t, () => quickSearchService.quickSearchConfigs.containsKey(name));
   }
 
   Future<void> press(LogicalKeyboardKey k) async {

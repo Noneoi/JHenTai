@@ -23,7 +23,7 @@ class EHArchiveBotSettingDialog extends StatefulWidget {
   State<EHArchiveBotSettingDialog> createState() => _EHArchiveBotSettingDialogState();
 }
 
-class _EHArchiveBotSettingDialogState extends State<EHArchiveBotSettingDialog> {
+class _EHArchiveBotSettingDialogState extends State<EHArchiveBotSettingDialog> with SafeSetStateMixin {
   late ArchiveBotType _botType;
   late TextEditingController _apiAddressController;
   late TextEditingController _apiKeyController;

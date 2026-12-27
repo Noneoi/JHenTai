@@ -29,33 +29,33 @@ class GalleryHistoryModel {
 
   Map<String, dynamic> toJson() {
     return {
-      "galleryUrl": this.galleryUrl.url,
-      "title": this.title,
-      "category": this.category,
-      "coverUrl": this.coverUrl,
-      "pageCount": this.pageCount,
-      "rating": this.rating,
-      "language": this.language,
-      "uploader": this.uploader,
-      "publishTime": this.publishTime,
-      "isExpunged": this.isExpunged,
-      "tags": this.tags,
+      "galleryUrl": galleryUrl.url,
+      "title": title,
+      "category": category,
+      "coverUrl": coverUrl,
+      "pageCount": pageCount,
+      "rating": rating,
+      "language": language,
+      "uploader": uploader,
+      "publishTime": publishTime,
+      "isExpunged": isExpunged,
+      "tags": tags,
     };
   }
 
   factory GalleryHistoryModel.fromJson(Map<String, dynamic> json) {
     return GalleryHistoryModel(
-      galleryUrl: GalleryUrl.parse(json["galleryUrl"]),
+      galleryUrl: GalleryUrl.tryParseAddress(json["galleryUrl"]) ?? (throw const FormatException('Invalid history gallery address')),
       title: json["title"],
       category: json["category"],
       coverUrl: json["coverUrl"],
       pageCount: json["pageCount"],
-      rating: json["rating"],
+      rating: (json["rating"] as num).toDouble(),
       language: json["language"],
       uploader: json["uploader"],
       publishTime: json["publishTime"],
       isExpunged: json["isExpunged"],
-      tags: json["tags"].cast<String>(),
+      tags: json["tags"] is List ? (json["tags"] as List).whereType<String>().toList() : [],
     );
   }
 

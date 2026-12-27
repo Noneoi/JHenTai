@@ -7,9 +7,11 @@ import 'package:jhentai/src/pages/search/mobile_v2/search_page_mobile_v2.dart';
 
 import '../../../config/ui_config.dart';
 import '../../../mixin/double_tap_to_refresh_state_mixin.dart';
+import '../../../model/jh_layout.dart';
 import '../../../model/tab_bar_icon.dart';
 import '../../../routes/routes.dart';
 import '../../../setting/preference_setting.dart';
+import '../../../setting/style_setting.dart';
 import '../../download/download_base_page.dart';
 import '../../favorite/favorite_page.dart';
 import '../../favorite/favorite_page_logic.dart';
@@ -36,6 +38,19 @@ class MobileLayoutPageV2State with DoubleTapToRefreshStateMixin {
   int _selectedDrawerTabIndex = 0;
   int _selectedNavigationIndex = 0;
 
+  // The optional destination is a shortcut into Home's drawer stack. It
+  // never creates a second copy of the page, controller or scroll position.
+  int? get pinnedIndex {
+    if (!UIConfig.isMacOS || styleSetting.actualLayout != LayoutMode.mobileV2 || preferenceSetting.hideBottomBar.isTrue) {
+      return null;
+    }
+    final pinned = preferenceSetting.pinnedBottomTab.value;
+    return pinned == null ? null : icons.firstIndexWhereOrNull((icon) => icon.name == pinned);
+  }
+
+  int get selectedDestination => selectedNavigationIndex == 0 && selectedDrawerTabIndex == pinnedIndex ? 3 : selectedNavigationIndex;
+  int previousHomeIndex = 0;
+
   int get selectedDrawerTabIndex => _selectedDrawerTabIndex;
   set selectedDrawerTabIndex(int index) {
     _selectedDrawerTabIndex = index;
@@ -58,7 +73,11 @@ class MobileLayoutPageV2State with DoubleTapToRefreshStateMixin {
   /// selectedNavigationIndex's order in [shouldRender] tabs
   int get selectedDrawerTabOrder => icons.where((icon) => icon.shouldRender).toList().indexWhere((icon) => icon.name == icons[selectedDrawerTabIndex].name);
 
-  static GlobalKey<ScaffoldState> scaffoldKey = GlobalKey();
+  // A visible destination tooltip belongs to its navigator's overlay. Do
+  // not reparent that overlay from the root into the tablet's left pane.
+  static final _homeScaffold = GlobalKey<ScaffoldState>();
+  static final _tabletScaffold = GlobalKey<ScaffoldState>();
+  static GlobalKey<ScaffoldState> get scaffoldKey => UIConfig.isMacOS && styleSetting.isInTabletLayout ? _tabletScaffold : _homeScaffold;
 
   MobileLayoutPageV2State() {
     icons = [
@@ -113,8 +132,8 @@ class MobileLayoutPageV2State with DoubleTapToRefreshStateMixin {
         scrollController: () => Get.find<FavoritePageLogic>().scroll2TopState.scrollController,
         shouldRender: false,
       ),
-      if (UIConfig.isMacOS) ReadLaterPage.shortcut,
-      if (UIConfig.isMacOS) LocalTagSubscriptionsPage.shortcut,
+      if (UIConfig.isMacOS) ReadLaterPage.tab(enterNewRoute: true),
+      if (UIConfig.isMacOS) LocalTagSubscriptionsPage.tab(enterNewRoute: true),
       TabBarIcon(
         name: TabBarIconNameEnum.watched,
         routeName: Routes.watched,

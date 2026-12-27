@@ -1,6 +1,7 @@
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:get/get.dart';
-import 'package:jhentai/src/extension/widget_extension.dart';
 import 'package:jhentai/src/pages/details/details_page.dart';
 import 'package:jhentai/src/pages/details/thumbnails/thumbnails_page.dart';
 import 'package:jhentai/src/pages/download/download_base_page.dart';
@@ -44,8 +45,13 @@ import 'package:jhentai/src/pages/setting/style/setting_style_page.dart';
 import 'package:jhentai/src/pages/watched/watched_page.dart';
 import 'package:jhentai/src/pages/webview/webview_page.dart';
 import 'package:jhentai/src/setting/preference_setting.dart';
+import 'package:jhentai/src/setting/style_setting.dart';
+import 'package:jhentai/src/widget/eh_keyboard_listener.dart';
+import 'package:jhentai/src/widget/eh_mouse_button_listener.dart';
 
+import '../config/ui_config.dart';
 import '../pages/blank_page.dart';
+import '../pages/details/mac_detail_tabs.dart';
 import '../pages/details/comment/comment_page.dart';
 import '../pages/favorite/favorite_page.dart';
 import '../pages/layout/mobile_v2/mobile_layout_page_v2.dart';
@@ -62,6 +68,36 @@ import '../pages/setting/style/page_list_style/setting_page_list_style_page.dart
 import '../pages/setting/style/theme_color/setting_theme_color_page.dart';
 import '../pages/single_image/single_image.dart';
 import 'eh_page.dart';
+
+/// Resolve the active navigator when the back action is received.
+void popRightRoute<T>({
+  T? result,
+  bool closeOverlays = false,
+  bool canPop = true,
+}) {
+  return Get.back(
+    result: result,
+    closeOverlays: closeOverlays,
+    canPop: canPop,
+    id: styleSetting.isInMobileLayout
+        ? null
+        : styleSetting.isInV2Layout
+            ? rightV2
+            : right,
+  );
+}
+
+extension RightRouteShortcuts on Widget {
+  Widget withEscOrFifthButton2BackRightRoute() {
+    return EHKeyboardListener(
+      keyHandlers: {LogicalKeyboardKey.escape: popRightRoute},
+      child: EHMouseButtonListener(
+        mouseHandlers: const {kBackMouseButton: popRightRoute},
+        child: this,
+      ),
+    );
+  }
+}
 
 class Routes {
   static const String home = "/";
@@ -140,6 +176,23 @@ class Routes {
 
   static final Transition defaultTransition = preferenceSetting.enableSwipeBackGesture.isTrue ? Transition.cupertino : Transition.fadeIn;
 
+  static EHPage _leftPage(String name, GetPageBuilder build) {
+    return EHPage(name: name, page: build, side: Side.left, transition: defaultTransition);
+  }
+
+  static EHPage _rightPage(String name, GetPageBuilder build, {bool offAllBefore = true, Transition? transition}) {
+    return EHPage(
+      name: name,
+      page: () => build().withEscOrFifthButton2BackRightRoute(),
+      transition: transition ?? defaultTransition,
+      offAllBefore: offAllBefore,
+    );
+  }
+
+  static EHPage _rightChild(String name, GetPageBuilder build, {Transition? transition}) {
+    return _rightPage(name, build, offAllBefore: false, transition: transition);
+  }
+
   static List<EHPage> pages = <EHPage>[
     EHPage(
       name: home,
@@ -162,315 +215,83 @@ class Routes {
     ),
     EHPage(
       name: read,
-      page: () => ReadPage(),
+      page: () => const ReadPage(),
       transition: defaultTransition,
       side: Side.fullScreen,
     ),
-    EHPage(
-      name: gallery,
-      page: () => const GalleryPage(),
-      transition: defaultTransition,
-      side: Side.left,
-    ),
-    EHPage(
-      name: dashboard,
-      page: () => const DashboardPage(),
-      transition: defaultTransition,
-      side: Side.left,
-    ),
-    EHPage(
-      name: desktopHome,
-      page: () => DesktopHomePage(),
-      transition: defaultTransition,
-      side: Side.left,
-    ),
-    EHPage(
-      name: mobileLayoutV2,
-      page: () => MobileLayoutPageV2(),
-      transition: defaultTransition,
-      side: Side.left,
-    ),
+    _leftPage(gallery, () => const GalleryPage()),
+    _leftPage(dashboard, () => const DashboardPage()),
+    _leftPage(desktopHome, DesktopHomePage.new),
+    _leftPage(mobileLayoutV2, MobileLayoutPageV2.new),
     EHPage(
       name: details,
-      page: () => DetailsPage().withEscOrFifthButton2BackRightRoute(),
+      page: () => UIConfig.isMacOS ? const MacDetailTabs() : DetailsPage().withEscOrFifthButton2BackRightRoute(),
       transition: defaultTransition,
       extendIntoVerticalBar: true,
     ),
-    EHPage(
-      name: readLater,
-      page: () => const ReadLaterPage().withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-      offAllBefore: false,
-    ),
-    EHPage(
-      name: localTagSubscriptions,
-      page: () => const LocalTagSubscriptionsPage().withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-      offAllBefore: false,
-    ),
-    EHPage(
-      name: imagePage,
-      page: () => const GalleryImagePage().withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-    ),
-    EHPage(
-      name: popular,
-      page: () => PopularPage(showTitle: true, name: 'popular'.tr),
-      transition: defaultTransition,
-      side: Side.left,
-    ),
-    EHPage(
-      name: ranklist,
-      page: () => const RanklistPage(),
-      transition: defaultTransition,
-      side: Side.left,
-    ),
-    EHPage(
-      name: favorite,
-      page: () => const FavoritePage(),
-      transition: defaultTransition,
-      side: Side.left,
-    ),
-    EHPage(
-      name: setting,
-      page: () => const SettingPage(),
-      transition: defaultTransition,
-      side: Side.left,
-    ),
-    EHPage(
-      name: watched,
-      page: () => const WatchedPage(),
-      transition: defaultTransition,
-      side: Side.left,
-    ),
-    EHPage(
-      name: history,
-      page: () => HistoryPage(),
-      transition: defaultTransition,
-      side: Side.left,
-    ),
-    EHPage(
-      name: download,
-      page: () => const DownloadPage(),
-      transition: defaultTransition,
-      side: Side.left,
-    ),
-    EHPage(
-      name: desktopSearch,
-      page: () => const DesktopSearchPage(),
-      transition: defaultTransition,
-      side: Side.left,
-    ),
-    EHPage(
-      name: mobileV2Search,
-      page: () => Builder(builder: (context) {
+    _rightChild(readLater, () => const ReadLaterPage()),
+    _rightChild(localTagSubscriptions, () => const LocalTagSubscriptionsPage()),
+    _rightPage(imagePage, () => const GalleryImagePage()),
+    _leftPage(popular, () => PopularPage(showTitle: true, name: 'popular'.tr)),
+    _leftPage(ranklist, () => const RanklistPage()),
+    _leftPage(favorite, () => const FavoritePage()),
+    _leftPage(setting, () => const SettingPage()),
+    _leftPage(watched, () => const WatchedPage()),
+    _leftPage(history, HistoryPage.new),
+    _leftPage(download, () => const DownloadPage()),
+    _leftPage(desktopSearch, () => const DesktopSearchPage()),
+    _leftPage(
+      mobileV2Search,
+      () => Builder(builder: (context) {
         final argument = ModalRoute.settingsOf(context)?.arguments;
         return SearchPageMobileV2(argument: argument is NewSearchArgument ? argument : null);
       }),
-      transition: defaultTransition,
-      side: Side.left,
     ),
-    EHPage(
-      name: downloadSearch,
-      page: () => DownloadSearchPage(),
-      transition: defaultTransition,
-      side: Side.left,
-    ),
-    EHPage(
-      name: singleImagePage,
-      page: () => const SingleImagePage().withEscOrFifthButton2BackRightRoute(),
-      transition: Transition.noTransition,
-      offAllBefore: false,
-    ),
+    _leftPage(downloadSearch, DownloadSearchPage.new),
+    _rightChild(singleImagePage, () => const SingleImagePage(), transition: Transition.noTransition),
     EHPage(
       name: webview,
       page: () => const WebviewPage(),
       transition: defaultTransition,
       offAllBefore: false,
     ),
-    EHPage(
-      name: quickSearch,
-      page: () => QuickSearchPage(automaticallyImplyLeading: true).withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-      offAllBefore: false,
-    ),
-    EHPage(
-      name: settingAccount,
-      page: () => const SettingAccountPage().withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-    ),
-    EHPage(
-      name: settingEH,
-      page: () => const SettingEHPage().withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-    ),
-    EHPage(
-      name: settingStyle,
-      page: () => const SettingStylePage().withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-    ),
-    EHPage(
-      name: settingRead,
-      page: () => SettingReadPage().withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-    ),
+    _rightChild(quickSearch, () => const QuickSearchPage(automaticallyImplyLeading: true)),
+    _rightPage(settingAccount, () => const SettingAccountPage()),
+    _rightPage(settingEH, () => const SettingEHPage()),
+    _rightPage(settingStyle, () => const SettingStylePage()),
+    _rightPage(settingRead, () => const SettingReadPage()),
     EHPage(
       name: settingKeyboardShortcuts,
       page: () => const SettingKeyboardShortcutsPage(),
       transition: defaultTransition,
       offAllBefore: false,
     ),
-    EHPage(
-      name: settingTapZoneStyle,
-      page: () => const SettingTapZonePage().withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-      offAllBefore: false,
-    ),
-    EHPage(
-      name: settingPreference,
-      page: () => SettingPreferencePage().withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-    ),
-    EHPage(
-      name: settingNetwork,
-      page: () => SettingNetworkPage().withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-    ),
-    EHPage(
-      name: settingDownload,
-      page: () => const SettingDownloadPage().withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-    ),
-    EHPage(
-      name: settingPerformance,
-      page: () => SettingPerformancePage().withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-    ),
-    EHPage(
-      name: settingMouseWheel,
-      page: () => const SettingMouseWheelPage().withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-    ),
-    EHPage(
-      name: settingAdvanced,
-      page: () => const SettingAdvancedPage().withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-    ),
-    EHPage(
-      name: settingFrameRate,
-      page: () => const SettingFrameRatePage().withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-      offAllBefore: false,
-    ),
-    EHPage(
-      name: settingCloud,
-      page: () => const SettingCloudPage().withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-    ),
-    EHPage(
-      name: configSync,
-      page: () => const ConfigSyncPage().withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-    ),
-    EHPage(
-      name: settingSecurity,
-      page: () => const SettingSecurityPage().withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-    ),
-    EHPage(
-      name: settingAbout,
-      page: () => const SettingAboutPage().withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-    ),
-    EHPage(
-      name: login,
-      page: () => LoginPage().withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-      offAllBefore: false,
-    ),
-    EHPage(
-      name: cookie,
-      page: () => const CookiePage().withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-      offAllBefore: false,
-    ),
-    EHPage(
-      name: themeColor,
-      page: () => const SettingThemeColorPage().withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-      offAllBefore: false,
-    ),
-    EHPage(
-      name: pageListStyle,
-      page: () => SettingPageListStylePage().withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-      offAllBefore: false,
-    ),
-    EHPage(
-      name: tagSets,
-      page: () => TagSetsPage().withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-      offAllBefore: false,
-    ),
-    EHPage(
-      name: blockingRules,
-      page: () => BlockingRulePage().withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-      offAllBefore: false,
-    ),
-    EHPage(
-      name: configureBlockingRules,
-      page: () => ConfigureBlockingRulePage().withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-      offAllBefore: false,
-    ),
-    EHPage(
-      name: proxy,
-      page: () => const SettingProxyPage().withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-      offAllBefore: false,
-    ),
-    EHPage(
-      name: extraGalleryScanPath,
-      page: () => const ExtraGalleryScanPathPage().withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-      offAllBefore: false,
-    ),
-    EHPage(
-      name: archiveBotSettings,
-      page: () => const ArchiveBotSettingsPage().withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-      offAllBefore: false,
-    ),
-    EHPage(
-      name: superResolution,
-      page: () => const SettingSuperResolutionPage().withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-      offAllBefore: false,
-    ),
-    EHPage(
-      name: logList,
-      page: () => const LogListPage().withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-      offAllBefore: false,
-    ),
-    EHPage(
-      name: log,
-      page: () => const LogPage().withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-      offAllBefore: false,
-    ),
-    EHPage(
-      name: comment,
-      page: () => const CommentPage().withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-      offAllBefore: false,
-    ),
-    EHPage(
-      name: thumbnails,
-      page: () => ThumbnailsPage().withEscOrFifthButton2BackRightRoute(),
-      transition: defaultTransition,
-      offAllBefore: false,
-    ),
+    _rightChild(settingTapZoneStyle, () => const SettingTapZonePage()),
+    _rightPage(settingPreference, () => const SettingPreferencePage()),
+    _rightPage(settingNetwork, SettingNetworkPage.new),
+    _rightPage(settingDownload, () => const SettingDownloadPage()),
+    _rightPage(settingPerformance, SettingPerformancePage.new),
+    _rightPage(settingMouseWheel, () => const SettingMouseWheelPage()),
+    _rightPage(settingAdvanced, () => const SettingAdvancedPage()),
+    _rightChild(settingFrameRate, () => const SettingFrameRatePage()),
+    _rightPage(settingCloud, () => const SettingCloudPage()),
+    _rightPage(configSync, () => const ConfigSyncPage()),
+    _rightPage(settingSecurity, () => const SettingSecurityPage()),
+    _rightPage(settingAbout, () => const SettingAboutPage()),
+    _rightChild(login, LoginPage.new),
+    _rightChild(cookie, () => const CookiePage()),
+    _rightChild(themeColor, () => const SettingThemeColorPage()),
+    _rightChild(pageListStyle, SettingPageListStylePage.new),
+    _rightChild(tagSets, TagSetsPage.new),
+    _rightChild(blockingRules, BlockingRulePage.new),
+    _rightChild(configureBlockingRules, ConfigureBlockingRulePage.new),
+    _rightChild(proxy, () => const SettingProxyPage()),
+    _rightChild(extraGalleryScanPath, () => const ExtraGalleryScanPathPage()),
+    _rightChild(archiveBotSettings, () => const ArchiveBotSettingsPage()),
+    _rightChild(superResolution, () => const SettingSuperResolutionPage()),
+    _rightChild(logList, () => const LogListPage()),
+    _rightChild(log, () => const LogPage()),
+    _rightChild(comment, () => UIConfig.isMacOS ? MacDetailTabs.guardChild(const CommentPage()) : const CommentPage()),
+    _rightChild(thumbnails, () => UIConfig.isMacOS ? MacDetailTabs.guardChild(const ThumbnailsPage()) : const ThumbnailsPage()),
   ];
 }

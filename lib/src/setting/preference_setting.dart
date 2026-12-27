@@ -4,13 +4,14 @@ import 'dart:ui';
 import 'package:collection/collection.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
+import 'package:jhentai/src/enum/download_page_gallery_type.dart';
 import 'package:jhentai/src/model/tab_bar_icon.dart';
-import 'package:jhentai/src/pages/download/download_base_page.dart';
 
 import '../enum/eh_namespace.dart';
+import '../model/detail_action.dart';
 import '../service/jh_service.dart';
 import '../utils/locale_util.dart';
-import '../service/log.dart';
+import 'setting_values.dart';
 
 PreferenceSetting preferenceSetting = PreferenceSetting();
 
@@ -22,11 +23,17 @@ class PreferenceSetting with JHLifeCircleBeanWithConfigStorage implements JHLife
   Rx<TabBarIconNameEnum> defaultTab = TabBarIconNameEnum.home.obs;
   RxBool simpleDashboardMode = false.obs;
   RxBool hideBottomBar = false.obs;
+  static const bottomTabChoices = [TabBarIconNameEnum.favorite, TabBarIconNameEnum.watched, TabBarIconNameEnum.ranklist];
+  final macDetailActions = const DetailActionSettings.defaults().obs;
+  final pinnedBottomTab = Rxn<TabBarIconNameEnum>();
   Rx<Scroll2TopButtonModeEnum> hideScroll2TopButton = Scroll2TopButtonModeEnum.scrollDown.obs;
+  Set<String> hiddenPopularCategories = const {};
   RxBool preloadGalleryCover = false.obs;
   RxBool enableSwipeBackGesture = true.obs;
   RxBool enableLeftMenuDrawerGesture = true.obs;
   RxBool enableQuickSearchDrawerGesture = true.obs;
+  static const minDrawerWidth = 20;
+  static const maxDrawerWidth = 300;
   RxInt drawerGestureEdgeWidth = 100.obs;
   RxBool readFromCover = false.obs;
   RxBool showAllGalleryTitles = false.obs;
@@ -50,42 +57,53 @@ class PreferenceSetting with JHLifeCircleBeanWithConfigStorage implements JHLife
 
   @override
   void applyBeanConfig(String configString) {
-    Map map = jsonDecode(configString);
-
-    if ((map['locale'] != null)) {
-      locale.value = localeCode2Locale(map['locale']);
+    final map = decodeSettings(configString);
+    if (map == null) {
+      return;
     }
-    showR18GImageDirectly.value = map['showR18GImageDirectly'] ?? showR18GImageDirectly.value;
-    enableSwipeBackGesture.value = map['enableSwipeBackGesture'] ?? enableSwipeBackGesture.value;
-    enableTagZHTranslation.value = map['enableTagZHTranslation'] ?? enableTagZHTranslation.value;
-    enableTagZHSearchOrderOptimization.value = map['enableTagZHSearchOrderOptimization'] ?? enableTagZHSearchOrderOptimization.value;
+
+    final code = map['locale'];
+    if (code is String) {
+      final parts = code.split('_');
+      if (parts.length <= 3 && parts.every((part) => part.isNotEmpty)) {
+        locale.value = computeDefaultLocale(localeCode2Locale(code));
+      }
+    }
+    showR18GImageDirectly.restore(map['showR18GImageDirectly']);
+    enableSwipeBackGesture.restore(map['enableSwipeBackGesture']);
+    enableTagZHTranslation.restore(map['enableTagZHTranslation']);
+    enableTagZHSearchOrderOptimization.restore(map['enableTagZHSearchOrderOptimization']);
     final priorities = map['tagSuggestionNamespacePriorities'];
     _setTagSuggestionNamespacePriorities(
       priorities is List ? priorities.whereType<String>().map(EHNamespace.findNameSpaceFromDescOrAbbr).nonNulls : const [],
     );
-    defaultTab.value = TabBarIconNameEnum.values[map['defaultTab'] ?? TabBarIconNameEnum.home.index];
-    preloadGalleryCover.value = map['preloadGalleryCover'] ?? preloadGalleryCover.value;
-    enableLeftMenuDrawerGesture.value = map['enableLeftMenuDrawerGesture'] ?? enableLeftMenuDrawerGesture.value;
-    enableQuickSearchDrawerGesture.value = map['enableQuickSearchDrawerGesture'] ?? enableQuickSearchDrawerGesture.value;
-    drawerGestureEdgeWidth.value = map['drawerGestureEdgeWidth'] ?? drawerGestureEdgeWidth.value;
-    simpleDashboardMode.value = map['simpleDashboardMode'] ?? simpleDashboardMode.value;
-    hideBottomBar.value = map['hideBottomBar'] ?? hideBottomBar.value;
-    hideScroll2TopButton.value = Scroll2TopButtonModeEnum.values[map['hideScroll2TopButton'] ?? Scroll2TopButtonModeEnum.scrollDown.index];
+    defaultTab.value = indexedSetting(TabBarIconNameEnum.values, map['defaultTab']) ?? TabBarIconNameEnum.home;
+    final hidden = map['hiddenPopularCategories'];
+    hiddenPopularCategories = hidden is List ? Set.unmodifiable(hidden.whereType<String>().where((name) => name.isNotEmpty)) : const {};
+    preloadGalleryCover.restore(map['preloadGalleryCover']);
+    enableLeftMenuDrawerGesture.restore(map['enableLeftMenuDrawerGesture']);
+    enableQuickSearchDrawerGesture.restore(map['enableQuickSearchDrawerGesture']);
+    drawerGestureEdgeWidth.restore(boundedSetting(map['drawerGestureEdgeWidth'], minDrawerWidth, maxDrawerWidth));
+    simpleDashboardMode.restore(map['simpleDashboardMode']);
+    hideBottomBar.restore(map['hideBottomBar']);
+    macDetailActions.value = DetailActionSettings.fromConfig(map['macDetailActions']);
+    pinnedBottomTab.value = bottomTabChoices.firstWhereOrNull((tab) => tab.name == map['pinnedBottomTab']);
+    hideScroll2TopButton.value = indexedSetting(Scroll2TopButtonModeEnum.values, map['hideScroll2TopButton']) ?? Scroll2TopButtonModeEnum.scrollDown;
     readFromCover.value = map['readFromCover'] == true;
-    showAllGalleryTitles.value = map['showAllGalleryTitles'] ?? showAllGalleryTitles.value;
-    showGalleryTagVoteStatus.value = map['showGalleryTagVoteStatus'] ?? showGalleryTagVoteStatus.value;
-    showComments.value = map['showComments'] ?? showComments.value;
-    showAllComments.value = map['showAllComments'] ?? showAllComments.value;
-    searchBehaviour.value = SearchBehaviour.values[map['tagSearchConfig'] ?? SearchBehaviour.inheritAll.index];
-    enableDefaultFavorite.value = map['enableDefaultFavorite'] ?? enableDefaultFavorite.value;
-    enableDefaultTagSet.value = map['enableDefaultTagSet'] ?? enableDefaultTagSet.value;
-    launchInFullScreen.value = map['launchInFullScreen'] ?? launchInFullScreen.value;
-    showUtcTime.value = map['showUtcTime'] ?? showUtcTime.value;
-    showDawnInfo.value = map['showDawnInfo'] ?? showDawnInfo.value;
-    showHVInfo.value = map['showHVInfo'] ?? showHVInfo.value;
-    useBuiltInBlockedUsers.value = map['useBuiltInBlockedUsers'] ?? useBuiltInBlockedUsers.value;
-    defaultDownloadTab.value = DownloadPageGalleryType.values[map['defaultDownloadTab'] ?? DownloadPageGalleryType.download.index];
-    confirmDestructiveActions.value = map['confirmDestructiveActions'] ?? confirmDestructiveActions.value;
+    showAllGalleryTitles.restore(map['showAllGalleryTitles']);
+    showGalleryTagVoteStatus.restore(map['showGalleryTagVoteStatus']);
+    showComments.restore(map['showComments']);
+    showAllComments.restore(map['showAllComments']);
+    searchBehaviour.value = indexedSetting(SearchBehaviour.values, map['tagSearchConfig']) ?? SearchBehaviour.inheritAll;
+    enableDefaultFavorite.restore(map['enableDefaultFavorite']);
+    enableDefaultTagSet.restore(map['enableDefaultTagSet']);
+    launchInFullScreen.restore(map['launchInFullScreen']);
+    showUtcTime.restore(map['showUtcTime']);
+    showDawnInfo.restore(map['showDawnInfo']);
+    showHVInfo.restore(map['showHVInfo']);
+    useBuiltInBlockedUsers.restore(map['useBuiltInBlockedUsers']);
+    defaultDownloadTab.value = indexedSetting(DownloadPageGalleryType.values, map['defaultDownloadTab']) ?? DownloadPageGalleryType.download;
+    confirmDestructiveActions.restore(map['confirmDestructiveActions']);
   }
 
   @override
@@ -98,6 +116,7 @@ class PreferenceSetting with JHLifeCircleBeanWithConfigStorage implements JHLife
       if (tagSuggestionNamespacePriorities.value.isNotEmpty)
         'tagSuggestionNamespacePriorities': tagSuggestionNamespacePriorities.value.map((namespace) => namespace.desc).toList(),
       'defaultTab': defaultTab.value.index,
+      if (hiddenPopularCategories.isNotEmpty) 'hiddenPopularCategories': hiddenPopularCategories.toList(),
       'preloadGalleryCover': preloadGalleryCover.value,
       'enableSwipeBackGesture': enableSwipeBackGesture.value,
       'enableLeftMenuDrawerGesture': enableLeftMenuDrawerGesture.value,
@@ -105,6 +124,9 @@ class PreferenceSetting with JHLifeCircleBeanWithConfigStorage implements JHLife
       'drawerGestureEdgeWidth': drawerGestureEdgeWidth.value,
       'simpleDashboardMode': simpleDashboardMode.value,
       'hideBottomBar': hideBottomBar.value,
+      if (macDetailActions.value.hidden.isNotEmpty || !const ListEquality<DetailAction>().equals(macDetailActions.value.order, DetailAction.values))
+        'macDetailActions': macDetailActions.value.toConfig(),
+      if (pinnedBottomTab.value != null) 'pinnedBottomTab': pinnedBottomTab.value!.name,
       'hideScroll2TopButton': hideScroll2TopButton.value.index,
       'readFromCover': readFromCover.value,
       'showAllGalleryTitles': showAllGalleryTitles.value,
@@ -131,29 +153,18 @@ class PreferenceSetting with JHLifeCircleBeanWithConfigStorage implements JHLife
   void doAfterBeanReady() {}
 
   Future<void> saveLanguage(Locale locale) async {
-    log.debug('saveLanguage:$locale');
-    this.locale.value = locale;
-    await saveBeanConfig();
-    Get.updateLocale(locale);
+    final supported = computeDefaultLocale(locale);
+    await this.locale.saveFor(this, supported, message: 'saveLanguage:$supported');
+    Get.updateLocale(supported);
   }
 
-  Future<void> saveDefaultTab(TabBarIconNameEnum defaultTab) async {
-    log.debug('saveDefaultTab:$defaultTab');
-    this.defaultTab.value = defaultTab;
-    await saveBeanConfig();
-  }
+  Future<void> saveDefaultTab(TabBarIconNameEnum value) => defaultTab.saveFor(this, value, message: 'saveDefaultTab:$value');
 
-  Future<void> saveEnableTagZHTranslation(bool enableTagZHTranslation) async {
-    log.debug('saveEnableTagZHTranslation:$enableTagZHTranslation');
-    this.enableTagZHTranslation.value = enableTagZHTranslation;
-    await saveBeanConfig();
-  }
+  Future<void> saveEnableTagZHTranslation(bool value) =>
+      enableTagZHTranslation.saveFor(this, value, message: 'saveEnableTagZHTranslation:$value');
 
-  Future<void> saveEnableTagZHSearchOrderOptimization(bool enableTagZHSearchOrderOptimization) async {
-    log.debug('saveEnableTagZHSearchOrderOptimization:$enableTagZHSearchOrderOptimization');
-    this.enableTagZHSearchOrderOptimization.value = enableTagZHSearchOrderOptimization;
-    await saveBeanConfig();
-  }
+  Future<void> saveEnableTagZHSearchOrderOptimization(bool value) =>
+      enableTagZHSearchOrderOptimization.saveFor(this, value, message: 'saveEnableTagZHSearchOrderOptimization:$value');
 
   Future<void> saveTagSuggestionNamespacePriorities(Iterable<EHNamespace> priorities) async {
     _setTagSuggestionNamespacePriorities(priorities);
@@ -167,148 +178,90 @@ class PreferenceSetting with JHLifeCircleBeanWithConfigStorage implements JHLife
     }
   }
 
-  Future<void> saveSimpleDashboardMode(bool simpleDashboardMode) async {
-    log.debug('saveSimpleDashboardMode:$simpleDashboardMode');
-    this.simpleDashboardMode.value = simpleDashboardMode;
-    await saveBeanConfig();
+  Future<void> saveSimpleDashboardMode(bool value) => simpleDashboardMode.saveFor(this, value, message: 'saveSimpleDashboardMode:$value');
+
+  Future<void> saveMacDetailActions(DetailActionSettings settings) async {
+    final previous = macDetailActions.value;
+    macDetailActions.value = settings;
+    try {
+      await saveBeanConfig();
+    } catch (_) {
+      macDetailActions.value = previous;
+      rethrow;
+    }
   }
 
-  Future<void> saveHideBottomBar(bool hideBottomBar) async {
-    log.debug('saveHideBottomBar:$hideBottomBar');
-    this.hideBottomBar.value = hideBottomBar;
-    await saveBeanConfig();
+  Future<void> savePinnedBottomTab(TabBarIconNameEnum? tab) async {
+    if (tab == null || bottomTabChoices.contains(tab)) {
+      await pinnedBottomTab.saveFor(this, tab);
+    }
   }
 
-  Future<void> savePreloadGalleryCover(bool preloadGalleryCover) async {
-    log.debug('savePreloadGalleryCover:$preloadGalleryCover');
-    this.preloadGalleryCover.value = preloadGalleryCover;
-    await saveBeanConfig();
+  Future<void> saveHideBottomBar(bool value) => hideBottomBar.saveFor(this, value, message: 'saveHideBottomBar:$value');
+
+  Future<void> saveHiddenPopularCategories(Set<String> categories) async {
+    final previous = hiddenPopularCategories;
+    hiddenPopularCategories = Set.unmodifiable(categories);
+    try {
+      await saveBeanConfig();
+    } catch (_) {
+      hiddenPopularCategories = previous;
+      rethrow;
+    }
   }
 
-  Future<void> saveEnableSwipeBackGesture(bool enableSwipeBackGesture) async {
-    log.debug('saveEnableSwipeBackGesture:$enableSwipeBackGesture');
-    this.enableSwipeBackGesture.value = enableSwipeBackGesture;
-    await saveBeanConfig();
-  }
+  Future<void> savePreloadGalleryCover(bool value) => preloadGalleryCover.saveFor(this, value, message: 'savePreloadGalleryCover:$value');
 
-  Future<void> saveEnableLeftMenuDrawerGesture(bool enableLeftMenuDrawerGesture) async {
-    log.debug('saveEnableLeftMenuDrawerGesture:$enableLeftMenuDrawerGesture');
-    this.enableLeftMenuDrawerGesture.value = enableLeftMenuDrawerGesture;
-    await saveBeanConfig();
-  }
+  Future<void> saveEnableSwipeBackGesture(bool value) =>
+      enableSwipeBackGesture.saveFor(this, value, message: 'saveEnableSwipeBackGesture:$value');
 
-  Future<void> saveEnableQuickSearchDrawerGesture(bool enableQuickSearchDrawerGesture) async {
-    log.debug('saveEnableQuickSearchDrawerGesture:$enableQuickSearchDrawerGesture');
-    this.enableQuickSearchDrawerGesture.value = enableQuickSearchDrawerGesture;
-    await saveBeanConfig();
-  }
+  Future<void> saveEnableLeftMenuDrawerGesture(bool value) =>
+      enableLeftMenuDrawerGesture.saveFor(this, value, message: 'saveEnableLeftMenuDrawerGesture:$value');
 
-  Future<void> saveDrawerGestureEdgeWidth(int drawerGestureEdgeWidth) async {
-    log.debug('saveDrawerGestureEdgeWidth:$drawerGestureEdgeWidth');
-    this.drawerGestureEdgeWidth.value = drawerGestureEdgeWidth;
-    await saveBeanConfig();
-  }
+  Future<void> saveEnableQuickSearchDrawerGesture(bool value) =>
+      enableQuickSearchDrawerGesture.saveFor(this, value, message: 'saveEnableQuickSearchDrawerGesture:$value');
 
-  Future<void> saveHideScroll2TopButton(Scroll2TopButtonModeEnum hideScroll2TopButton) async {
-    log.debug('saveHideScroll2TopButton:$hideScroll2TopButton');
-    this.hideScroll2TopButton.value = hideScroll2TopButton;
-    await saveBeanConfig();
-  }
+  Future<void> saveDrawerGestureEdgeWidth(int value) =>
+      drawerGestureEdgeWidth.saveFor(this, value.clamp(minDrawerWidth, maxDrawerWidth), message: 'saveDrawerGestureEdgeWidth:$value');
 
-  Future<void> saveReadFromCover(bool value) async {
-    readFromCover.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveHideScroll2TopButton(Scroll2TopButtonModeEnum value) =>
+      hideScroll2TopButton.saveFor(this, value, message: 'saveHideScroll2TopButton:$value');
 
-  Future<void> saveShowAllGalleryTitles(bool showAllGalleryTitles) async {
-    log.debug('saveShowAllGalleryTitles:$showAllGalleryTitles');
-    this.showAllGalleryTitles.value = showAllGalleryTitles;
-    await saveBeanConfig();
-  }
+  Future<void> saveReadFromCover(bool value) => readFromCover.saveFor(this, value);
 
-  Future<void> saveShowGalleryTagVoteStatus(bool showGalleryTagVoteStatus) async {
-    log.debug('saveShowGalleryTagVoteStatus:$showGalleryTagVoteStatus');
-    this.showGalleryTagVoteStatus.value = showGalleryTagVoteStatus;
-    await saveBeanConfig();
-  }
+  Future<void> saveShowAllGalleryTitles(bool value) => showAllGalleryTitles.saveFor(this, value, message: 'saveShowAllGalleryTitles:$value');
 
-  Future<void> saveShowComments(bool showComments) async {
-    log.debug('saveShowComments:$showComments');
-    this.showComments.value = showComments;
-    await saveBeanConfig();
-  }
+  Future<void> saveShowGalleryTagVoteStatus(bool value) =>
+      showGalleryTagVoteStatus.saveFor(this, value, message: 'saveShowGalleryTagVoteStatus:$value');
 
-  Future<void> saveShowAllComments(bool showAllComments) async {
-    log.debug('saveShowAllComments:$showAllComments');
-    this.showAllComments.value = showAllComments;
-    await saveBeanConfig();
-  }
+  Future<void> saveShowComments(bool value) => showComments.saveFor(this, value, message: 'saveShowComments:$value');
 
-  Future<void> saveEnableDefaultFavorite(bool enableDefaultFavorite) async {
-    log.debug('saveEnableDefaultFavorite:$enableDefaultFavorite');
-    this.enableDefaultFavorite.value = enableDefaultFavorite;
-    await saveBeanConfig();
-  }
+  Future<void> saveShowAllComments(bool value) => showAllComments.saveFor(this, value, message: 'saveShowAllComments:$value');
 
-  Future<void> saveEnableDefaultTagSet(bool enableDefaultTagSet) async {
-    log.debug('saveEnableDefaultTagSet:$enableDefaultTagSet');
-    this.enableDefaultTagSet.value = enableDefaultTagSet;
-    await saveBeanConfig();
-  }
+  Future<void> saveEnableDefaultFavorite(bool value) => enableDefaultFavorite.saveFor(this, value, message: 'saveEnableDefaultFavorite:$value');
 
-  Future<void> saveLaunchInFullScreen(bool launchInFullScreen) async {
-    log.debug('saveLaunchInFullScreen:$launchInFullScreen');
-    this.launchInFullScreen.value = launchInFullScreen;
-    await saveBeanConfig();
-  }
+  Future<void> saveEnableDefaultTagSet(bool value) => enableDefaultTagSet.saveFor(this, value, message: 'saveEnableDefaultTagSet:$value');
 
-  Future<void> saveTagSearchConfig(SearchBehaviour tagSearchConfig) async {
-    log.debug('saveTagSearchConfig:$tagSearchConfig');
-    this.searchBehaviour.value = tagSearchConfig;
-    await saveBeanConfig();
-  }
+  Future<void> saveLaunchInFullScreen(bool value) => launchInFullScreen.saveFor(this, value, message: 'saveLaunchInFullScreen:$value');
 
-  Future<void> saveShowR18GImageDirectly(bool showR18GImageDirectly) async {
-    log.debug('saveShowR18GImageDirectly:$showR18GImageDirectly');
-    this.showR18GImageDirectly.value = showR18GImageDirectly;
-    await saveBeanConfig();
-  }
+  Future<void> saveTagSearchConfig(SearchBehaviour value) => searchBehaviour.saveFor(this, value, message: 'saveTagSearchConfig:$value');
 
-  Future<void> saveShowUtcTime(bool showUtcTime) async {
-    log.debug('saveShowUtcTime:$showUtcTime');
-    this.showUtcTime.value = showUtcTime;
-    await saveBeanConfig();
-  }
-  
-  Future<void> saveShowDawnInfo(bool showDawnInfo) async {
-    log.debug('saveShowDawnInfo:$showDawnInfo');
-    this.showDawnInfo.value = showDawnInfo;
-    await saveBeanConfig();
-  }
-  
-  Future<void> saveShowHVInfo(bool showHVInfo) async {
-    log.debug('saveShowHVInfo:$showHVInfo');
-    this.showHVInfo.value = showHVInfo;
-    await saveBeanConfig();
-  }
-  
-  Future<void> saveUseBuiltInBlockedUsers(bool useBuiltInBlockedUsers) async {
-    log.debug('saveUseBuiltInBlockedUsers:$useBuiltInBlockedUsers');
-    this.useBuiltInBlockedUsers.value = useBuiltInBlockedUsers;
-    await saveBeanConfig();
-  }
+  Future<void> saveShowR18GImageDirectly(bool value) => showR18GImageDirectly.saveFor(this, value, message: 'saveShowR18GImageDirectly:$value');
 
-  Future<void> saveDefaultDownloadTab(DownloadPageGalleryType defaultDownloadTab) async {
-    log.debug('saveDefaultDownloadTab:$defaultDownloadTab');
-    this.defaultDownloadTab.value = defaultDownloadTab;
-    await saveBeanConfig();
-  }
+  Future<void> saveShowUtcTime(bool value) => showUtcTime.saveFor(this, value, message: 'saveShowUtcTime:$value');
 
-  Future<void> saveConfirmDestructiveActions(bool confirmDestructiveActions) async {
-    log.debug('saveConfirmDestructiveActions:$confirmDestructiveActions');
-    this.confirmDestructiveActions.value = confirmDestructiveActions;
-    await saveBeanConfig();
-  }
+  Future<void> saveShowDawnInfo(bool value) => showDawnInfo.saveFor(this, value, message: 'saveShowDawnInfo:$value');
+
+  Future<void> saveShowHVInfo(bool value) => showHVInfo.saveFor(this, value, message: 'saveShowHVInfo:$value');
+
+  Future<void> saveUseBuiltInBlockedUsers(bool value) =>
+      useBuiltInBlockedUsers.saveFor(this, value, message: 'saveUseBuiltInBlockedUsers:$value');
+
+  Future<void> saveDefaultDownloadTab(DownloadPageGalleryType value) =>
+      defaultDownloadTab.saveFor(this, value, message: 'saveDefaultDownloadTab:$value');
+
+  Future<void> saveConfirmDestructiveActions(bool value) =>
+      confirmDestructiveActions.saveFor(this, value, message: 'saveConfirmDestructiveActions:$value');
 }
 
 enum Scroll2TopButtonModeEnum { scrollUp, scrollDown, never, always }

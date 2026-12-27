@@ -7,23 +7,44 @@ typedef GalleryQueueEntry = ({GalleryDownloadedData gallery, String taskId, int 
 typedef GalleryDownloadRun = ({String taskId, int attempt});
 
 class GalleryDao {
-  static Future<List<GalleryQueueEntry>> selectQueueEntries(AppDb db, {List<int>? gids}) async {
+  static const _queue = 'gallery_downloaded_v2 AS g JOIN gallery_queue_identity AS q USING (gid)';
+
+  static GalleryQueueEntry _queueEntry(AppDb db, QueryRow row) => (
+        gallery: db.galleryDownloaded.map(row.data),
+        taskId: row.readWithType(DriftSqlType.string, 'task_id'),
+        revision: row.readWithType(DriftSqlType.int, 'scope_revision'),
+        attempt: row.readWithType(DriftSqlType.int, 'download_attempt'),
+        everDownloaded: row.readWithType(DriftSqlType.int, 'ever_downloaded') != 0,
+      );
+
+  static Future<List<GalleryQueueEntry>> selectQueueEntries(AppDb db, {List<int>? gids}) {
     final where = gids == null ? '' : 'WHERE g.gid IN (${List.filled(gids.length, '?').join(', ')})';
-    final rows = await db.customSelect('''
-      SELECT g.*, q.task_id, q.scope_revision, q.download_attempt, q.ever_downloaded
-      FROM gallery_downloaded_v2 AS g JOIN gallery_queue_identity AS q USING (gid)
-      $where
-    ''', variables: [if (gids != null) for (final gid in gids) Variable<int>(gid)]).get();
-    return [
-      for (final row in rows)
-        (
-          gallery: db.galleryDownloaded.map(row.data),
-          taskId: row.read<String>('task_id'),
-          revision: row.read<int>('scope_revision'),
-          attempt: row.read<int>('download_attempt'),
-          everDownloaded: row.read<int>('ever_downloaded') != 0,
-        )
-    ];
+    return db.customSelect('SELECT * FROM $_queue $where', variables: [
+      if (gids != null) for (final gid in gids) Variable<int>(gid),
+    ]).map((row) => _queueEntry(db, row)).get();
+  }
+
+  /// Read the identity, cover and progress in one snapshot. Both image lookups
+  /// use the (gid, serialNo) key, and completed tasks need no page count query.
+  static Future<List<({GalleryQueueEntry entry, ImageData? cover, int downloadedCount})>> selectStartupQueue(AppDb db, int completedStatus) {
+    return db.customSelect('''
+      SELECT *, CASE WHEN g.download_status_index = ?1 THEN g.page_count ELSE (
+        SELECT count(*) FROM image AS pages
+        WHERE pages.gid = g.gid AND pages.serialNo >= 0 AND pages.serialNo < g.page_count
+          AND pages.downloadStatusIndex = ?1 AND (pages.url <> '' OR pages.originalImageUrl IS NOT NULL)
+      ) END AS downloaded_count
+      FROM $_queue
+      LEFT JOIN (
+        SELECT * FROM image WHERE serialNo = 0 AND (url <> '' OR originalImageUrl IS NOT NULL)
+      ) AS cover USING (gid)
+    ''', variables: [Variable<int>(completedStatus)]).map((row) {
+      final entry = _queueEntry(db, row);
+      return (
+        entry: entry,
+        cover: row.readNullableWithType(DriftSqlType.int, 'serialNo') == null || entry.gallery.pageCount == 0 ? null : db.image.map(row.data),
+        downloadedCount: row.readWithType(DriftSqlType.int, 'downloaded_count'),
+      );
+    }).get();
   }
 
   static Future<List<GalleryDownloadedData>> selectGalleries() {
@@ -70,13 +91,6 @@ class GalleryDao {
     return existing;
   }
 
-  static Future<List<GalleryDownloadedData>> selectGalleriesForTagRefresh(int pageNo, int pageSize) {
-    return (appDb.select(appDb.galleryDownloaded)
-          ..orderBy([(gallery) => OrderingTerm(expression: gallery.tagRefreshTime)])
-          ..limit(pageSize, offset: (pageNo - 1) * pageSize))
-        .get();
-  }
-
   static Future<int> insertGallery(GalleryDownloadedCompanion gallery) {
     return appDb.into(appDb.galleryDownloaded).insert(gallery);
   }
@@ -90,7 +104,7 @@ class GalleryDao {
   /// update is gated on the current `downloadStatusIndex` matching — a CAS
   /// guard preventing a status-flipping path (e.g. reDownloadImage setting
   /// `downloading`) from overwriting a concurrent status change (e.g.
-  /// pauseAll setting `paused`). Mirrors [batchUpdateGallery]'s CAS param.
+  /// pauseAll setting `paused`).
   /// Returns 0 rows updated if the CAS failed.
   static Future<int> updateGallery(GalleryDownloadedCompanion gallery, {int? fromStatusIndex}) {
     final update = appDb.update(appDb.galleryDownloaded);
@@ -172,33 +186,6 @@ class GalleryDao {
         tagRefreshTime: Value(DateTime.now().toString()),
       ),
     );
-  }
-
-  /// Batch-update gallery rows. When [fromStatusIndex] is provided, each row
-  /// is updated only if its current `downloadStatusIndex` matches — a CAS
-  /// (compare-and-swap) guard that prevents bulk pause/resume from
-  /// overwriting a winning concurrent write (e.g. a download completing →
-  /// `downloaded` while pauseAll is mid-transaction). Mirrors the WHERE-
-  /// condition pattern used by [GalleryImageDao.updateImageStatusByGids].
-  /// Callers that don't touch `downloadStatusIndex` (e.g. tag refresh) omit
-  /// it and get an unconditional update on `gid`.
-  static Future<void> batchUpdateGallery(
-    List<GalleryDownloadedCompanion> galleries, {
-    int? fromStatusIndex,
-  }) {
-    return appDb.batch((batch) async {
-      for (GalleryDownloadedCompanion gallery in galleries) {
-        if (fromStatusIndex == null) {
-          batch.update(appDb.galleryDownloaded, gallery, where: (a) => a.gid.equals(gallery.gid.value));
-        } else {
-          batch.update(
-            appDb.galleryDownloaded,
-            gallery,
-            where: (a) => a.gid.equals(gallery.gid.value) & a.downloadStatusIndex.equals(fromStatusIndex),
-          );
-        }
-      }
-    });
   }
 
   static Future<int> reGroupGallery(String oldGroupName, String newGroupName) {

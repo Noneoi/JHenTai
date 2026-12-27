@@ -1,6 +1,6 @@
 part of 'gallery_download_service.dart';
 
-typedef _RepairFileId = ({int device, int inode, int bornSeconds, int bornNanoseconds});
+typedef _RepairFileId = DarwinFileId;
 typedef _RepairDirectoryId = ({String path, _RepairFileId file});
 typedef _RepairFile = ({_RepairFileId id, int size, int modifiedSeconds, int modifiedNanoseconds});
 typedef _RepairStage = ({String name, _RepairFile file});
@@ -553,10 +553,9 @@ class _Darwin {
   static const int xattrCreate = 2;
   static const int xattrReplace = 4;
   static const int renameSwap = 2;
-  static const int renameExclusive = 4;
+  static const int renameExclusive = DarwinFile.renameExclusive;
   static const int removeDirectory = 0x0080; // AT_REMOVEDIR.
-  static const int currentDirectory = -2; // AT_FDCWD.
-  static const int _noFollowAt = 0x0020; // AT_SYMLINK_NOFOLLOW.
+  static const int currentDirectory = DarwinFile.currentDirectory;
   static const int noEntry = 2;
   static const int alreadyExists = 17;
   static const int wouldBlock = 35;
@@ -567,22 +566,20 @@ class _Darwin {
   final ffi.DynamicLibrary _system = ffi.DynamicLibrary.process();
 
   late final _errno = _system.lookupFunction<ffi.Pointer<ffi.Int> Function(), ffi.Pointer<ffi.Int> Function()>('__error', isLeaf: true);
-  late final open = _system.lookupFunction<ffi.Int Function(ffi.Pointer<Utf8>, ffi.Int), int Function(ffi.Pointer<Utf8>, int)>('open');
+  late final open = DarwinFile.open;
   late final openAt =
       _system.lookupFunction<ffi.Int Function(ffi.Int, ffi.Pointer<Utf8>, ffi.Int), int Function(int, ffi.Pointer<Utf8>, int)>('openat');
   late final createAt = _system.lookupFunction<ffi.Int Function(ffi.Int, ffi.Pointer<Utf8>, ffi.Int, ffi.VarArgs<(ffi.Int,)>),
       int Function(int, ffi.Pointer<Utf8>, int, int)>('openat');
-  late final close = _system.lookupFunction<ffi.Int Function(ffi.Int), int Function(int)>('close');
+  late final close = DarwinFile.close;
   late final truncate = _system.lookupFunction<ffi.Int Function(ffi.Int, ffi.Int64), int Function(int, int)>('ftruncate');
   late final seek = _system.lookupFunction<ffi.Int64 Function(ffi.Int, ffi.Int64, ffi.Int), int Function(int, int, int)>('lseek');
   late final sync = _system.lookupFunction<ffi.Int Function(ffi.Int), int Function(int)>('fsync');
   late final flock = _system.lookupFunction<ffi.Int Function(ffi.Int, ffi.Int), int Function(int, int)>('flock');
-  late final _fstat = _system.lookupFunction<ffi.Int Function(ffi.Int, ffi.Pointer<_DarwinStat>), int Function(int, ffi.Pointer<_DarwinStat>)>(
+  late final _fstat = _system.lookupFunction<ffi.Int Function(ffi.Int, ffi.Pointer<DarwinStat>), int Function(int, ffi.Pointer<DarwinStat>)>(
       ffi.Abi.current() == ffi.Abi.macosX64 ? 'fstat\$INODE64' : 'fstat');
-  late final _fstatAt = _system.lookupFunction<ffi.Int Function(ffi.Int, ffi.Pointer<Utf8>, ffi.Pointer<_DarwinStat>, ffi.Int),
-      int Function(int, ffi.Pointer<Utf8>, ffi.Pointer<_DarwinStat>, int)>(ffi.Abi.current() == ffi.Abi.macosX64 ? 'fstatat\$INODE64' : 'fstatat');
-  late final _stat = _system.lookupFunction<ffi.Int Function(ffi.Pointer<Utf8>, ffi.Pointer<_DarwinStat>),
-      int Function(ffi.Pointer<Utf8>, ffi.Pointer<_DarwinStat>)>(ffi.Abi.current() == ffi.Abi.macosX64 ? 'stat\$INODE64' : 'stat');
+  late final _stat = _system.lookupFunction<ffi.Int Function(ffi.Pointer<Utf8>, ffi.Pointer<DarwinStat>),
+      int Function(ffi.Pointer<Utf8>, ffi.Pointer<DarwinStat>)>(ffi.Abi.current() == ffi.Abi.macosX64 ? 'stat\$INODE64' : 'stat');
   late final read =
       _system.lookupFunction<ffi.IntPtr Function(ffi.Int, ffi.Pointer<ffi.Uint8>, ffi.Size), int Function(int, ffi.Pointer<ffi.Uint8>, int)>('read');
   late final readAt = _system.lookupFunction<ffi.IntPtr Function(ffi.Int, ffi.Pointer<ffi.Uint8>, ffi.Size, ffi.Int64),
@@ -591,10 +588,8 @@ class _Darwin {
       int Function(int, ffi.Pointer<ffi.Uint8>, int, int)>('pwrite');
   late final copy = _system.lookupFunction<ffi.Int Function(ffi.Int, ffi.Int, ffi.Pointer<ffi.Void>, ffi.Uint32),
       int Function(int, int, ffi.Pointer<ffi.Void>, int)>('fcopyfile');
-  late final renameAt = _system.lookupFunction<ffi.Int Function(ffi.Int, ffi.Pointer<Utf8>, ffi.Int, ffi.Pointer<Utf8>, ffi.Uint32),
-      int Function(int, ffi.Pointer<Utf8>, int, ffi.Pointer<Utf8>, int)>('renameatx_np');
-  late final unlinkAt =
-      _system.lookupFunction<ffi.Int Function(ffi.Int, ffi.Pointer<Utf8>, ffi.Int), int Function(int, ffi.Pointer<Utf8>, int)>('unlinkat');
+  late final renameAt = DarwinFile.renameAt;
+  late final unlinkAt = DarwinFile.unlinkAt;
   late final mkdirAt =
       _system.lookupFunction<ffi.Int Function(ffi.Int, ffi.Pointer<Utf8>, ffi.Uint16), int Function(int, ffi.Pointer<Utf8>, int)>('mkdirat');
   late final _getAttrList = _system.lookupFunction<
@@ -630,7 +625,7 @@ class _Darwin {
       });
 
   int? volumeDevice(String path) => using((arena) {
-        final stat = arena<_DarwinStat>();
+        final stat = arena<DarwinStat>();
         if (_stat(path.toNativeUtf8(allocator: arena), stat) == 0) {
           return stat.ref.device;
         }
@@ -644,7 +639,7 @@ class _Darwin {
       });
 
   _RepairFile file(int fd, {bool regular = false}) => using((arena) {
-        final stat = arena<_DarwinStat>();
+        final stat = arena<DarwinStat>();
         if (_fstat(fd, stat) != 0) {
           throw failure('stat repair file');
         }
@@ -652,8 +647,8 @@ class _Darwin {
       });
 
   _RepairFile? fileAt(int directory, String name, {bool regular = false, bool followLinks = false}) => using((arena) {
-        final stat = arena<_DarwinStat>();
-        if (_fstatAt(directory, name.toNativeUtf8(allocator: arena), stat, followLinks ? 0 : _noFollowAt) != 0) {
+        final stat = arena<DarwinStat>();
+        if (DarwinFile.statAt(directory, name.toNativeUtf8(allocator: arena), stat, followLinks ? 0 : DarwinFile.noFollowAt) != 0) {
           if (errno == noEntry) {
             return null;
           }
@@ -662,12 +657,12 @@ class _Darwin {
         return _fileFromStat(stat.ref, regular: regular);
       });
 
-  _RepairFile _fileFromStat(_DarwinStat data, {required bool regular}) {
+  _RepairFile _fileFromStat(DarwinStat data, {required bool regular}) {
     if (regular && data.mode & 0xf000 != 0x8000) {
       throw const _RepairDiskFailure('gallery page is not a regular file');
     }
     return (
-      id: (device: data.device, inode: data.inode, bornSeconds: data.bornSeconds, bornNanoseconds: data.bornNanoseconds),
+      id: data.id,
       size: data.size,
       modifiedSeconds: data.accessModificationChangeTimes[2],
       modifiedNanoseconds: data.accessModificationChangeTimes[3],
@@ -686,33 +681,4 @@ final class _DarwinAttrList extends ffi.Struct {
   external int volume;
   @ffi.Array(3)
   external ffi.Array<ffi.Uint32> remaining;
-}
-
-/// Darwin's 64-bit-inode struct stat, including the unused fields needed to
-/// retain its layout. Identical on arm64 and x86_64 macOS.
-final class _DarwinStat extends ffi.Struct {
-  @ffi.Int32()
-  external int device;
-  @ffi.Uint16()
-  external int mode;
-  @ffi.Uint16()
-  external int links;
-  @ffi.Uint64()
-  external int inode;
-  @ffi.Uint32()
-  external int uid;
-  @ffi.Uint32()
-  external int gid;
-  @ffi.Int32()
-  external int deviceType;
-  @ffi.Array(6)
-  external ffi.Array<ffi.Int64> accessModificationChangeTimes;
-  @ffi.Int64()
-  external int bornSeconds;
-  @ffi.Int64()
-  external int bornNanoseconds;
-  @ffi.Int64()
-  external int size;
-  @ffi.Array(5)
-  external ffi.Array<ffi.Uint64> remaining;
 }

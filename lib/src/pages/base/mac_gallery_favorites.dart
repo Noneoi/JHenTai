@@ -22,11 +22,11 @@ import 'base_page_logic.dart';
 typedef FavoriteListTarget = ({Gallery row, GalleryUrl address, String title, int? position});
 
 /// A card and a checked group use the same authenticated operation and result view.
-Future<bool> showGalleryFavorites(
+Future<GalleryFavoriteAction?> showGalleryFavorites(
   BuildContext context, {
   required BasePageLogic logic,
   required List<FavoriteListTarget> selection,
-  required bool singleCard,
+  GalleryFavoriteAction? initialAction,
 }) async {
   final service = ehRequest.favoriteWrites;
   final session = service.currentSession;
@@ -62,9 +62,21 @@ Future<bool> showGalleryFavorites(
       });
 
   if (selection.isEmpty || !sourceIsCurrent(opening: true) || (page != null && !isRouteVisible(page))) {
-    return false;
+    return null;
   }
-  late final DialogRoute<bool> dialog;
+
+  // All favorites can mix folders. Freeze the first listing for each address before
+  // showing the dialog. Unmarked rows still use the authenticated popup without guessing a folder.
+  final folders = <String, int>{};
+  if (favoritePage != null && sourceFolder == null) {
+    for (final target in selection) {
+      if (target.row.favoriteTagIndex case final index?) {
+        folders.putIfAbsent(target.address.url, () => index);
+      }
+    }
+  }
+  final expectedFolders = Map<String, int>.unmodifiable(folders);
+  late final DialogRoute<GalleryFavoriteAction> dialog;
   void leave() {
     if (lifetime.isCancelled) {
       return;
@@ -86,7 +98,7 @@ Future<bool> showGalleryFavorites(
   }
 
   bool canStart() => dialog.isCurrent && sourceIsCurrent();
-  final addresses = selection.map((target) => target.address.url).toSet();
+  late final addresses = selection.map((target) => target.address.url).toSet();
   // Index repeated listings only on the first confirmed change, while the source is still current.
   late final listings = groupBy(logic.visibleGalleries.where((row) => addresses.contains(row.galleryUrl.url)), (row) => row.galleryUrl.url);
   void applyConfirmed(FavoriteGalleryChange change) {
@@ -108,7 +120,7 @@ Future<bool> showGalleryFavorites(
     }
   }
 
-  dialog = DialogRoute<bool>(
+  dialog = DialogRoute<GalleryFavoriteAction>(
     context: context,
     barrierDismissible: false,
     builder: (_) => _GalleryFavoritesDialog(
@@ -116,7 +128,8 @@ Future<bool> showGalleryFavorites(
       session: session,
       selection: selection,
       sourceFolder: sourceFolder,
-      singleCard: singleCard,
+      expectedFolders: expectedFolders,
+      initialAction: initialAction,
       lifetime: lifetime,
       canStart: canStart,
       leaveSource: leave,
@@ -135,7 +148,7 @@ Future<bool> showGalleryFavorites(
   epoch.addListener(leave);
   tab?.addListener(onTab);
   try {
-    return !lifetime.isCancelled && await Navigator.of(context, rootNavigator: true).push(dialog) == true;
+    return lifetime.isCancelled ? null : await Navigator.of(context, rootNavigator: true).push(dialog);
   } finally {
     lifetime.cancel();
     unwatch?.call();
@@ -146,13 +159,13 @@ Future<bool> showGalleryFavorites(
   }
 }
 
-enum _FavoriteChoice {
+enum GalleryFavoriteAction {
   setCategory('chooseFavoriteFolder'),
   add('addToFavoriteFolder'),
   move('moveToFavoriteFolder'),
   remove('removeFromFavorites');
 
-  const _FavoriteChoice(this.label);
+  const GalleryFavoriteAction(this.label);
   final String label;
 }
 
@@ -162,7 +175,8 @@ class _GalleryFavoritesDialog extends StatefulWidget {
     required this.session,
     required this.selection,
     required this.sourceFolder,
-    required this.singleCard,
+    required this.expectedFolders,
+    required this.initialAction,
     required this.lifetime,
     required this.canStart,
     required this.leaveSource,
@@ -172,7 +186,8 @@ class _GalleryFavoritesDialog extends StatefulWidget {
   final FavoriteSession? session;
   final List<FavoriteListTarget> selection;
   final int? sourceFolder;
-  final bool singleCard;
+  final Map<String, int> expectedFolders;
+  final GalleryFavoriteAction? initialAction;
   final CancelToken lifetime;
   final bool Function() canStart;
   final VoidCallback leaveSource;
@@ -182,7 +197,7 @@ class _GalleryFavoritesDialog extends StatefulWidget {
 }
 
 class _GalleryFavoritesDialogState extends State<_GalleryFavoritesDialog> {
-  _FavoriteChoice? _choice;
+  GalleryFavoriteAction? _choice;
   CancelToken? _operation;
   List<FavoriteWriteItem>? _results;
   final _previous = <int, FavoriteWriteStatus>{};
@@ -191,8 +206,8 @@ class _GalleryFavoritesDialogState extends State<_GalleryFavoritesDialog> {
   void initState() {
     super.initState();
     widget.lifetime.whenCancel.then((_) => _operation?.cancel());
-    if (widget.singleCard) {
-      _choice = _FavoriteChoice.setCategory;
+    _choice = widget.initialAction;
+    if (_choice != null && widget.selection.length == 1) {
       final session = widget.session;
       final pending = session == null ? null : widget.service.pendingVerification(session, widget.selection.single.address);
       if (pending != null) {
@@ -266,7 +281,7 @@ class _GalleryFavoritesDialogState extends State<_GalleryFavoritesDialog> {
   void _closeOrStop() {
     final token = _operation;
     if (token == null) {
-      Navigator.of(context).pop(_results != null);
+      Navigator.of(context).pop(_results == null ? null : _choice);
     } else if (!token.isCancelled) {
       setState(token.cancel);
     }
@@ -307,15 +322,15 @@ class _GalleryFavoritesDialogState extends State<_GalleryFavoritesDialog> {
                 else if (report != null)
                   for (var i = 0; i < report.length; i++) _result(i, report[i])
                 else ...[
-                  if (widget.singleCard)
+                  if (choice == GalleryFavoriteAction.setCategory)
                     _identity(widget.selection.single)
-                  else if (choice != _FavoriteChoice.remove)
+                  else if (choice != GalleryFavoriteAction.remove)
                     Text('downloadSelectedCount'.trParams({'count': '${widget.selection.length}'})),
                   const SizedBox(height: 8),
                   if (choice == null)
-                    for (final action in [_FavoriteChoice.add, _FavoriteChoice.move, _FavoriteChoice.remove])
+                    for (final action in [GalleryFavoriteAction.add, GalleryFavoriteAction.move, GalleryFavoriteAction.remove])
                       ListTile(title: Text(action.label.tr), onTap: () => setState(() => _choice = action))
-                  else if (choice == _FavoriteChoice.remove) ...[
+                  else if (choice == GalleryFavoriteAction.remove) ...[
                     Text('confirmRemoveFavorites'.trParams({'count': '${widget.selection.length}'})),
                     for (final target in widget.selection) _identity(target),
                   ] else
@@ -325,11 +340,11 @@ class _GalleryFavoritesDialogState extends State<_GalleryFavoritesDialog> {
                               key: ValueKey('favorite-target-$index'),
                               leading: Icon(Icons.favorite, size: 18, color: UIConfig.favoriteTagColor[index]),
                               title: Text(name),
-                              selected: widget.singleCard && widget.selection.single.row.favoriteTagIndex == index,
+                              selected: choice == GalleryFavoriteAction.setCategory && widget.selection.single.row.favoriteTagIndex == index,
                               trailing: favoriteSetting.favoriteCounts[index] < 0 ? null : Text('${favoriteSetting.favoriteCounts[index]}'),
                               onTap: () => _submit(switch (choice) {
-                                _FavoriteChoice.add => FavoriteWriteAction.add(index, expectedCategory: widget.sourceFolder),
-                                _FavoriteChoice.move => FavoriteWriteAction.move(index, expectedCategory: widget.sourceFolder),
+                                GalleryFavoriteAction.add => FavoriteWriteAction.add(index, expectedCategory: widget.sourceFolder),
+                                GalleryFavoriteAction.move => FavoriteWriteAction.move(index, expectedCategory: widget.sourceFolder),
                                 _ => FavoriteWriteAction.setCategory(index, expectedCategory: widget.sourceFolder),
                               }),
                             ),
@@ -346,9 +361,13 @@ class _GalleryFavoritesDialogState extends State<_GalleryFavoritesDialog> {
                         ? MaterialLocalizations.of(context).closeButtonLabel
                         : 'cancel'.tr),
               ),
-              if (!busy && ready && report == null && choice == _FavoriteChoice.remove)
+              if (!busy && ready && report == null && choice == GalleryFavoriteAction.remove)
                 FilledButton(
-                  onPressed: () => _submit(FavoriteWriteAction.remove(confirmed: true, expectedCategory: widget.sourceFolder)),
+                  onPressed: () => _submit(FavoriteWriteAction.remove(
+                    confirmed: true,
+                    expectedCategory: widget.sourceFolder,
+                    expectedFolders: widget.expectedFolders,
+                  )),
                   child: Text('removeFromFavorites'.tr),
                 ),
             ],
@@ -381,7 +400,7 @@ class _GalleryFavoritesDialogState extends State<_GalleryFavoritesDialog> {
       if (_previous.containsKey(index)) 'previousFavoriteChange'.tr,
       status.tr,
       if (item.isConfirmed) item.category == null ? 'notInFavorites'.tr : item.categoryName ?? '${item.category}',
-      if (item.status == FavoriteWriteStatus.rejected && item.issue == FavoriteWriteIssue.stateChanged && widget.sourceFolder != null)
+      if (item.status == FavoriteWriteStatus.rejected && item.issue == FavoriteWriteIssue.stateChanged)
         'favoriteSourceFolderChanged'.tr
       else if (item.issue case final issue?)
         _issueLabel(issue),

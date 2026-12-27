@@ -26,7 +26,7 @@ Future<String> getSystemProxyAddress() async {
     }
   }
 
-  log.info('systemProxyAddress: $systemProxyAddress');
+  log.info('System proxy available: ${systemProxyAddress.isNotEmpty}');
   return systemProxyAddress;
 }
 

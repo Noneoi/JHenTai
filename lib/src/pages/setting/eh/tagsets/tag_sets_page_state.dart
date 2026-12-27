@@ -14,7 +14,6 @@ class TagSetsState with Scroll2TopStateMixin {
   late String apikey;
 
   LoadingState loadingState = LoadingState.idle;
-  LoadingState updateTagSetState = LoadingState.idle;
   LoadingState updateTagState = LoadingState.idle;
 
   final TextEditingController searchController = TextEditingController();

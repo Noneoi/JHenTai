@@ -22,6 +22,10 @@ class DesktopSearchPageTabView extends BasePage<DesktopSearchPageTabLogic, Deskt
   DesktopSearchPageTabState get state => logic.state;
 
   @override
+  Widget? buildMacGalleryTools(BuildContext context) =>
+      usesMacosSearchWorkspace && (state.totalCount != null || logic.canChoosePublishDateOrder) ? MacSearchResultTools(logic: logic) : null;
+
+  @override
   AppBar? buildAppBar(BuildContext context) => null;
 
   @override

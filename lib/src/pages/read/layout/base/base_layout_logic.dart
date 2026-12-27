@@ -86,6 +86,7 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
   void toNext();
 
   void toImageIndex(int imageIndex) {
+    readPageLogic.followReader(readPageLogic.isInListReadDirection && readSetting.enablePageTurnAnime.isTrue ? imageIndex : null);
     if (readSetting.enablePageTurnAnime.isFalse) {
       jump2ImageIndex(imageIndex);
     } else {
@@ -102,7 +103,7 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
   }
 
   @mustCallSuper
-  void jump2ImageIndex(int imageIndex) {
+  FutureOr<void> jump2ImageIndex(int imageIndex) {
     if (imageIndex != readPageState.readPageInfo.currentImageIndex) {
       readPageLogic.closePageText();
     }
@@ -876,10 +877,6 @@ abstract class BaseLayoutLogic extends GetxController with GetTickerProviderStat
       applyBoxFit(BoxFit.contain, contentSize, getImageLayoutLimit(originalSize ?? contentSize));
 
   Size getImageLayoutLimit(Size originalSize) => Size(readPageState.displayRegionSize.width, double.infinity);
-
-  Alignment _computeAlignmentByTapOffset(Offset offset) {
-    return Alignment((offset.dx - Get.size.width / 2) / (Get.size.width / 2), (offset.dy - Get.size.height / 2) / (Get.size.height / 2));
-  }
 
   Future<bool> _ensureSave2AlbumPermission() async {
     List<PermissionStatus> status = await checkAndRequestPermissions();

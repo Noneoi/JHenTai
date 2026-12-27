@@ -6,10 +6,8 @@ import 'package:get/get.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
 import 'package:jhentai/src/extension/get_logic_extension.dart';
 import 'package:jhentai/src/model/search_config.dart';
-import 'package:jhentai/src/utils/toast_util.dart';
 import 'package:uuid/uuid.dart';
 
-import '../widget/eh_search_config_dialog.dart';
 import 'jh_service.dart';
 import 'local_config_service.dart';
 
@@ -76,21 +74,21 @@ class QuickSearchService extends GetxController with JHLifeCircleBeanErrorCatch 
         }
       });
 
-  Future<void> addQuickSearch(String name, SearchConfig searchConfig) async {
+  /// Returns the conflicting name for a duplicate name or query, or null on success.
+  Future<String?> addQuickSearch(String name, SearchConfig searchConfig) {
     final entry = QuickSearchEntry._(const Uuid().v4(), name, searchConfig.toJson(), null);
-    final message = await _edit((entries) {
+    return _edit((entries) {
       if (entries.any((saved) => saved.name == name)) {
-        return 'sameNameExists'.tr;
+        return name;
       }
       for (final saved in entries) {
         if (saved._config.isSameQueryAs(entry._config)) {
-          return '${'sameConfigExists'.tr}: ${saved.name}';
+          return saved.name;
         }
       }
       entries.add(entry);
       return null;
     });
-    toast(message ?? 'saveSuccess'.tr, isShort: message == null);
   }
 
   Future<QuickSearchChange> updateQuickSearch(QuickSearchEntry expected, {required String name, required SearchConfig config}) {
@@ -222,35 +220,6 @@ class QuickSearchService extends GetxController with JHLifeCircleBeanErrorCatch 
       }
       return QuickSearchChange.changed;
     });
-  }
-
-  Future<void> handleUpdateQuickSearch(QuickSearchEntry entry) async {
-    final result = await Get.dialog<Map<String, dynamic>>(
-      EHSearchConfigDialog(
-        type: EHSearchConfigDialogType.update,
-        quickSearchName: entry.name,
-        searchConfig: entry.config,
-      ),
-    );
-    if (result == null) {
-      return;
-    }
-    final delete = result['delete'] == true;
-    final change =
-        delete ? await removeQuickSearch(entry) : await updateQuickSearch(entry, name: result['quickSearchName'], config: result['searchConfig']);
-    switch (change) {
-      case QuickSearchChange.changed:
-      case QuickSearchChange.unchanged:
-        if (!delete) {
-          toast('updateSuccess'.tr);
-        }
-      case QuickSearchChange.nameTaken:
-        toast('sameNameExists'.tr);
-      case QuickSearchChange.invalidName:
-        toast('pleaseInputValidName'.tr);
-      case QuickSearchChange.stale:
-        toast('failed'.tr);
-    }
   }
 
   /// Applies an explicitly selected backup in its original order. Legacy disk migration uses onlyIfMissing.

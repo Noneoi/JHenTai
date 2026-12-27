@@ -26,6 +26,7 @@ import 'package:jhentai/src/service/local_block_rule_service.dart';
 import 'package:jhentai/src/service/local_config_service.dart';
 import 'package:jhentai/src/service/local_gallery_service.dart';
 import 'package:jhentai/src/service/log.dart';
+import 'package:jhentai/src/service/mac_gallery_links.dart';
 import 'package:jhentai/src/service/path_service.dart';
 import 'package:jhentai/src/service/quick_search_service.dart';
 import 'package:jhentai/src/service/read_progress_service.dart';
@@ -125,12 +126,24 @@ void main(List<String> args) async {
     statusBarColor: Colors.transparent,
   ));
 
+  await initializeServices();
+
+  if (Platform.isMacOS) {
+    await macGalleryLinks.start();
+  }
+  runApp(const MyApp());
+}
+
+Future<void> initializeServices() async {
+  log.beginStartup();
+  // A missing or failed config read leaves the current value unchanged.
+  advancedSetting.enableLogging.value = false;
   lifeCircleBeans = topologicalSort(lifeCircleBeans);
   for (JHLifeCircleBean bean in lifeCircleBeans) {
     await bean.initBean();
   }
-
-  runApp(const MyApp());
+  // A later initializer may have refreshed the saved settings.
+  log.finishStartup();
 }
 
 class MyApp extends StatelessWidget {
@@ -192,33 +205,31 @@ class MyApp extends StatelessWidget {
   }
 }
 
+enum _VisitState { visiting, visited }
+
 List<JHLifeCircleBean> topologicalSort(List<JHLifeCircleBean> lifeCircleBeans) {
-  // Maps to store the visiting state and result order
-  final visiting = <JHLifeCircleBean, bool>{};
-  final visited = <JHLifeCircleBean, bool>{};
+  final states = <JHLifeCircleBean, _VisitState>{};
   final result = <JHLifeCircleBean>[];
 
-  // Helper function for DFS
   void visit(JHLifeCircleBean node) {
-    if (visited.containsKey(node)) {
-      return;
+    switch (states[node]) {
+      case _VisitState.visited:
+        return;
+      case _VisitState.visiting:
+        throw Exception('Circular dependency detected');
+      case null:
+        states[node] = _VisitState.visiting;
     }
-    if (visiting[node] == true) {
-      throw Exception('Circular dependency detected');
-    }
-    visiting[node] = true;
     for (final dependency in node.initDependencies) {
       visit(dependency);
     }
-    visiting[node] = false;
-    visited[node] = true;
+    states[node] = _VisitState.visited;
     result.add(node);
   }
 
-  // Visit all nodes
   for (final node in lifeCircleBeans) {
     visit(node);
   }
 
-  return result.toList();
+  return result;
 }

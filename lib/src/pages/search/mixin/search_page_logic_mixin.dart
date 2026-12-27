@@ -66,7 +66,7 @@ mixin SearchPageLogicMixin on BasePageLogic {
 
   @override
   String get searchConfigKey => searchPageConfigKey;
-  static const searchPageConfigKey = 'search';
+  static const searchPageConfigKey = ConfigEnum.searchPageSubKey;
 
   final String suggestionBodyId = 'suggestionBodyId';
   final String galleryBodyId = 'galleryBodyId';
@@ -406,28 +406,6 @@ mixin SearchPageLogicMixin on BasePageLogic {
     return super.replaceGalleryResultSource();
   }
 
-  /// The desktop workspace also coalesces duplicate addresses inside one response.
-  @protected
-  bool get deduplicateWithinSearchPage => false;
-
-  List<Gallery> _distinctSearchGalleries(List<Gallery> galleries) {
-    if (state.galleries.isEmpty && !deduplicateWithinSearchPage) {
-      return galleries;
-    }
-    final seen = {for (final gallery in state.galleries) gallery.galleryUrl.url};
-    return deduplicateWithinSearchPage
-        ? galleries.where((gallery) => seen.add(gallery.galleryUrl.url)).toList()
-        : galleries.where((gallery) => !seen.contains(gallery.galleryUrl.url)).toList();
-  }
-
-  @override
-  Future<List<Gallery>> postHandleNewGalleries(List<Gallery> galleries, {bool cleanDuplicate = true}) {
-    if (UIConfig.isMacOS && isGalleryQuery && cleanDuplicate) {
-      return super.postHandleNewGalleries(_distinctSearchGalleries(galleries), cleanDuplicate: false);
-    }
-    return super.postHandleNewGalleries(galleries, cleanDuplicate: cleanDuplicate);
-  }
-
   Future<void> returnToResumeQuery() async {
     final intent = _resumeIntent;
     if (intent != null && _canRepeatResume(intent)) {
@@ -615,8 +593,8 @@ mixin SearchPageLogicMixin on BasePageLogic {
         if (rows.isEmpty) {
           return const [];
         }
-        final unique = _distinctSearchGalleries(rows);
-        await tagTranslationService.translateTagsInBatchIfNeeded(unique.expand((row) => row.tags.values).expand((tags) => tags));
+        final unique = distinctPageGalleries(rows);
+        await translateGalleryTagsIfNeeded(unique);
         checkCurrent();
         // Reuse the same rule snapshot across pages. Drift refreshes it if rules are edited during the request.
         rules ??= localBlockRuleService.watchGalleryRules().listen((updated) {
@@ -907,7 +885,7 @@ mixin SearchPageLogicMixin on BasePageLogic {
       }
     }
 
-    log.info('Get redirect url success:${state.redirectUrl}');
+    log.info('Search redirect received');
     return loadMore(checkLoadingState: false);
   }
 
@@ -1081,6 +1059,15 @@ mixin SearchPageLogicMixin on BasePageLogic {
     }
     final site = Uri.parse(source.url).host == Uri.parse(SearchResumeSite.ex.indexUrl).host ? SearchResumeSite.ex : SearchResumeSite.eh;
     return (config: source.config.copyWith(), site: site);
+  }
+
+  @override
+  void openGalleryTab(BuildContext context, Gallery gallery) {
+    if (!isSearchResumeTabActive || isClosed) {
+      return;
+    }
+    state.searchFieldFocusNode.unfocus();
+    super.openGalleryTab(context, gallery);
   }
 
   @override

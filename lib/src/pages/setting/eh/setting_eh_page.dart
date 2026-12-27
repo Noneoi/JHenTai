@@ -19,8 +19,10 @@ import 'dart:io';
 import '../../../exception/eh_site_exception.dart';
 import '../../../setting/eh_setting.dart';
 import '../../../service/log.dart';
+import '../../../service/local_config_service.dart';
 import '../../../utils/route_util.dart';
 import '../../../utils/snack_util.dart';
+import '../../../utils/toast_util.dart';
 
 import '../../../model/profile.dart';
 
@@ -31,7 +33,7 @@ class SettingEHPage extends StatefulWidget {
   State<SettingEHPage> createState() => _SettingEHPageState();
 }
 
-class _SettingEHPageState extends State<SettingEHPage> {
+class _SettingEHPageState extends State<SettingEHPage> with SafeSetStateMixin {
   bool isDonator = false;
   int? currentConsumption;
   int? totalLimit;
@@ -46,6 +48,9 @@ class _SettingEHPageState extends State<SettingEHPage> {
   LoadingState assetsLoadingState = LoadingState.idle;
 
   List<Profile> profiles = [];
+  Object? _profileSource;
+  Future<void>? _profileWrite;
+  CancelToken? _menuDemand;
   LoadingState profileLoadingState = LoadingState.idle;
 
   @override
@@ -54,6 +59,13 @@ class _SettingEHPageState extends State<SettingEHPage> {
     fetchDataFromHomePage();
     _loadProfile();
     getAssets();
+  }
+
+  @override
+  void dispose() {
+    // Only withdraw this consumer. The site listener can still need its retries.
+    _menuDemand?.cancel();
+    super.dispose();
   }
 
   @override
@@ -83,19 +95,44 @@ class _SettingEHPageState extends State<SettingEHPage> {
   Widget _buildSiteSegmentControl() {
     return ListTile(
       title: Text('site'.tr),
-      onTap: () => ehSetting.saveSite(ehSetting.site.value == 'EH' ? 'EX' : 'EH'),
+      onTap: () => _chooseSite(ehSetting.site.value == 'EH' ? 'EX' : 'EH'),
       trailing: CupertinoSlidingSegmentedControl<String>(
         groupValue: ehSetting.site.value,
         children: const {
           'EH': Text('E-Hentai'),
           'EX': Text('EXHentai'),
         },
-        onValueChanged: (value) {
-          ehSetting.saveSite(value ?? 'EH');
-          _loadProfile();
-        },
+        onValueChanged: (value) => _chooseSite(value ?? 'EH', refresh: true),
       ),
     );
+  }
+
+  Future<void> _chooseSite(String value, {bool refresh = false}) async {
+    if (!Platform.isMacOS) {
+      ehSetting.saveSite(value);
+      if (refresh) {
+        _loadProfile();
+      }
+      return;
+    }
+    final settings = ehSetting;
+    final login = userSetting.loginSession;
+    final switching = settings.site.value != value;
+    final save = settings.saveSite(value);
+    final selection = settings.selection;
+    bool current() => mounted && identical(settings, ehSetting) && selection == settings.selection && login == userSetting.loginSession;
+    try {
+      await save;
+    } catch (error) {
+      if (current()) {
+        log.warning('Site selection was not saved: ${error.runtimeType}');
+        toast((error == PreferenceSaveFailure.sessionChanged ? 'favoriteSourceChanged' : 'saveFailed').tr);
+      }
+      return;
+    }
+    if (refresh && current() && settings.site.value == value) {
+      await _loadProfile(switching: switching);
+    }
   }
 
   Widget _buildRedirect2EH() {
@@ -112,6 +149,7 @@ class _SettingEHPageState extends State<SettingEHPage> {
   }
 
   Widget _buildProfile() {
+    final current = _profileSource == ehRequest.siteSession;
     return ListTile(
       title: Text('profileSetting'.tr),
       subtitle: Text('resetIfSwitchSite'.tr),
@@ -121,23 +159,26 @@ class _SettingEHPageState extends State<SettingEHPage> {
         children: [
           LoadingStateIndicator(
             useCupertinoIndicator: true,
-            loadingState: profileLoadingState,
+            loadingState: current ? profileLoadingState : LoadingState.idle,
             indicatorRadius: 10,
             idleWidgetBuilder: () => const SizedBox(),
             errorWidgetSameWithIdle: true,
             successWidgetBuilder: () {
               int number = profiles.firstWhere((p) => p.selected).number;
+              final options = profiles;
+              final source = _profileSource;
               return DropdownButton<int>(
                 value: number,
                 elevation: 4,
                 alignment: AlignmentDirectional.centerEnd,
-                onChanged: (int? newValue) {
-                  ehRequest.storeEHCookies([Cookie('sp', newValue?.toString() ?? '1')]);
-                  setStateSafely(() {
-                    for (Profile value in profiles) {
-                      value.selected = value.number == newValue;
-                    }
-                  });
+                onChanged: (value) {
+                  if (!Platform.isMacOS) {
+                    ehRequest.storeEHCookies([Cookie('sp', value?.toString() ?? '1')]);
+                    _showProfile(value);
+                  } else if (value != null && (number != value || _profileWrite != null) &&
+                      source == ehRequest.siteSession && identical(options, profiles)) {
+                    _queueProfile(value, options);
+                  }
                 },
                 items: profiles.map((p) => DropdownMenuItem(child: Text(p.name), value: p.number)).toList(),
               );
@@ -147,6 +188,50 @@ class _SettingEHPageState extends State<SettingEHPage> {
         ],
       ),
     );
+  }
+
+  void _showProfile(int? selected) {
+    setStateSafely(() {
+      for (final profile in profiles) {
+        profile.selected = profile.number == selected;
+      }
+    });
+  }
+
+  // A successful sp edit changes the image session. Start the next write
+  // only after that publication, still bound to the original list and site.
+  void _queueProfile(int selected, List<Profile> options) {
+    final client = ehRequest;
+    final source = client.siteSession;
+    final selection = ehSetting.selection;
+    bool current() => mounted && source == ehRequest.siteSession && selection == ehSetting.selection && identical(profiles, options);
+    final previous = _profileWrite;
+    Future<void> save() async {
+      if (previous != null) {
+        await previous;
+      }
+      if (!current() || options.any((p) => p.number == selected && p.selected)) {
+        return;
+      }
+      try {
+        await client.storeEHCookies([Cookie('sp', '$selected')]);
+        if (current()) {
+          _showProfile(selected);
+        }
+      } catch (error) {
+        if (current()) {
+          log.warning('Profile selection was not saved: ${error.runtimeType}');
+          toast((error == PreferenceSaveFailure.sessionChanged ? 'favoriteSourceChanged' : 'saveFailed').tr);
+        }
+      }
+    }
+
+    final pending = _profileWrite = save();
+    pending.whenComplete(() {
+      if (identical(_profileWrite, pending)) {
+        _profileWrite = null;
+      }
+    });
   }
 
   Widget _buildSiteSetting() {
@@ -349,49 +434,61 @@ class _SettingEHPageState extends State<SettingEHPage> {
     });
   }
 
-  Future<void> _loadProfile() async {
-    if (profileLoadingState == LoadingState.loading) {
+  Future<void> _loadProfile({bool switching = false}) async {
+    final client = ehRequest;
+    final source = client.siteSession;
+    if (client.accountInvalid || (profileLoadingState == LoadingState.loading && _profileSource == source)) {
       return;
     }
 
+    final refreshing = Platform.isMacOS && _profileSource == source;
     setStateSafely(() {
+      _profileSource = source;
+      if (!refreshing) {
+        profiles = [];
+      }
       profileLoadingState = LoadingState.loading;
     });
 
-    log.debug('Load profile');
-
-    try {
-      var settings = await retry(
-        () => ehRequest.requestSettingPage(EHSpiderParser.settingPage2SiteSetting),
-        retryIf: (e) => e is DioException,
-        maxAttempts: 3,
-      );
-      profiles = settings.profiles;
-    } on DioException catch (e) {
-      log.error('Load profile fail', e.errorMsg);
-      snack('loadProfileFailed'.tr, e.errorMsg ?? '', isShort: false);
-      setStateSafely(() {
-        profileLoadingState = LoadingState.error;
-      });
-      return;
-    } on EHSiteException catch (e) {
-      log.error('Load profile fail', e.message);
-      snack('loadProfileFailed'.tr, e.message, isShort: false);
-      setStateSafely(() {
-        profileLoadingState = LoadingState.error;
-      });
-      return;
-    } catch (e) {
-      log.error('Load profile fail', e.toString());
-      setStateSafely(() {
-        profileLoadingState = LoadingState.error;
-      });
-      return;
+    bool sameMenu() => mounted && _profileSource == source && ehRequest.siteSession == source && !client.accountInvalid;
+    // Keep the list until all choices made on it have published or failed.
+    // A late callback from the last painted menu can still submit a choice.
+    while (refreshing && _profileWrite != null) {
+      await _profileWrite;
+      if (!sameMenu()) {
+        return;
+      }
     }
-
-    setStateSafely(() {
-      profileLoadingState = LoadingState.success;
-    });
+    final reading = client.settingsReadSession;
+    bool current() => sameMenu() && (!refreshing || _profileWrite == null) && reading == client.settingsReadSession;
+    try {
+      final pending = switching ? siteSetting.takeSwitchRead(_menuDemand ??= CancelToken()) : null;
+      final settings = await (pending ?? fetchSitePreferences(client, current));
+      if (!current() || settings == null) {
+        return;
+      }
+      final options = settings.profiles;
+      if (!options.any((p) => p.selected)) {
+        throw const FormatException('No selected site profile');
+      }
+      setStateSafely(() {
+        profiles = options;
+        profileLoadingState = LoadingState.success;
+      });
+    } catch (error) {
+      if (!current()) {
+        return;
+      }
+      log.warning('Load profile failed: ${error.runtimeType}');
+      if (error is DioException || error is EHSiteException) {
+        snack('loadProfileFailed'.tr, error is DioException ? error.errorMsg ?? '' : (error as EHSiteException).message, isShort: false);
+      }
+      setStateSafely(() => profileLoadingState = LoadingState.error);
+    } finally {
+      if (sameMenu() && profileLoadingState == LoadingState.loading) {
+        setStateSafely(() => profileLoadingState = profiles.isEmpty ? LoadingState.idle : LoadingState.success);
+      }
+    }
   }
 
   Future<void> resetLimit() async {

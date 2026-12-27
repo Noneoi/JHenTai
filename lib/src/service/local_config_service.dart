@@ -24,10 +24,10 @@ class LocalConfig {
 
   Map<String, dynamic> toJson() {
     return {
-      "configKey": this.configKey.key,
-      "subConfigKey": this.subConfigKey,
-      "value": this.value,
-      "utime": this.utime,
+      "configKey": configKey.key,
+      "subConfigKey": subConfigKey,
+      "value": value,
+      "utime": utime,
     };
   }
 
@@ -45,16 +45,48 @@ LocalConfigService localConfigService = LocalConfigService();
 
 typedef LocalConfigSnapshot = ({String value, String utime});
 
+enum PreferenceSaveFailure implements Exception { sessionChanged, storage }
+
 class LocalConfigService with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
   LocalConfigService([this._database]);
 
   final AppDb? _database;
   AppDb get _db => _database ?? appDb;
+  bool usesDatabase(AppDb db) => identical(_db, db);
 
   static const String defaultSubConfigKey = '';
 
   final _readIndexChanges = StreamController<Map<String, String?>>.broadcast(sync: true);
   final _pendingEdits = <ConfigEnum, Future<void>>{};
+  int _identityWrites = 0;
+  final _failedIdentityWrites = <ConfigEnum>{};
+  // Inside the cookie queue, later edits have not started. Direct identity
+  // writes can still be pending or have failed independently of that queue.
+  bool get identityWritesSettled => _failedIdentityWrites.isEmpty && _identityWrites == 0;
+  bool get identityReady => identityWritesSettled && pendingCookieEdits == null;
+
+  // Deliberately separate from write(): explicit re-login and site changes
+  // can persist identical values and must still revoke cached permissions.
+  Future<void> Function(ConfigEnum, Map<String, Object?> changes, void Function() apply)? preservePagePreferences;
+  Future<void>? get pendingCookieEdits => _pendingEdits[ConfigEnum.ehCookie];
+
+  // Some login callers deliberately do not await their writes. Never infer a
+  // stable anonymous account from a partially committed login or logout.
+  Future<T> _track<T>(ConfigEnum key, Future<T> operation) {
+    if (key != ConfigEnum.ehCookie && key != ConfigEnum.userSetting && key != ConfigEnum.EHSetting) {
+      return operation;
+    }
+    _identityWrites++;
+    return operation.then((value) {
+      _identityWrites--;
+      _failedIdentityWrites.remove(key);
+      return value;
+    }, onError: (Object error, StackTrace stack) {
+      _identityWrites--;
+      _failedIdentityWrites.add(key);
+      Error.throwWithStackTrace(error, stack);
+    });
+  }
 
   /// The keys and values committed by this instance. A null value means a deleted row.
   Stream<Map<String, String?>> get readIndexChanges => _readIndexChanges.stream;
@@ -71,11 +103,71 @@ class LocalConfigService with JHLifeCircleBeanErrorCatch implements JHLifeCircle
       mode: InsertMode.insertOrReplace,
     );
     if (configKey != ConfigEnum.readIndexRecord) {
-      return write;
+      return _track(configKey, write);
     }
     return write.then((result) {
       _readIndexChanges.add({subConfigKey: value});
       return result;
+    });
+  }
+
+  /// Copy legacy settings in one transaction. A retry on a modern installation
+  /// can fill gaps, but must leave subsequent edits intact.
+  Future<void> importLegacyValues(Map<ConfigEnum, Map<String, String>> groups, {required bool onlyIfMissing}) async {
+    if (groups.isEmpty) {
+      return;
+    }
+    final db = _db;
+    final changed = <ConfigEnum, Map<String, String>>{};
+    final time = DateTime.now().toString();
+    await db.transaction(() async {
+      final rows = <LocalConfigData>[];
+      for (final group in groups.entries) {
+        final values = Map.of(group.value);
+        if (onlyIfMissing) {
+          final existing = await readValues(db, group.key, values.keys);
+          values.removeWhere((key, _) => existing.containsKey(key));
+        }
+        if (values.isEmpty) {
+          continue;
+        }
+        changed[group.key] = values;
+        for (final entry in values.entries) {
+          rows.add(LocalConfigData(configKey: group.key.key, subConfigKey: entry.key, value: entry.value, utime: time));
+        }
+      }
+      for (final (index, chunk) in rows.slices(500).indexed) {
+        if (index > 0) {
+          await Future<void>.delayed(Duration.zero);
+        }
+        await db.batch((batch) => batch.insertAll(db.localConfig, chunk, mode: onlyIfMissing ? InsertMode.insertOrIgnore : InsertMode.insertOrReplace));
+      }
+      for (final group in changed.entries) {
+        final saved = await readValues(db, group.key, group.value.keys);
+        if (group.value.entries.any((entry) => saved[entry.key] != entry.value)) {
+          throw StateError('Legacy setting did not persist: ${group.key.name}');
+        }
+      }
+    });
+    if (changed[ConfigEnum.readIndexRecord] case final positions?) {
+      _readIndexChanges.add(positions);
+    }
+  }
+
+  /// Move the row itself so a failed write cannot discard the old search.
+  Future<void> renameSearchKey(String previous, String next) async {
+    final db = _db;
+    const search = ConfigEnum.searchConfig;
+    await db.transaction(() async {
+      final records = await readValues(db, search, [previous, next]);
+      if (!records.containsKey(previous) || records.containsKey(next)) {
+        return;
+      }
+      final query = db.update(db.localConfig)..where((row) => row.configKey.equals(search.key) & row.subConfigKey.equals(previous));
+      if (await query.write(LocalConfigCompanion(subConfigKey: Value(next))) != 1 ||
+          await read(configKey: search, subConfigKey: next) != records[previous]) {
+        throw StateError('Could not migrate the saved search');
+      }
     });
   }
 
@@ -229,7 +321,7 @@ class LocalConfigService with JHLifeCircleBeanErrorCatch implements JHLifeCircle
         .delete()
         .then((value) => value > 0);
     if (configKey != ConfigEnum.readIndexRecord) {
-      return delete;
+      return _track(configKey, delete);
     }
     return delete.then((result) {
       _readIndexChanges.add({subConfigKey: null});

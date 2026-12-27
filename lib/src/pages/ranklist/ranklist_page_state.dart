@@ -1,20 +1,15 @@
 import 'dart:collection';
 
+import 'package:flutter/foundation.dart';
+
+import '../../enum/ranklist_type.dart';
 import '../../model/gallery.dart';
+import '../../model/search_tag.dart';
 import '../../routes/routes.dart';
 import '../base/old_base_page_state.dart';
 import 'ranklist_filter.dart';
 
-enum RanklistType {
-  allTime(11),
-  year(12),
-  month(13),
-  day(15);
-
-  const RanklistType(this.siteParameter);
-
-  final int siteParameter;
-}
+export '../../enum/ranklist_type.dart' show RanklistType;
 
 enum RanklistFilterStatus { idle, filling, scanning, awaitingScroll, endOfList, paused, complete, cooldown, error }
 
@@ -38,8 +33,34 @@ class RanklistPageState extends OldBasePageState {
   List<Gallery>? _filteredGalleries;
   List<Gallery>? _fullScanGalleries;
 
+  Set<SearchTagIdentity> _hiddenTags = const {};
+  bool useHiddenTags = false;
+  int get hiddenTagCount => _hiddenTags.length;
+
+  bool setHiddenTags(Set<SearchTagIdentity> tags) {
+    if (setEquals(_hiddenTags, tags)) {
+      return false;
+    }
+    _hiddenTags = tags;
+    _invalidateFilters();
+    return true;
+  }
+
+  bool _isHidden(Gallery gallery) {
+    if (_hiddenTags.isNotEmpty) {
+      for (final group in gallery.tags.values) {
+        for (final tag in group) {
+          if (_hiddenTags.contains(RanklistFilter.siteTag(tag.tagData))) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
   List<Gallery> get visibleGalleries {
-    if (_filters.isEmpty) {
+    if (_filters.isEmpty && _hiddenTags.isEmpty) {
       return galleries;
     }
 
@@ -49,9 +70,14 @@ class RanklistPageState extends OldBasePageState {
   List<Gallery> _filterGalleries() {
     final predicates = _filters.map((filter) => filter.createPredicate()).toList(growable: false);
     final matches = _filterMatches ??= Expando<bool>();
-    return (_fullScanGalleries ?? galleries).where((gallery) {
-      // Match galleries eligible for display after local blocking rules.
-      return !gallery.blockedByLocalRules && (matches[gallery] ??= predicates.every((predicate) => predicate(gallery)));
+    final source = _filters.isEmpty ? galleries : _fullScanGalleries ?? galleries;
+    return source.where((gallery) {
+      // Preserve the local page placeholder during ordinary browsing. Never
+      // count that placeholder as a match in a text-filter scan.
+      if (gallery.blockedByLocalRules) {
+        return _filters.isEmpty;
+      }
+      return matches[gallery] ??= !_isHidden(gallery) && predicates.every((predicate) => predicate(gallery));
     }).toList(growable: false);
   }
 

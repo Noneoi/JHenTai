@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -23,9 +24,12 @@ import '../../../../exception/eh_site_exception.dart';
 import '../../../../setting/eh_setting.dart';
 import '../../../../utils/cookie_util.dart';
 import '../../../../service/log.dart';
+import '../../../../service/local_config_service.dart';
 import '../../../../utils/route_util.dart';
 import '../../../../utils/snack_util.dart';
 import 'login_page_state.dart';
+
+part 'macos_login.dart';
 
 class LoginPageLogic extends GetxController with GetSingleTickerProviderStateMixin {
   static const formId = 'formId';
@@ -34,6 +38,7 @@ class LoginPageLogic extends GetxController with GetSingleTickerProviderStateMix
   static const loadingStateId = 'loadingStateId';
 
   final LoginPageState state = LoginPageState();
+  AccountLogin? _pendingLogin;
 
   late TabController tabController;
 
@@ -52,6 +57,11 @@ class LoginPageLogic extends GetxController with GetSingleTickerProviderStateMix
 
   @override
   void onClose() {
+    if (_pendingLogin != null) {
+      _pendingLogin!.cancel();
+      _pendingLogin = null;
+      state.loginState = LoadingState.idle;
+    }
     tabController.removeListener(_onTabChanged);
     tabController.dispose();
     super.onClose();
@@ -124,6 +134,11 @@ class LoginPageLogic extends GetxController with GetSingleTickerProviderStateMix
       return;
     }
 
+    if (Platform.isMacOS) {
+      unawaited(_loginOnMac(state.loginType));
+      return;
+    }
+
     if (state.loginType == LoginType.password) {
       _handlePasswordLogin();
     } else if (state.loginType == LoginType.cookie && state.cookieVerificationType == CookieVerificationType.normal) {
@@ -186,24 +201,34 @@ class LoginPageLogic extends GetxController with GetSingleTickerProviderStateMix
       ipbPassHash: userInfoOrErrorMsg['ipbPassHash'],
     );
 
-    ehRequest
-        .requestForum(
-      userInfoOrErrorMsg['ipbMemberId'],
-      EHSpiderParser.profilePage2UserInfo,
-    )
-        .then((userInfo) {
-      userSetting.saveUserNameAndAvatarAndNickName(
-        userName: userInfo!['userName']!,
-        avatarImgUrl: userInfo['avatarImgUrl'],
-        nickName: userInfo['nickName']!,
-      );
-    });
+    unawaited(_refreshLoginProfile(userInfoOrErrorMsg['ipbMemberId']));
 
     state.loginState = LoadingState.success;
     update([loadingStateId]);
 
     toast('loginSuccess'.tr);
     backRoute(currentRoute: Routes.login);
+  }
+
+  // This optional request can outlive the login page and a second login
+  // with the same member ID. Bind the edit before the request is sent.
+  Future<void> _refreshLoginProfile(int member) async {
+    final client = ehRequest;
+    final user = userSetting;
+    final current = Platform.isMacOS ? client.captureSession() : null;
+    try {
+      final profile = await client.requestForum(member, EHSpiderParser.profilePage2UserInfo);
+      if (profile == null || (current != null && (!current() || !identical(user, userSetting) || user.ipbMemberId.value != member))) {
+        return;
+      }
+      await user.saveUserNameAndAvatarAndNickName(
+        userName: profile['userName']!,
+        avatarImgUrl: profile['avatarImgUrl'],
+        nickName: profile['nickName']!,
+      );
+    } catch (error) {
+      log.warning('Could not refresh account profile: ${error.runtimeType}');
+    }
   }
 
   Future<void> _handleCookieLoginNormal() async {
@@ -535,6 +560,9 @@ class LoginPageLogic extends GetxController with GetSingleTickerProviderStateMix
   }
 
   Future<void> handleWebLogin() async {
+    if (Platform.isMacOS) {
+      return _loginOnMac(LoginType.web);
+    }
     if (GetPlatform.isWindows || GetPlatform.isLinux) {
       if (!await WebviewWindow.isWebviewAvailable()) {
         toast('webLoginIsDisabled'.tr);
@@ -596,12 +624,7 @@ class LoginPageLogic extends GetxController with GetSingleTickerProviderStateMix
       );
 
       /// get username and avatar
-      Map<String, String?>? userInfo = await ehRequest.requestForum(ipbMemberId, EHSpiderParser.profilePage2UserInfo);
-      userSetting.saveUserNameAndAvatarAndNickName(
-        userName: userInfo!['userName']!,
-        avatarImgUrl: userInfo['avatarImgUrl'],
-        nickName: userInfo['nickName']!,
-      );
+      await _refreshLoginProfile(ipbMemberId);
 
       state.cookieLoginLoadingState = LoadingState.success;
     } finally {
@@ -640,12 +663,7 @@ class LoginPageLogic extends GetxController with GetSingleTickerProviderStateMix
       );
 
       /// get username and avatar
-      Map<String, String?>? userInfo = await ehRequest.requestForum(ipbMemberId, EHSpiderParser.profilePage2UserInfo);
-      userSetting.saveUserNameAndAvatarAndNickName(
-        userName: userInfo!['userName']!,
-        avatarImgUrl: userInfo['avatarImgUrl'],
-        nickName: userInfo['nickName']!,
-      );
+      await _refreshLoginProfile(ipbMemberId);
 
       state.cookieLoginLoadingState = LoadingState.success;
     } finally {

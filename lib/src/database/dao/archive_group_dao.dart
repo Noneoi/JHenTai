@@ -10,15 +10,45 @@ class ArchiveGroupDao {
     return appDb.into(appDb.archiveGroup).insert(archiveGroupData, mode: InsertMode.insertOrIgnore);
   }
 
-  static Future<int> renameArchiveGroup(String oldGroupName, String newGroupName) async {
-    return (appDb.update(appDb.archiveGroup)..where((tbl) => tbl.groupName.equals(oldGroupName))).write(ArchiveGroupCompanion(groupName: Value(newGroupName)));
+  static Future<void> changeGroup(String? from, String? to, {required bool destinationExists}) async {
+    final groups = appDb.archiveGroup;
+    if (from != null) {
+      // A task outside the caller's snapshot must not lose its group.
+      final remaining = appDb.select(appDb.archiveDownloaded)
+        ..where((row) => row.groupName.equals(from))
+        ..limit(1);
+      if (await remaining.getSingleOrNull() != null) {
+        throw StateError('Archive group is not empty');
+      }
+      final changed = to == null || destinationExists
+          ? await (appDb.delete(groups)..where((row) => row.groupName.equals(from))).go()
+          : await (appDb.update(groups)..where((row) => row.groupName.equals(from))).write(ArchiveGroupCompanion(groupName: Value(to)));
+      if (changed != 1) {
+        throw StateError('Missing archive group');
+      }
+    } else if (!destinationExists && to != null) {
+      final last = await (appDb.select(groups)
+            ..orderBy([(row) => OrderingTerm.desc(row.sortOrder)])
+            ..limit(1))
+          .getSingleOrNull();
+      await insertArchiveGroup(ArchiveGroupData(groupName: to, sortOrder: (last?.sortOrder ?? -1) + 1));
+    }
+
+    if (to != null && await (appDb.select(groups)..where((row) => row.groupName.equals(to))).getSingleOrNull() == null) {
+      throw StateError('Missing destination archive group');
+    }
   }
 
-  static Future<int> updateArchiveGroupOrder(String groupName, int sortOrder) async {
-    return (appDb.update(appDb.archiveGroup)..where((tbl) => tbl.groupName.equals(groupName))).write(ArchiveGroupCompanion(sortOrder: Value(sortOrder)));
-  }
-
-  static Future<int> deleteArchiveGroup(String groupName) async {
-    return (appDb.delete(appDb.archiveGroup)..where((tbl) => tbl.groupName.equals(groupName))).go();
+  static Future<void> updateArchiveGroupOrder(List<String> order) async {
+    await appDb.batch((batch) {
+      for (final (index, name) in order.indexed) {
+        final change = ArchiveGroupCompanion(sortOrder: Value(index));
+        batch.update(appDb.archiveGroup, change, where: (row) => row.groupName.equals(name));
+      }
+    });
+    final stored = await selectArchiveGroups();
+    if (stored.length != order.length || stored.indexed.any((e) => e.$2.sortOrder != e.$1 || e.$2.groupName != order[e.$1])) {
+      throw StateError('Incomplete archive group order');
+    }
   }
 }

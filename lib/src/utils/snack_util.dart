@@ -12,16 +12,27 @@ void snack(
   String message, {
   bool isShort = true,
   VoidCallback? onPressed,
-}) async {
-  ScaffoldMessenger.of(Get.context!).hideCurrentSnackBar();
-  ScaffoldMessenger.of(Get.context!).showSnackBar(
+}) {
+  // Restored downloads can finish before the first window or after teardown.
+  final context = Get.context;
+  if (context == null || !context.mounted) {
+    return;
+  }
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  if (messenger == null) {
+    return;
+  }
+  messenger.hideCurrentSnackBar();
+  messenger.showSnackBar(
     SnackBar(
       content: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: () {
           if (onPressed != null) {
             onPressed();
-            ScaffoldMessenger.of(Get.context!).hideCurrentSnackBar();
+            if (messenger.mounted) {
+              messenger.hideCurrentSnackBar();
+            }
           }
         },
         child: Column(

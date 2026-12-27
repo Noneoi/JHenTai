@@ -34,7 +34,7 @@ class EHGalleryDetailDialog extends StatelessWidget {
         ),
         _Item(name: ('language'.tr), value: (galleryDetail.language)),
         _Item(name: ('pageCount'.tr), value: (galleryDetail.pageCount.toString())),
-        _Item(name: ('favoriteCount'.tr), value: (galleryDetail.favoriteCount.toString())),
+        _Item(name: ('favoriteCount'.tr), value: galleryDetail.favoriteCount?.toString() ?? '—'),
         _Item(name: ('ratingCount'.tr), value: (galleryDetail.ratingCount.toString())),
         _Item(name: ('rating'.tr), value: (galleryDetail.realRating.toString())),
       ],
@@ -68,14 +68,12 @@ class _Item extends StatelessWidget {
             const SizedBox(width: 12),
             Expanded(
               flex: 3,
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  Container(
-                    constraints: const BoxConstraints(maxWidth: UIConfig.galleryDetailDialogItemValueMaxWidth),
-                    child: Text(value?.breakWord ?? '', style: UIConfig.galleryDetailDialogItemValueTextStyle),
-                  )
-                ],
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: UIConfig.galleryDetailDialogItemValueMaxWidth),
+                  child: Text(value?.breakWord ?? '', style: UIConfig.isMacOS ? const TextStyle(fontSize: 14) : UIConfig.galleryDetailDialogItemValueTextStyle),
+                ),
               ),
             ),
           ],

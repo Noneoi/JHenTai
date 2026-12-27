@@ -1,16 +1,14 @@
-import 'dart:async';
-
-import 'package:flutter/foundation.dart';
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:get/get.dart';
+import 'package:url_launcher/url_launcher_string.dart';
 
+import '../../config/ui_config.dart';
+import '../../consts/eh_consts.dart';
+import '../../network/eh_request.dart';
+import '../../setting/favorite_setting.dart';
 import '../../setting/user_setting.dart';
-import '../../utils/route_util.dart';
-import '../../widget/eh_wheel_scroll_listener.dart';
 import '../../widget/loading_state_indicator.dart';
-import '../layout/home_tab_scope.dart';
+import '../../widget/mac_gallery_query.dart';
 import 'favorite_page_logic.dart';
 
 class MacFavoriteQueryField extends StatelessWidget {
@@ -36,18 +34,13 @@ class MacFavoriteQueryField extends StatelessWidget {
         enabled: enabled,
         textInputAction: TextInputAction.search,
         onSubmitted: (_) => _submit(),
-        decoration: InputDecoration(
-          isDense: true,
-          border: const OutlineInputBorder(),
-          labelText: 'favoriteSiteSearch'.tr,
-          prefixIcon: IconButton(tooltip: 'search'.tr, icon: const Icon(Icons.search), onPressed: enabled ? _submit : null),
-          suffixIcon: value.text.isEmpty && (logic.state.searchConfig.keyword?.isEmpty ?? true)
-              ? null
-              : IconButton(
-                  tooltip: 'clearKey'.tr,
-                  icon: const Icon(Icons.clear),
-                  onPressed: enabled ? () => logic.submitFavoriteKeyword('') : null,
-                ),
+        style: Theme.of(context).textTheme.bodyMedium,
+        textAlignVertical: TextAlignVertical.center,
+        decoration: macGalleryQueryDecoration(
+          context,
+          hint: 'favoriteSiteSearch'.tr,
+          onSubmit: enabled ? _submit : null,
+          onClear: !enabled || (value.text.isEmpty && (logic.state.searchConfig.keyword?.isEmpty ?? true)) ? null : () => logic.submitFavoriteKeyword(''),
         ),
       ),
     );
@@ -62,10 +55,54 @@ class MacFavoriteLoadedTools extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final category = logic.localGalleryCategory;
+    return Wrap(spacing: 5, crossAxisAlignment: WrapCrossAlignment.center, children: [
+      PopupMenuButton<String>(
+        key: const ValueKey('favorite-loaded-category'),
+        tooltip: 'favoriteLoadedCategory'.tr,
+        initialValue: category ?? '',
+        position: PopupMenuPosition.under,
+        onSelected: (value) => logic.setLocalGalleryCategory(value.isEmpty ? null : value),
+        itemBuilder: (_) => [
+          PopupMenuItem(value: '', child: Text('favoriteAllCategories'.tr)),
+          for (final name in const ['Doujinshi', 'Manga', 'Image Set', 'Game CG', 'Artist CG', 'Cosplay', 'Non-H', 'Asian Porn', 'Western', 'Misc'])
+            PopupMenuItem(value: name, child: Text(name.tr)),
+        ],
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 9),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Flexible(child: Text((category ?? 'favoriteAllCategories').tr, style: Theme.of(context).textTheme.labelLarge)),
+            const Icon(Icons.arrow_drop_down),
+          ]),
+        ),
+      ),
+      FilterChip(
+        label: Text('favoriteTitleOrder'.tr),
+        visualDensity: VisualDensity.compact,
+        side: BorderSide.none,
+        backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
+        selected: logic.sortLoadedByTitle,
+        onSelected: logic.setSortLoadedByTitle,
+      ),
+      IconButton(
+        tooltip: 'favoriteRandomMatch'.tr,
+        icon: const Icon(Icons.shuffle, size: 19),
+        onPressed: logic.canOpenRandomLoadedGallery ? logic.openRandomLoadedGallery : null,
+      ),
+    ]);
+  }
+}
+
+class MacFavoriteRange extends StatelessWidget {
+  const MacFavoriteRange({super.key, required this.logic});
+
+  final FavoritePageLogic logic;
+
+  @override
+  Widget build(BuildContext context) {
     final tags = logic.state.searchConfig.computeTagKeywords(withTranslation: false, separator: '  ');
-    final style = Theme.of(context).textTheme.bodySmall;
+    final style = Theme.of(context).textTheme.bodySmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
+      padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         if (tags.isNotEmpty) Text(tags, style: style),
         if (logic.loadedPageCount > 0)
@@ -83,139 +120,118 @@ class MacFavoriteLoadedTools extends StatelessWidget {
               style: style,
             ),
           ),
-        Wrap(spacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
-          PopupMenuButton<String>(
-            key: const ValueKey('favorite-loaded-category'),
-            tooltip: 'favoriteLoadedCategory'.tr,
-            initialValue: category ?? '',
-            position: PopupMenuPosition.under,
-            onSelected: (value) => logic.setLocalGalleryCategory(value.isEmpty ? null : value),
-            itemBuilder: (_) => [
-              PopupMenuItem(value: '', child: Text('favoriteAllCategories'.tr)),
-              for (final name in const ['Doujinshi', 'Manga', 'Image Set', 'Game CG', 'Artist CG', 'Cosplay', 'Non-H', 'Asian Porn', 'Western', 'Misc'])
-                PopupMenuItem(value: name, child: Text(name.tr)),
-            ],
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Row(mainAxisSize: MainAxisSize.min, children: [
-                Flexible(child: Text((category ?? 'favoriteAllCategories').tr)),
-                const Icon(Icons.arrow_drop_down),
-              ]),
-            ),
-          ),
-          FilterChip(
-            label: Text('favoriteTitleOrder'.tr),
-            selected: logic.sortLoadedByTitle,
-            onSelected: logic.setSortLoadedByTitle,
-          ),
-          IconButton(
-            tooltip: 'favoriteRandomMatch'.tr,
-            icon: const Icon(Icons.shuffle),
-            onPressed: logic.canOpenRandomLoadedGallery ? logic.openRandomLoadedGallery : null,
-          ),
-        ]),
       ]),
     );
   }
 }
 
-class MacFavoriteScrollPaging extends StatefulWidget {
-  const MacFavoriteScrollPaging({super.key, required this.logic, required this.child});
+class MacFavoriteFolderTitle extends StatelessWidget {
+  const MacFavoriteFolderTitle({super.key, required this.title});
 
-  final FavoritePageLogic logic;
-  final Widget child;
+  final Widget title;
 
   @override
-  State<MacFavoriteScrollPaging> createState() => _MacFavoriteScrollPagingState();
+  Widget build(BuildContext context) {
+    void rename() => showDialog<void>(context: context, builder: (_) => const _FavoriteFolderNamesDialog());
+    return LayoutBuilder(builder: (context, constraints) {
+      const icon = Icon(Icons.drive_file_rename_outline, size: 18);
+      final label = 'renameFavoriteFolders'.tr;
+      return Row(children: [
+        Flexible(child: title),
+        if (userSetting.hasLoggedIn())
+          if (constraints.maxWidth < MediaQuery.textScalerOf(context).scale(420))
+            IconButton(icon: icon, tooltip: label, onPressed: rename)
+          else
+            TextButton.icon(icon: icon, label: Text(label), onPressed: rename),
+      ]);
+    });
+  }
 }
 
-class _MacFavoriteScrollPagingState extends State<MacFavoriteScrollPaging> {
-  int? _inputRevision;
-  int? _pendingRevision;
-  ValueListenable<String?>? _tab;
-  ModalRoute<dynamic>? _route;
-  VoidCallback? _unwatchRoute;
-
-  void _cancelInput() {
-    _inputRevision = null;
-    _pendingRevision = null;
-  }
+class _FavoriteFolderNamesDialog extends StatefulWidget {
+  const _FavoriteFolderNamesDialog();
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    // A resize or a brief visit to another tab can leave the wheel animation running.
-    MediaQuery.sizeOf(context);
-    _cancelInput();
-    final tab = HomeTabScope.of(context);
-    if (_tab != tab) {
-      _tab?.removeListener(_cancelInput);
-      _tab = tab;
-      tab?.addListener(_cancelInput);
-    }
-    final route = ModalRoute.of(context);
-    if (_route != route) {
-      _unwatchRoute?.call();
-      _route = route;
-      _unwatchRoute = route == null ? null : RouteDepartureObserver.watchPageVisibility(route, (_) => _cancelInput());
-    }
-  }
+  State<_FavoriteFolderNamesDialog> createState() => _FavoriteFolderNamesDialogState();
+}
 
-  @override
-  void dispose() {
-    _tab?.removeListener(_cancelInput);
-    _unwatchRoute?.call();
-    super.dispose();
-  }
+class _FavoriteFolderNamesDialogState extends State<_FavoriteFolderNamesDialog> {
+  final _session = ehRequest.favoriteSession;
+  final _settings = EHConsts.EUconfig;
+  bool _busy = false;
+  String? _message;
 
-  void _wheel(PointerScrollEvent event) {
-    // The wheel controller can keep animating after Flutter finishes its native scroll.
-    final positions = widget.logic.state.scrollController.positions;
-    _inputRevision = event.scrollDelta.dy > 0 && positions.length == 1 && positions.single.isScrollingNotifier.value
-        ? widget.logic.scrollPagingRevision
-        : null;
-  }
-
-  void _requestPage() {
-    final revision = _pendingRevision;
-    _pendingRevision = null;
-    if (!mounted || revision == null || revision != widget.logic.scrollPagingRevision) {
+  Future<void> _run({required bool refresh}) async {
+    final session = _session;
+    if (_busy || session == null || session != ehRequest.favoriteSession) {
       return;
     }
-    final route = _route;
-    if ((_tab == null || _tab!.value == widget.logic.state.route) && (route == null || isRouteVisible(route))) {
-      unawaited(widget.logic.loadMore());
+    setState(() {
+      _busy = true;
+      _message = null;
+    });
+    bool success;
+    try {
+      success = refresh ? await ehRequest.favoriteWrites.refreshCounts(session) : await launchUrlString(_settings, mode: LaunchMode.externalApplication);
+    } on Exception {
+      success = false;
     }
-  }
-
-  bool _scroll(ScrollNotification event) {
-    final metrics = event.metrics;
-    if (event.depth != 0 || metrics.axis != Axis.vertical) {
-      return false;
+    if (mounted) {
+      setState(() {
+        _busy = false;
+        _message = switch ((refresh, success)) {
+          (true, true) => 'favoriteNamesRefreshed',
+          (true, false) => 'favoriteNamesRefreshFailed',
+          (false, false) => 'favoriteSettingsOpenFailed',
+          (false, true) => null,
+        };
+      });
     }
-    if (event is UserScrollNotification) {
-      _inputRevision = event.direction == ScrollDirection.reverse ? widget.logic.scrollPagingRevision : null;
-    } else if (event is ScrollEndNotification) {
-      _inputRevision = null;
-    } else if (event is ScrollUpdateNotification && _inputRevision != null) {
-      final delta = event.scrollDelta ?? 0;
-      final canScroll = metrics.maxScrollExtent > metrics.minScrollExtent;
-      final previousPixels = metrics.pixels - delta;
-      if (delta > 0 && canScroll && previousPixels < metrics.maxScrollExtent && metrics.extentAfter <= 1) {
-        _pendingRevision = _inputRevision;
-        _inputRevision = null;
-        // Finish this scroll notification before updating the page controls.
-        scheduleMicrotask(_requestPage);
-      }
-    }
-    return false;
   }
 
   @override
-  Widget build(BuildContext context) => EHWheelListener(
-        onPointerScroll: _wheel,
-        child: NotificationListener<ScrollNotification>(onNotification: _scroll, child: widget.child),
-      );
+  Widget build(BuildContext context) => Obx(() {
+        final current = ehRequest.favoriteSession;
+        final valid = current != null && current == _session;
+        return AlertDialog(
+          scrollable: true,
+          insetPadding: const EdgeInsets.all(16),
+          title: Text('renameFavoriteFolders'.tr),
+          content: SizedBox(
+            width: 400,
+            child: !valid
+                ? Text((current == null ? 'needLoginToOperate' : 'favoriteSourceChanged').tr)
+                : Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                    Text('favoriteFolderNamesHint'.trParams({'site': Uri.parse(_settings).host, 'refresh': 'refreshFavoriteNames'.tr})),
+                    TextButton.icon(
+                      onPressed: _busy ? null : () => _run(refresh: false),
+                      icon: const Icon(Icons.open_in_new),
+                      label: Text('siteSetting'.tr),
+                    ),
+                    if (_busy) const LinearProgressIndicator(),
+                    if (_message case final message?) Semantics(liveRegion: true, child: Text(message.tr)),
+                    for (final (index, name) in favoriteSetting.favoriteTagNames.indexed)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: Row(children: [
+                          Icon(Icons.favorite, size: 16, color: UIConfig.favoriteTagColor[index]),
+                          const SizedBox(width: 8),
+                          Expanded(child: Text('$index · $name')),
+                        ]),
+                      ),
+                  ]),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(MaterialLocalizations.of(context).closeButtonLabel)),
+            if (valid)
+              FilledButton.icon(
+                onPressed: _busy ? null : () => _run(refresh: true),
+                icon: const Icon(Icons.refresh),
+                label: Text('refreshFavoriteNames'.tr),
+              ),
+          ],
+        );
+      });
 }
 
 class MacFavoritePageNavigation extends StatelessWidget {

@@ -16,15 +16,17 @@ class FavoriteWriteAction {
   const FavoriteWriteAction.add(int category, {int? expectedCategory}) : this._(_FavoriteAction.add, category, expectedCategory: expectedCategory);
   const FavoriteWriteAction.move(int category, {int? expectedCategory}) : this._(_FavoriteAction.move, category, expectedCategory: expectedCategory);
   const FavoriteWriteAction.setCategory(int category, {int? expectedCategory}) : this._(_FavoriteAction.setCategory, category, expectedCategory: expectedCategory);
-  const FavoriteWriteAction.remove({required bool confirmed, int? expectedCategory})
-      : this._(_FavoriteAction.remove, null, expectedCategory: expectedCategory, confirmed: confirmed);
+  const FavoriteWriteAction.remove({required bool confirmed, int? expectedCategory, Map<String, int>? expectedFolders})
+      : this._(_FavoriteAction.remove, null, expectedCategory: expectedCategory, expectedFolders: expectedFolders, confirmed: confirmed);
 
   /// Applies the user's edit only while the source still matches the form they saw.
   FavoriteWriteAction.editPopup({required FavoritePopupValue original, required FavoritePopupValue target})
       : this._(target.category == null ? _FavoriteAction.remove : _FavoriteAction.setCategory, target.category, original: original, note: target.note);
 
-  const FavoriteWriteAction._(this._kind, this._category, {int? expectedCategory, bool confirmed = true, FavoritePopupValue? original, String? note})
+  const FavoriteWriteAction._(this._kind, this._category,
+      {int? expectedCategory, Map<String, int>? expectedFolders, bool confirmed = true, FavoritePopupValue? original, String? note})
       : _expectedCategory = expectedCategory,
+        _expectedFolders = expectedFolders,
         _confirmed = confirmed,
         _original = original,
         _note = note;
@@ -32,6 +34,7 @@ class FavoriteWriteAction {
   final _FavoriteAction _kind;
   final int? _category;
   final int? _expectedCategory;
+  final Map<String, int>? _expectedFolders;
   final bool _confirmed;
   final FavoritePopupValue? _original;
   final String? _note;
@@ -89,7 +92,7 @@ class FavoriteWriteService {
   FavoriteSession? _stoppedSession;
   ({FavoriteWriteIssue? issue, DateTime? retryAfter})? _stop;
   FavoriteSession? _refreshingSession;
-  Future<void>? _countsRefresh;
+  Future<bool>? _countsRefresh;
 
   FavoriteSession? get currentSession => _request.favoriteSession;
 
@@ -187,7 +190,8 @@ class FavoriteWriteService {
     });
   }
 
-  Future<void> refreshCounts(FavoriteSession session) {
+  /// Returns true only after replacing the active account's folder names and counts.
+  Future<bool> refreshCounts(FavoriteSession session) {
     if (_refreshingSession == session) {
       return _countsRefresh!;
     }
@@ -200,18 +204,20 @@ class FavoriteWriteService {
     });
   }
 
-  Future<void> _readCounts(FavoriteSession session) async {
+  Future<bool> _readCounts(FavoriteSession session) async {
     if (currentSession != session) {
-      return;
+      return false;
     }
     try {
       final stats = await _request.readFavoriteStats(session);
       if (currentSession == session) {
         favoriteSetting.replaceManagedStats(session, stats);
+        return true;
       }
     } on FavoriteRequestFailure {
       // The existing display can continue to use its last verified counts.
     }
+    return false;
   }
 
   Future<T> _enqueue<T>(Future<T> Function() operation) {
@@ -253,7 +259,8 @@ class FavoriteWriteService {
     }
 
     final original = action._original;
-    if ((original != null && !previous.matches(original)) || (action._expectedCategory != null && previous.category != action._expectedCategory)) {
+    final expectedCategory = action._expectedCategory ?? action._expectedFolders?[gallery.url];
+    if ((original != null && !previous.matches(original)) || (expectedCategory != null && previous.category != expectedCategory)) {
       return _issue(gallery, FavoriteWriteStatus.rejected, FavoriteWriteIssue.stateChanged);
     }
     final removing = action._kind == _FavoriteAction.remove;

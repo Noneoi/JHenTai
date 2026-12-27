@@ -87,6 +87,7 @@ class FavoritePageLogic extends BasePageLogic {
   bool get _usesProjection => localGalleryCategory != null || sortLoadedByTitle || _excluded.isNotEmpty;
 
   /// A gesture can continue only the same ready, site-ordered range it started on.
+  @override
   int? get scrollPagingRevision => localGalleryCategory == null &&
           !sortLoadedByTitle &&
           hasNextPage &&

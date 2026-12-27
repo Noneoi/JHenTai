@@ -19,7 +19,7 @@ class ArchiveBotSettingsPage extends StatefulWidget {
   State<ArchiveBotSettingsPage> createState() => _ArchiveBotSettingsPageState();
 }
 
-class _ArchiveBotSettingsPageState extends State<ArchiveBotSettingsPage> {
+class _ArchiveBotSettingsPageState extends State<ArchiveBotSettingsPage> with SafeSetStateMixin {
   LoadingState _balanceState = LoadingState.idle;
   LoadingState _checkinState = LoadingState.idle;
 
@@ -109,10 +109,9 @@ class _ArchiveBotSettingsPageState extends State<ArchiveBotSettingsPage> {
       ),
     );
 
-    if (result == true) {
-      setStateSafely(() {
-        _checkBalance();
-      });
+    if (mounted && result == true) {
+      setState(() {});
+      await _checkBalance();
     }
   }
 
@@ -132,7 +131,7 @@ class _ArchiveBotSettingsPageState extends State<ArchiveBotSettingsPage> {
         apiAddress: archiveBotSetting.apiAddress.value!,
         apiKey: archiveBotSetting.apiKey.value!,
       );
-      log.info('Check balance response: $response');
+      log.info('Archive balance check succeeded: ${response.isSuccess}');
 
       if (response.isSuccess) {
         setStateSafely(() {
@@ -144,11 +143,11 @@ class _ArchiveBotSettingsPageState extends State<ArchiveBotSettingsPage> {
         setStateSafely(() => _balanceState = LoadingState.error);
       }
     } on DioException catch (e) {
-      log.error('Failed to check balance', e.errorMsg, e.stackTrace);
+      log.error('Failed to check balance', e.type, e.stackTrace);
       snack('checkBalanceFailed'.tr, e.errorMsg ?? '');
       setStateSafely(() => _balanceState = LoadingState.error);
     } catch (e) {
-      log.error('Failed to check balance', e.toString(), StackTrace.current);
+      log.error('Failed to check balance', e.runtimeType, StackTrace.current);
       snack('checkBalanceFailed'.tr, e.toString());
       setStateSafely(() => _balanceState = LoadingState.error);
     }
@@ -173,7 +172,7 @@ class _ArchiveBotSettingsPageState extends State<ArchiveBotSettingsPage> {
         apiAddress: archiveBotSetting.apiAddress.value!,
         apiKey: archiveBotSetting.apiKey.value!,
       );
-      log.info('Checkin response: $response');
+      log.info('Archive check-in succeeded: ${response.isSuccess}');
       if (response.isSuccess) {
         final checkInVO = archiveBotSetting.botType.value.parseCheckIn(response.data);
         setStateSafely(() {
@@ -186,11 +185,11 @@ class _ArchiveBotSettingsPageState extends State<ArchiveBotSettingsPage> {
         setStateSafely(() => _checkinState = LoadingState.error);
       }
     } on DioException catch (e) {
-      log.error('Failed to checkin', e.errorMsg, e.stackTrace);
+      log.error('Failed to checkin', e.type, e.stackTrace);
       snack('checkInFailed'.tr, e.errorMsg ?? '');
       setStateSafely(() => _checkinState = LoadingState.error);
     } catch (e) {
-      log.error('Failed to checkin', e.toString(), StackTrace.current);
+      log.error('Failed to checkin', e.runtimeType, StackTrace.current);
       snack('checkInFailed'.tr, e.toString());
       setStateSafely(() => _checkinState = LoadingState.error);
     }

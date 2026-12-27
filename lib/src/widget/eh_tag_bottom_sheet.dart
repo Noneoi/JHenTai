@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
+import 'package:jhentai/src/extension/widget_extension.dart';
 import 'package:jhentai/src/widget/eh_tag_dialog_mobile_actions.dart';
 
 import '../database/database.dart';
@@ -52,7 +53,7 @@ class EHTagBottomSheet extends StatefulWidget {
   _EHTagBottomSheetState createState() => _EHTagBottomSheetState();
 }
 
-class _EHTagBottomSheetState extends State<EHTagBottomSheet> with EHTagVoteLogicMixin<EHTagBottomSheet> {
+class _EHTagBottomSheetState extends State<EHTagBottomSheet> with SafeSetStateMixin, EHTagVoteLogicMixin<EHTagBottomSheet> {
   final ScrollController scrollController = ScrollController();
 
   @override

@@ -1,12 +1,11 @@
 import 'package:collection/collection.dart';
 import 'package:drift/drift.dart';
-import 'package:get/get_utils/get_utils.dart';
+import 'package:get/get_utils/get_utils.dart' show Trans;
 import 'package:jhentai/src/database/dao/block_rule_dao.dart';
 import 'package:jhentai/src/database/database.dart';
 import 'package:jhentai/src/model/gallery.dart';
 
 import '../model/gallery_comment.dart';
-import '../model/gallery_tag.dart';
 import 'jh_service.dart';
 import 'log.dart';
 
@@ -20,604 +19,367 @@ abstract interface class ExtraBlockRuleProvider {
   Map<String, List<LocalBlockRule>> get extraGroupedRules;
 }
 
+typedef _Test = bool Function(Object item);
+typedef BlockRuleValidation = ({bool success, String? msg});
+const _valid = (success: true, msg: null);
+
 class LocalBlockRuleService with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
-  final List<LocalBlockRuleHandler> handlers = [];
+  static const _standard = LocalBlockRuleHandler<Object>();
+  final List<LocalBlockRuleHandler> handlers = [_standard];
   final List<ExtraBlockRuleProvider> extraBlockRuleProviders = [];
 
   @override
-  Future<void> doInitBean() async {
-    handlers.addAll([
-      GalleryTagEqualLocalBlockRuleHandler(),
-      GalleryUploaderEqualLocalBlockRuleHandler(),
-      GalleryGidEqualLocalBlockRuleHandler(),
-      CommentUsernameEqualLocalBlockRuleHandler(),
-      CommentUserIdEqualLocalBlockRuleHandler(),
-      CommentScoreGreaterThanLocalBlockRuleHandler(),
-      CommentScoreGreaterThanEqualLocalBlockRuleHandler(),
-      CommentScoreSmallerThanLocalBlockRuleHandler(),
-      CommentScoreSmallerThanEqualLocalBlockRuleHandler(),
-      GalleryTitleLikeLocalBlockRuleHandler(),
-      GalleryTagLikeLocalBlockRuleHandler(),
-      GalleryUploaderLikeLocalBlockRuleHandler(),
-      CommentUserNameLikeLocalBlockRuleHandler(),
-      CommentContentLikeLocalBlockRuleHandler(),
-      GalleryTitleNotContainLocalBlockRuleHandler(),
-      GalleryTagNotContainLocalBlockRuleHandler(),
-      GalleryUploaderNotContainLocalBlockRuleHandler(),
-      CommentUserNameNotContainLocalBlockRuleHandler(),
-      GalleryTitleRegexLocalBlockRuleHandler(),
-      GalleryTagRegexLocalBlockRuleHandler(),
-      GalleryUploaderRegexLocalBlockRuleHandler(),
-      CommentUserNameRegexLocalBlockRuleHandler(),
-      CommentContentRegexLocalBlockRuleHandler(),
-    ]);
-  }
+  Future<void> doInitBean() async {}
 
   @override
   Future<void> doAfterBeanReady() async {}
 
-  LocalBlockRuleHandler getHandlerByRule(LocalBlockRule rule) => handlers.where((h) => h.matchRule(rule)).sorted((a, b) => a.order - b.order).first;
-
-  void registerExtraBlockRuleProvider(ExtraBlockRuleProvider provider) {
-    extraBlockRuleProviders.add(provider);
+  LocalBlockRuleHandler getHandlerByRule(LocalBlockRule rule) {
+    if (handlers.length == 1 && identical(handlers.first, _standard)) {
+      return _standard;
+    }
+    LocalBlockRuleHandler? best;
+    for (final handler in handlers) {
+      if (handler.matchRule(rule) && (best == null || handler.order < best.order)) {
+        best = handler;
+      }
+    }
+    return best ?? (throw const FormatException('Unsupported block rule'));
   }
 
-  void unregisterExtraBlockRuleProvider(ExtraBlockRuleProvider provider) {
-    extraBlockRuleProviders.remove(provider);
-  }
+  void registerExtraBlockRuleProvider(ExtraBlockRuleProvider provider) => extraBlockRuleProviders.add(provider);
+
+  void unregisterExtraBlockRuleProvider(ExtraBlockRuleProvider provider) => extraBlockRuleProviders.remove(provider);
 
   Future<List<LocalBlockRule>> getBlockRules() async {
-    List<BlockRuleData> datas = await BlockRuleDao.selectBlockRules();
-    return datas
-        .map(
-          (data) => LocalBlockRule(
-            id: data.id,
-            groupId: data.groupId,
-            target: LocalBlockTargetEnum.fromCode(data.target),
-            attribute: LocalBlockAttributeEnum.fromCode(data.attribute),
-            pattern: LocalBlockPatternEnum.fromCode(data.pattern),
-            expression: data.expression,
-          ),
-        )
-        .toList();
+    final rows = await BlockRuleDao.selectBlockRules();
+    return _groups(rows).expand((group) => group).toList();
   }
 
-  Future<({bool success, String? msg})> upsertBlockRule(LocalBlockRule rule) async {
-    log.info('Upsert block rule: $rule');
+  Future<List<LocalBlockRule>> getBlockRulesForBackup() async {
+    // The display path can omit unreadable groups. A backup must account for every row.
+    final rows = await BlockRuleDao.selectBlockRules();
+    return _validatedRules(rows.map(LocalBlockRule._fromRow)).toList();
+  }
 
-    LocalBlockRuleHandler handler = getHandlerByRule(rule);
-    ({bool success, String? msg}) validateResult = handler.validateRule(rule);
-    if (!validateResult.success) {
-      log.info('Upsert block rule failed, result:$validateResult');
-      return validateResult;
+  BlockRuleValidation _validateGroup(String? groupId, List<LocalBlockRule> rules) {
+    if (groupId == null || groupId.isEmpty || rules.isEmpty) {
+      return (success: false, msg: 'incompleteInformation'.tr);
     }
-
-    await BlockRuleDao.upsertBlockRule(
-      BlockRuleCompanion(
-        id: rule.id == null ? const Value.absent() : Value(rule.id!),
-        groupId: Value(rule.groupId!),
-        target: Value(rule.target.code),
-        attribute: Value(rule.attribute.code),
-        pattern: Value(rule.pattern.code),
-        expression: Value(rule.expression),
-      ),
-    );
-
-    return Future.value((success: true, msg: null));
-  }
-
-  Future<({bool success, String? msg})> replaceBlockRulesByGroup(String groupId, List<LocalBlockRule> rules) async {
-    log.info('Replace block rules, groupId:$groupId, rules:$rules');
-
-    for (LocalBlockRule rule in rules) {
-      LocalBlockRuleHandler handler = getHandlerByRule(rule);
-      ({bool success, String? msg}) validateResult = handler.validateRule(rule);
-      if (!validateResult.success) {
-        log.info('Replace block rule failed, rule:$rule, result:$validateResult');
-        return validateResult;
+    for (final rule in rules) {
+      if (rule.target != rules.first.target) {
+        return (success: false, msg: 'notSameBlockingRuleTargetHint'.tr);
+      }
+      final result = getHandlerByRule(rule).validateRule(rule);
+      if (!result.success) {
+        return result;
       }
     }
-
-    await appDb.transaction(() async {
-      await BlockRuleDao.deleteBlockRuleByGroupId(groupId);
-
-      for (LocalBlockRule rule in rules) {
-        await BlockRuleDao.insertBlockRule(
-          BlockRuleCompanion.insert(
-            groupId: groupId,
-            target: rule.target.code,
-            attribute: rule.attribute.code,
-            pattern: rule.pattern.code,
-            expression: rule.expression,
-          ),
-        );
-      }
-    });
-
-    return Future.value((success: true, msg: null));
+    return _valid;
   }
 
-  Future<({bool success, String? msg})> removeLocalBlockRulesByGroupId(String groupId) async {
-    log.info('Remove block rules, group id: $groupId');
-
-    bool success = await BlockRuleDao.deleteBlockRuleByGroupId(groupId) > 0;
-    if (!success) {
-      log.error('Remove block rule failed, update database failed.');
-      return Future.value((success: false, msg: 'Update database failed'));
+  Future<BlockRuleValidation> upsertBlockRule(LocalBlockRule rule) async {
+    final result = _validateGroup(rule.groupId, [rule]);
+    if (result.success) {
+      await BlockRuleDao.upsertBlockRule(rule._row(rule.groupId!, keepId: true));
     }
-
-    return Future.value((success: true, msg: null));
+    return result;
   }
 
-  Future<bool> existsGroup(String groupId) {
-    return BlockRuleDao.existsGroup(groupId);
+  Future<BlockRuleValidation> replaceBlockRulesByGroup(String groupId, List<LocalBlockRule> rules) async {
+    final result = _validateGroup(groupId, rules);
+    if (result.success) {
+      final rows = [for (final rule in rules) rule._row(groupId)];
+      await appDb.transaction(() async {
+        await BlockRuleDao.deleteBlockRuleByGroupId(groupId);
+        await BlockRuleDao.insertBlockRules(rows);
+      });
+    }
+    return result;
   }
+
+  Iterable<LocalBlockRule> _validatedRules(Iterable<LocalBlockRule> rules) sync* {
+    for (final group in rules.groupListsBy((rule) => rule.groupId).entries) {
+      final result = _validateGroup(group.key, group.value);
+      if (!result.success) {
+        throw FormatException(result.msg ?? 'Invalid block rule group');
+      }
+      yield* group.value;
+    }
+  }
+
+  Future<void> Function() prepareBlockRuleImport(List<LocalBlockRule> rules) {
+    // Row IDs belong to the exporting database.
+    final rows = [for (final rule in _validatedRules(rules)) rule._row(rule.groupId!)];
+    return () async {
+      if (rows.isNotEmpty) {
+        await BlockRuleDao.insertMissingGroups(rows);
+      }
+    };
+  }
+
+  Future<void> importBlockRules(List<LocalBlockRule> rules) async => prepareBlockRuleImport(rules)();
+
+  Future<BlockRuleValidation> removeLocalBlockRulesByGroupId(String groupId) async {
+    if (await BlockRuleDao.deleteBlockRuleByGroupId(groupId) == 0) {
+      return (success: false, msg: 'Update database failed');
+    }
+    return _valid;
+  }
+
+  Future<bool> existsGroup(String groupId) => BlockRuleDao.existsGroup(groupId);
 
   Future<({bool success, bool inserted, String? msg})> insertBlockRuleIfAbsent(LocalBlockRule rule) async {
-    log.info('Insert block rule if absent: $rule');
-
-    LocalBlockRuleHandler handler = getHandlerByRule(rule);
-    ({bool success, String? msg}) validateResult = handler.validateRule(rule);
-    if (!validateResult.success) {
-      log.info('Insert block rule failed, result:$validateResult');
-      return (success: false, inserted: false, msg: validateResult.msg);
+    final result = _validateGroup(rule.groupId, [rule]);
+    if (!result.success) {
+      return (success: false, inserted: false, msg: result.msg);
     }
-
-    bool inserted = false;
-    await appDb.transaction(() async {
-      List<BlockRuleData> datas = await BlockRuleDao.selectBlockRulesByTarget(rule.target.code);
-      bool exists = datas.any(
-        (data) =>
-            data.attribute == rule.attribute.code &&
-            data.pattern == rule.pattern.code &&
-            data.expression == rule.expression,
-      );
-      if (exists) {
-        return;
+    final row = rule._row(rule.groupId!);
+    return appDb.transaction(() async {
+      if (await BlockRuleDao.existsStandaloneRule(row)) {
+        return (success: true, inserted: false, msg: null);
       }
-
-      await BlockRuleDao.insertBlockRule(
-        BlockRuleCompanion.insert(
-          groupId: rule.groupId!,
-          target: rule.target.code,
-          attribute: rule.attribute.code,
-          pattern: rule.pattern.code,
-          expression: rule.expression,
-        ),
-      );
-      inserted = true;
+      if (await BlockRuleDao.existsGroup(row.groupId.value)) {
+        // Quick-add must never append a condition to an existing group.
+        return (success: false, inserted: false, msg: 'internalError'.tr);
+      }
+      await BlockRuleDao.insertBlockRule(row);
+      return (success: true, inserted: true, msg: null);
     });
-
-    return (success: true, inserted: inserted, msg: null);
   }
 
   Future<List<T>> executeRules<T>(List<T> items) async {
     final results = List<T>.of(items);
-    LocalBlockTargetEnum? targetEnum = LocalBlockTargetEnum.values.where((e) => e.model == T).firstOrNull;
-    if (targetEnum == null) {
+    final target = LocalBlockTargetEnum.values.firstWhereOrNull((target) => target.model == T);
+    if (target == null || results.isEmpty) {
       return results;
     }
-
     try {
-      final rows = await BlockRuleDao.selectBlockRulesByTarget(targetEnum.code);
-      _applyRules(results, targetEnum, _groupRules(rows));
-    } catch (e) {
-      log.error('executeRules failed, items:$items', e);
+      final rows = await BlockRuleDao.selectBlockRulesByTarget(target.code);
+      _filter(results, target, _compile(target, _groups(rows)));
+    } catch (e, stack) {
+      log.error('Could not apply blocking rules', e, stack);
     }
     return results;
   }
 
-  /// Reuse one snapshot for cached pages until Drift reports a rule change.
+  /// A snapshot owns its compiled local rules. Providers can change between calls.
   Stream<GalleryBlockFilter> watchGalleryRules() {
     const target = LocalBlockTargetEnum.gallery;
     return BlockRuleDao.watchBlockRulesByTarget(target.code).distinct(const ListEquality<BlockRuleData>().equals).map((rows) {
-      final groupedRules = _groupRules(rows);
+      final local = _compile(target, _groups(rows));
       return (galleries) {
         final results = List<Gallery>.of(galleries);
         try {
-          _applyRules(results, target, groupedRules);
-        } catch (e) {
-          log.error('Could not apply gallery blocking rules', e);
+          _filter(results, target, local);
+        } catch (e, stack) {
+          log.error('Could not apply gallery blocking rules', e, stack);
         }
         return results;
       };
     });
   }
 
-  static Map<String, List<LocalBlockRule>> _groupRules(List<BlockRuleData> rows) => rows
-      .map((data) => LocalBlockRule(
-            id: data.id,
-            groupId: data.groupId,
-            target: LocalBlockTargetEnum.fromCode(data.target),
-            attribute: LocalBlockAttributeEnum.fromCode(data.attribute),
-            pattern: LocalBlockPatternEnum.fromCode(data.pattern),
-            expression: data.expression,
-          ))
-      .groupListsBy((rule) => rule.groupId!);
+  // Never drop a single bad condition from an AND group: that would broaden it.
+  Iterable<List<LocalBlockRule>> _groups(List<BlockRuleData> rows) {
+    if (rows.isEmpty) {
+      return const [];
+    }
+    final groups = <String, List<LocalBlockRule>>{};
+    final invalid = <String>{};
+    for (final row in rows) {
+      try {
+        final rule = LocalBlockRule._fromRow(row);
+        final group = groups[row.groupId] ??= [];
+        if (row.groupId.isEmpty || !_standard.matchRule(rule) || (group.isNotEmpty && group.first.target != rule.target)) {
+          invalid.add(row.groupId);
+        } else {
+          group.add(rule);
+        }
+      } on FormatException {
+        invalid.add(row.groupId);
+      }
+    }
+    if (invalid.isNotEmpty) {
+      for (final id in invalid) {
+        groups.remove(id);
+      }
+      log.warning('Ignoring ${invalid.length} unreadable block rule groups');
+    }
+    return groups.values;
+  }
 
-  void _applyRules<T>(List<T> results, LocalBlockTargetEnum target, Map<String, List<LocalBlockRule>> groupedRules) {
-    void removeBlocked(Map<String, List<LocalBlockRule>> groups) {
-      for (final rules in groups.values) {
-        results.removeWhere((item) {
-          var hit = true;
-          for (final rule in rules) {
-            final handler = getHandlerByRule(rule);
-            hit = hit && handler.executeRule(item, rule);
+  List<_Test> _compile(LocalBlockTargetEnum target, Iterable<List<LocalBlockRule>> groups) {
+    if (groups.isEmpty) {
+      return const [];
+    }
+    final exact = <LocalBlockAttributeEnum, Set<String>>{};
+    final tests = <_Test>[];
+    for (final group in groups) {
+      if (group.isEmpty || group.any((rule) => rule.target != target)) {
+        continue;
+      }
+      try {
+        final first = group.first;
+        if (group.length == 1 && first.pattern == LocalBlockPatternEnum.equal && identical(getHandlerByRule(first), _standard)) {
+          if (_standard.matchRule(first) && first.expression.isNotEmpty) {
+            (exact[first.attribute] ??= {}).add(first.expression);
           }
-          return hit;
+          continue;
+        }
+        if (group.length == 1) {
+          tests.add(_compileCondition(first));
+          continue;
+        }
+        final conditions = group.map(_compileCondition).toList();
+        tests.add((item) {
+          for (final condition in conditions) {
+            if (!condition(item)) {
+              return false;
+            }
+          }
+          return true;
         });
+      } on FormatException {
+        log.warning('Ignoring an invalid block rule group');
       }
     }
+    return [
+      for (final entry in exact.entries) _textTest(entry.key, entry.value.contains),
+      ...tests,
+    ];
+  }
 
-    removeBlocked(groupedRules);
+  _Test _compileCondition(LocalBlockRule rule) {
+    final handler = getHandlerByRule(rule);
+    if (identical(handler, _standard)) {
+      return _condition(rule);
+    }
+    if (!handler.validateRule(rule).success) {
+      throw const FormatException('Invalid block rule');
+    }
+    return (item) => handler.executeRule(item, rule);
+  }
+
+  void _filter<T>(List<T> results, LocalBlockTargetEnum target, List<_Test> local) {
+    if (results.isEmpty) {
+      return;
+    }
+    var tests = local;
     for (final provider in extraBlockRuleProviders) {
-      if (provider.target == target) {
-        removeBlocked(provider.extraGroupedRules);
+      try {
+        if (provider.target == target) {
+          final extra = _compile(target, provider.extraGroupedRules.values);
+          if (extra.isNotEmpty) {
+            tests = [...tests, ...extra];
+          }
+        }
+      } catch (e, stack) {
+        log.error('Could not load extra blocking rules', e, stack);
       }
     }
-  }
-}
-
-abstract interface class LocalBlockRuleHandler<ITEM> {
-  int get order;
-
-  bool matchRule(LocalBlockRule rule);
-
-  ({bool success, String? msg}) validateRule(LocalBlockRule rule);
-
-  bool executeRule(ITEM item, LocalBlockRule rule);
-}
-
-abstract interface class AttributeGetter<ATTRIBUTE, I> extends LocalBlockRuleHandler<I> {
-  bool matchRuleAttribute(LocalBlockAttributeEnum attribute);
-
-  List<ATTRIBUTE> getItemAttributes(I item);
-}
-
-mixin GalleryTitleAttributeGetter on AttributeGetter<String, Gallery> {
-  @override
-  bool matchRuleAttribute(LocalBlockAttributeEnum attribute) {
-    return attribute == LocalBlockAttributeEnum.title;
-  }
-
-  @override
-  List<String> getItemAttributes(Gallery item) {
-    return [item.title];
-  }
-}
-
-mixin GalleryTagAttributeGetter on AttributeGetter<String, Gallery> {
-  @override
-  bool matchRuleAttribute(LocalBlockAttributeEnum attribute) {
-    return attribute == LocalBlockAttributeEnum.tag;
-  }
-
-  @override
-  List<String> getItemAttributes(Gallery item) {
-    List<String> tagStrings = [];
-
-    for (List<GalleryTag> tags in item.tags.values) {
-      for (GalleryTag tag in tags) {
-        tagStrings.add('${tag.tagData.namespace}:${tag.tagData.key}');
-        if (tag.tagData.translatedNamespace != null && tag.tagData.tagName != null) {
-          tagStrings.add('${tag.tagData.translatedNamespace}:${tag.tagData.tagName}');
+    if (tests.isEmpty) {
+      return;
+    }
+    results.removeWhere((item) {
+      for (final test in tests) {
+        if (test(item as Object)) {
+          return true;
         }
       }
-    }
-
-    return tagStrings;
+      return false;
+    });
   }
 }
 
-mixin GalleryUploaderAttributeGetter on AttributeGetter<String, Gallery> {
-  @override
-  bool matchRuleAttribute(LocalBlockAttributeEnum attribute) {
-    return attribute == LocalBlockAttributeEnum.uploader;
-  }
+class LocalBlockRuleHandler<ITEM> {
+  const LocalBlockRuleHandler();
 
-  @override
-  List<String> getItemAttributes(covariant Gallery item) {
-    return [if (item.uploader != null) item.uploader!];
-  }
-}
-
-mixin GalleryGidAttributeGetter on AttributeGetter<String, Gallery> {
-  @override
-  bool matchRuleAttribute(LocalBlockAttributeEnum attribute) {
-    return attribute == LocalBlockAttributeEnum.gid;
-  }
-
-  @override
-  List<String> getItemAttributes(covariant Gallery item) {
-    return [item.gid.toString()];
-  }
-}
-mixin CommentUsernameAttributeGetter on AttributeGetter<String, GalleryComment> {
-  @override
-  bool matchRuleAttribute(LocalBlockAttributeEnum attribute) {
-    return attribute == LocalBlockAttributeEnum.userName;
-  }
-
-  @override
-  List<String> getItemAttributes(covariant GalleryComment item) {
-    return [if (item.username != null) item.username!];
-  }
-}
-
-mixin CommentUserIdAttributeGetter on AttributeGetter<String, GalleryComment> {
-  @override
-  bool matchRuleAttribute(LocalBlockAttributeEnum attribute) {
-    return attribute == LocalBlockAttributeEnum.userId;
-  }
-
-  @override
-  List<String> getItemAttributes(covariant GalleryComment item) {
-    return [if (item.userId != null) item.userId!.toString()];
-  }
-}
-
-mixin CommentScoreAttributeGetter on AttributeGetter<double, GalleryComment> {
-  @override
-  bool matchRuleAttribute(LocalBlockAttributeEnum attribute) {
-    return attribute == LocalBlockAttributeEnum.score;
-  }
-
-  @override
-  List<double> getItemAttributes(covariant GalleryComment item) {
-    if (item.score.isEmpty) {
-      return [];
-    }
-    return [double.parse(item.score)];
-  }
-}
-
-mixin CommentContentAttributeGetter on AttributeGetter<String, GalleryComment> {
-  @override
-  bool matchRuleAttribute(LocalBlockAttributeEnum attribute) {
-    return attribute == LocalBlockAttributeEnum.content;
-  }
-
-  @override
-  List<String> getItemAttributes(covariant GalleryComment item) {
-    return [item.content.text];
-  }
-}
-
-abstract class EqualLocalBlockRuleHandler<ITEM> implements LocalBlockRuleHandler<ITEM>, AttributeGetter<String, ITEM> {
-  @override
   int get order => 10;
 
-  @override
-  bool executeRule(ITEM item, LocalBlockRule rule) {
-    List<String> attribute = getItemAttributes(item);
-    return attribute.any((a) => a == rule.expression);
-  }
+  bool matchRule(LocalBlockRule rule) => rule.attribute.target == rule.target && rule.pattern.attributes.contains(rule.attribute);
 
-  @override
-  bool matchRule(LocalBlockRule rule) {
-    return rule.pattern == LocalBlockPatternEnum.equal && matchRuleAttribute(rule.attribute);
-  }
-
-  @override
-  ({String? msg, bool success}) validateRule(LocalBlockRule rule) {
-    return (success: true, msg: null);
-  }
-}
-
-abstract class GreaterThanLocalBlockRuleHandler<ITEM> implements LocalBlockRuleHandler<ITEM>, AttributeGetter<double, ITEM> {
-  @override
-  int get order => 10;
-
-  @override
-  bool executeRule(ITEM item, LocalBlockRule rule) {
-    List<double> attribute = getItemAttributes(item);
-    return attribute.any((a) => a > double.parse(rule.expression));
-  }
-
-  @override
-  bool matchRule(LocalBlockRule rule) {
-    return rule.pattern == LocalBlockPatternEnum.gt && matchRuleAttribute(rule.attribute);
-  }
-
-  @override
-  ({String? msg, bool success}) validateRule(LocalBlockRule rule) {
-    if (double.tryParse(rule.expression) == null) {
-      return (success: false, msg: 'inputNumberHint'.tr);
-    } else {
-      return (success: true, msg: null);
-    }
-  }
-}
-
-abstract class GreaterThanEqualLocalBlockRuleHandler<ITEM> implements LocalBlockRuleHandler<ITEM>, AttributeGetter<double, ITEM> {
-  @override
-  int get order => 10;
-
-  @override
-  bool executeRule(ITEM item, LocalBlockRule rule) {
-    List<double> attribute = getItemAttributes(item);
-    return attribute.any((a) => a >= double.parse(rule.expression));
-  }
-
-  @override
-  bool matchRule(LocalBlockRule rule) {
-    return rule.pattern == LocalBlockPatternEnum.gte && matchRuleAttribute(rule.attribute);
-  }
-
-  @override
-  ({String? msg, bool success}) validateRule(LocalBlockRule rule) {
-    if (double.tryParse(rule.expression) == null) {
-      return (success: false, msg: 'inputNumberHint'.tr);
-    } else {
-      return (success: true, msg: null);
-    }
-  }
-}
-
-abstract class SmallerThanLocalBlockRuleHandler<ITEM> implements LocalBlockRuleHandler<ITEM>, AttributeGetter<double, ITEM> {
-  @override
-  int get order => 10;
-
-  @override
-  bool executeRule(ITEM item, LocalBlockRule rule) {
-    List<double> attribute = getItemAttributes(item);
-    return attribute.any((a) => a < double.parse(rule.expression));
-  }
-
-  @override
-  bool matchRule(LocalBlockRule rule) {
-    return rule.pattern == LocalBlockPatternEnum.st && matchRuleAttribute(rule.attribute);
-  }
-
-  @override
-  ({String? msg, bool success}) validateRule(LocalBlockRule rule) {
-    if (double.tryParse(rule.expression) == null) {
-      return (success: false, msg: 'inputNumberHint'.tr);
-    } else {
-      return (success: true, msg: null);
-    }
-  }
-}
-
-abstract class SmallerThanEqualLocalBlockRuleHandler<ITEM> implements LocalBlockRuleHandler<ITEM>, AttributeGetter<double, ITEM> {
-  @override
-  int get order => 10;
-
-  @override
-  bool executeRule(ITEM item, LocalBlockRule rule) {
-    List<double> attribute = getItemAttributes(item);
-    return attribute.any((a) => a <= double.parse(rule.expression));
-  }
-
-  @override
-  bool matchRule(LocalBlockRule rule) {
-    return rule.pattern == LocalBlockPatternEnum.ste && matchRuleAttribute(rule.attribute);
-  }
-
-  @override
-  ({String? msg, bool success}) validateRule(LocalBlockRule rule) {
-    if (double.tryParse(rule.expression) == null) {
-      return (success: false, msg: 'inputNumberHint'.tr);
-    } else {
-      return (success: true, msg: null);
-    }
-  }
-}
-
-abstract class LikeLocalBlockRuleHandler<ITEM> implements LocalBlockRuleHandler<ITEM>, AttributeGetter<String, ITEM> {
-  @override
-  int get order => 10;
-
-  @override
-  bool executeRule(ITEM item, LocalBlockRule rule) {
-    List<String> attribute = getItemAttributes(item);
-    return attribute.any((a) => a.contains(rule.expression));
-  }
-
-  @override
-  bool matchRule(LocalBlockRule rule) {
-    return rule.pattern == LocalBlockPatternEnum.like && matchRuleAttribute(rule.attribute);
-  }
-
-  @override
-  ({String? msg, bool success}) validateRule(LocalBlockRule rule) {
-    return (success: true, msg: null);
-  }
-}
-
-abstract class NotContainLocalBlockRuleHandler<ITEM> implements LocalBlockRuleHandler<ITEM>, AttributeGetter<String, ITEM> {
-  @override
-  int get order => 10;
-
-  @override
-  bool executeRule(ITEM item, LocalBlockRule rule) {
-    List<String> attribute = getItemAttributes(item);
-    return attribute.every((a) => !a.contains(rule.expression));
-  }
-
-  @override
-  bool matchRule(LocalBlockRule rule) {
-    return rule.pattern == LocalBlockPatternEnum.notContain && matchRuleAttribute(rule.attribute);
-  }
-
-  @override
-  ({String? msg, bool success}) validateRule(LocalBlockRule rule) {
-    return (success: true, msg: null);
-  }
-}
-
-abstract class RegexLocalBlockRuleHandler<ITEM> implements LocalBlockRuleHandler<ITEM>, AttributeGetter<String, ITEM> {
-  @override
-  int get order => 10;
-
-  @override
-  bool executeRule(ITEM item, LocalBlockRule rule) {
-    List<String> attribute = getItemAttributes(item);
-    return attribute.any((a) => RegExp(rule.expression).hasMatch(a));
-  }
-
-  @override
-  bool matchRule(LocalBlockRule rule) {
-    return rule.pattern == LocalBlockPatternEnum.regex && matchRuleAttribute(rule.attribute);
-  }
-
-  @override
-  ({String? msg, bool success}) validateRule(LocalBlockRule rule) {
+  BlockRuleValidation validateRule(LocalBlockRule rule) {
     try {
-      RegExp(rule.expression);
-      return (success: true, msg: null);
+      _condition(rule);
+      return _valid;
     } on FormatException catch (e) {
-      log.error('Invalid regex:${rule.expression}', e);
-      return (success: false, msg: 'inputRegexHint'.tr);
+      return (success: false, msg: e.message.tr);
     }
+  }
+
+  bool executeRule(ITEM item, LocalBlockRule rule) => _condition(rule)(item as Object);
+}
+
+_Test _condition(LocalBlockRule rule) {
+  final attribute = rule.attribute;
+  final expression = rule.expression;
+  if (!LocalBlockRuleService._standard.matchRule(rule) || expression.isEmpty) {
+    throw const FormatException('incompleteInformation');
+  }
+  switch (rule.pattern) {
+    case LocalBlockPatternEnum.equal:
+      return _textTest(attribute, (value) => value == expression);
+    case LocalBlockPatternEnum.like:
+      return _textTest(attribute, (value) => value.contains(expression));
+    case LocalBlockPatternEnum.notContain:
+      final includes = _textTest(attribute, (value) => value.contains(expression));
+      return (item) => !includes(item);
+    case LocalBlockPatternEnum.regex:
+      try {
+        return _textTest(attribute, RegExp(expression).hasMatch);
+      } on FormatException {
+        throw const FormatException('inputRegexHint');
+      }
+    case LocalBlockPatternEnum.gt:
+    case LocalBlockPatternEnum.gte:
+    case LocalBlockPatternEnum.st:
+    case LocalBlockPatternEnum.ste:
+      final threshold = double.tryParse(expression);
+      if (threshold == null || !threshold.isFinite) {
+        throw const FormatException('inputNumberHint');
+      }
+      final pattern = rule.pattern;
+      return (item) {
+        final score = double.tryParse((item as GalleryComment).score);
+        if (score == null || !score.isFinite) {
+          return false;
+        }
+        return switch (pattern) {
+          LocalBlockPatternEnum.gt => score > threshold,
+          LocalBlockPatternEnum.gte => score >= threshold,
+          LocalBlockPatternEnum.st => score < threshold,
+          LocalBlockPatternEnum.ste => score <= threshold,
+          _ => false,
+        };
+      };
   }
 }
 
-class GalleryTagEqualLocalBlockRuleHandler extends EqualLocalBlockRuleHandler<Gallery> with GalleryTagAttributeGetter {}
-
-class GalleryUploaderEqualLocalBlockRuleHandler extends EqualLocalBlockRuleHandler<Gallery> with GalleryUploaderAttributeGetter {}
-
-class GalleryGidEqualLocalBlockRuleHandler extends EqualLocalBlockRuleHandler<Gallery> with GalleryGidAttributeGetter {}
-
-class CommentUsernameEqualLocalBlockRuleHandler extends EqualLocalBlockRuleHandler<GalleryComment> with CommentUsernameAttributeGetter {}
-
-class CommentUserIdEqualLocalBlockRuleHandler extends EqualLocalBlockRuleHandler<GalleryComment> with CommentUserIdAttributeGetter {}
-
-class CommentScoreGreaterThanLocalBlockRuleHandler extends GreaterThanLocalBlockRuleHandler<GalleryComment> with CommentScoreAttributeGetter {}
-
-class CommentScoreGreaterThanEqualLocalBlockRuleHandler extends GreaterThanEqualLocalBlockRuleHandler<GalleryComment> with CommentScoreAttributeGetter {}
-
-class CommentScoreSmallerThanLocalBlockRuleHandler extends SmallerThanLocalBlockRuleHandler<GalleryComment> with CommentScoreAttributeGetter {}
-
-class CommentScoreSmallerThanEqualLocalBlockRuleHandler extends SmallerThanEqualLocalBlockRuleHandler<GalleryComment> with CommentScoreAttributeGetter {}
-
-class GalleryTitleLikeLocalBlockRuleHandler extends LikeLocalBlockRuleHandler<Gallery> with GalleryTitleAttributeGetter {}
-
-class GalleryTagLikeLocalBlockRuleHandler extends LikeLocalBlockRuleHandler<Gallery> with GalleryTagAttributeGetter {}
-
-class GalleryUploaderLikeLocalBlockRuleHandler extends LikeLocalBlockRuleHandler<Gallery> with GalleryUploaderAttributeGetter {}
-
-class CommentUserNameLikeLocalBlockRuleHandler extends LikeLocalBlockRuleHandler<GalleryComment> with CommentUsernameAttributeGetter {}
-
-class CommentContentLikeLocalBlockRuleHandler extends LikeLocalBlockRuleHandler<GalleryComment> with CommentContentAttributeGetter {}
-
-class GalleryTitleNotContainLocalBlockRuleHandler extends NotContainLocalBlockRuleHandler<Gallery> with GalleryTitleAttributeGetter {}
-
-class GalleryTagNotContainLocalBlockRuleHandler extends NotContainLocalBlockRuleHandler<Gallery> with GalleryTagAttributeGetter {}
-
-class GalleryUploaderNotContainLocalBlockRuleHandler extends NotContainLocalBlockRuleHandler<Gallery> with GalleryUploaderAttributeGetter {}
-
-class CommentUserNameNotContainLocalBlockRuleHandler extends NotContainLocalBlockRuleHandler<GalleryComment> with CommentUsernameAttributeGetter {}
-
-class GalleryTitleRegexLocalBlockRuleHandler extends RegexLocalBlockRuleHandler<Gallery> with GalleryTitleAttributeGetter {}
-
-class GalleryTagRegexLocalBlockRuleHandler extends RegexLocalBlockRuleHandler<Gallery> with GalleryTagAttributeGetter {}
-
-class GalleryUploaderRegexLocalBlockRuleHandler extends RegexLocalBlockRuleHandler<Gallery> with GalleryUploaderAttributeGetter {}
-
-class CommentUserNameRegexLocalBlockRuleHandler extends RegexLocalBlockRuleHandler<GalleryComment> with CommentUsernameAttributeGetter {}
-
-class CommentContentRegexLocalBlockRuleHandler extends RegexLocalBlockRuleHandler<GalleryComment> with CommentContentAttributeGetter {}
+_Test _textTest(LocalBlockAttributeEnum attribute, bool Function(String) matches) {
+  bool present(String? value) => value != null && matches(value);
+  return switch (attribute) {
+    LocalBlockAttributeEnum.title => (item) => matches((item as Gallery).title),
+    LocalBlockAttributeEnum.uploader => (item) => present((item as Gallery).uploader),
+    LocalBlockAttributeEnum.gid => (item) => matches((item as Gallery).gid.toString()),
+    LocalBlockAttributeEnum.tag => (item) {
+        for (final tags in (item as Gallery).tags.values) {
+          for (final tag in tags) {
+            final data = tag.tagData;
+            if (matches('${data.namespace}:${data.key}') ||
+                (data.translatedNamespace != null && data.tagName != null && matches('${data.translatedNamespace}:${data.tagName}'))) {
+              return true;
+            }
+          }
+        }
+        return false;
+      },
+    LocalBlockAttributeEnum.userName => (item) => present((item as GalleryComment).username),
+    LocalBlockAttributeEnum.userId => (item) => present((item as GalleryComment).userId?.toString()),
+    LocalBlockAttributeEnum.content => (item) => matches((item as GalleryComment).content.text),
+    LocalBlockAttributeEnum.score => throw const FormatException('inputNumberHint'),
+  };
+}
 
 enum LocalBlockTargetEnum {
   gallery(0, 'gallery', Gallery),
@@ -630,9 +392,9 @@ enum LocalBlockTargetEnum {
 
   const LocalBlockTargetEnum(this.code, this.desc, this.model);
 
-  static LocalBlockTargetEnum fromCode(int code) {
-    return LocalBlockTargetEnum.values.where((e) => e.code == code).first;
-  }
+  static final _byCode = {for (final value in values) value.code: value};
+
+  static LocalBlockTargetEnum fromCode(int code) => _byCode[code] ?? (throw const FormatException('Invalid block rule code'));
 }
 
 enum LocalBlockAttributeEnum {
@@ -654,10 +416,17 @@ enum LocalBlockAttributeEnum {
 
   static List<LocalBlockAttributeEnum> withTarget(LocalBlockTargetEnum? target) => LocalBlockAttributeEnum.values.where((e) => e.target == target).toList();
 
-  static LocalBlockAttributeEnum fromCode(int code) {
-    return LocalBlockAttributeEnum.values.where((e) => e.code == code).first;
-  }
+  static final _byCode = {for (final value in values) value.code: value};
+
+  static LocalBlockAttributeEnum fromCode(int code) => _byCode[code] ?? (throw const FormatException('Invalid block rule code'));
 }
+
+const _textAttributes = [
+  LocalBlockAttributeEnum.title,
+  LocalBlockAttributeEnum.tag,
+  LocalBlockAttributeEnum.uploader,
+  LocalBlockAttributeEnum.userName,
+];
 
 enum LocalBlockPatternEnum {
   equal(
@@ -675,38 +444,9 @@ enum LocalBlockPatternEnum {
   gte(20, [LocalBlockAttributeEnum.score], '>='),
   st(30, [LocalBlockAttributeEnum.score], '<'),
   ste(40, [LocalBlockAttributeEnum.score], '<='),
-  like(
-    50,
-    [
-      LocalBlockAttributeEnum.title,
-      LocalBlockAttributeEnum.tag,
-      LocalBlockAttributeEnum.uploader,
-      LocalBlockAttributeEnum.userName,
-      LocalBlockAttributeEnum.content,
-    ],
-    'contain',
-  ),
-  notContain(
-    60,
-    [
-      LocalBlockAttributeEnum.title,
-      LocalBlockAttributeEnum.tag,
-      LocalBlockAttributeEnum.uploader,
-      LocalBlockAttributeEnum.userName,
-    ],
-    'notContain',
-  ),
-  regex(
-    70,
-    [
-      LocalBlockAttributeEnum.title,
-      LocalBlockAttributeEnum.tag,
-      LocalBlockAttributeEnum.uploader,
-      LocalBlockAttributeEnum.userName,
-      LocalBlockAttributeEnum.content,
-    ],
-    'regex',
-  ),
+  like(50, [..._textAttributes, LocalBlockAttributeEnum.content], 'contain'),
+  notContain(60, _textAttributes, 'notContain'),
+  regex(70, [..._textAttributes, LocalBlockAttributeEnum.content], 'regex'),
   ;
 
   final int code;
@@ -718,9 +458,9 @@ enum LocalBlockPatternEnum {
   static List<LocalBlockPatternEnum> withAttribute(LocalBlockAttributeEnum? attribute) =>
       LocalBlockPatternEnum.values.where((e) => e.attributes.contains(attribute)).toList();
 
-  static LocalBlockPatternEnum fromCode(int code) {
-    return LocalBlockPatternEnum.values.where((e) => e.code == code).first;
-  }
+  static final _byCode = {for (final value in values) value.code: value};
+
+  static LocalBlockPatternEnum fromCode(int code) => _byCode[code] ?? (throw const FormatException('Invalid block rule code'));
 }
 
 class LocalBlockRule {
@@ -745,6 +485,23 @@ class LocalBlockRule {
     required this.expression,
   });
 
+  LocalBlockRule._fromRow(BlockRuleData row)
+      : id = row.id,
+        groupId = row.groupId,
+        target = LocalBlockTargetEnum.fromCode(row.target),
+        attribute = LocalBlockAttributeEnum.fromCode(row.attribute),
+        pattern = LocalBlockPatternEnum.fromCode(row.pattern),
+        expression = row.expression;
+
+  BlockRuleCompanion _row(String group, {bool keepId = false}) => BlockRuleCompanion.insert(
+        id: keepId && id != null ? Value(id!) : const Value.absent(),
+        groupId: group,
+        target: target.code,
+        attribute: attribute.code,
+        pattern: pattern.code,
+        expression: expression,
+      );
+
   @override
   String toString() {
     return 'LocalBlockRule{id: $id, groupId: $groupId, target: $target, attribute: $attribute, pattern: $pattern, expression: $expression}';
@@ -754,12 +511,12 @@ class LocalBlockRule {
 
   Map<String, dynamic> toJson() {
     return {
-      "id": this.id,
-      "groupId": this.groupId,
-      "target": this.target.code,
-      "attribute": this.attribute.code,
-      "pattern": this.pattern.code,
-      "expression": this.expression,
+      "id": id,
+      "groupId": groupId,
+      "target": target.code,
+      "attribute": attribute.code,
+      "pattern": pattern.code,
+      "expression": expression,
     };
   }
 
@@ -773,5 +530,4 @@ class LocalBlockRule {
       expression: json["expression"],
     );
   }
-//
 }

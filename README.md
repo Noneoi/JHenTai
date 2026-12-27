@@ -234,6 +234,19 @@ JHenTai.exe -g "https://e-hentai.org/s/abcdef1234/123456-0"
 - On MacOS, launch the executable inside the app bundle to pass arguments, e.g.
   `/Applications/JHenTai.app/Contents/MacOS/JHenTai -g <url>` (double-clicking in Finder doesn't pass arguments).
 
+### Open a gallery in the running macOS app
+
+Use `jhentai://open?url=` followed by one percent-encoded HTTPS gallery address on `e-hentai.org` or `exhentai.org`.
+The example uses a fictitious gallery. Replace the ID and token with those from the gallery link. EX requires sign-in.
+
+```sh
+open 'jhentai://open?url=https%3A%2F%2Fe-hentai.org%2Fg%2F1234567%2Fabcdef1234%2F'
+```
+
+macOS starts JHenTai if needed. Links wait while the app is locked, you are reading, or a dialog or text field is active.
+An existing detail tab is reused. The app keeps the eight most recent distinct requests in memory. If eight external
+tabs are open, close one to let the next gallery open.
+
 ## Main Dart Dependencies
 
 - [get](https://pub.flutter-io.cn/packages/get): dependency management, state management, l18n, NoSQL

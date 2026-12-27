@@ -20,14 +20,24 @@ class AdvancedSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCi
   ConfigEnum get configEnum => ConfigEnum.advancedSetting;
 
   @override
+  Future<void> refreshBean() {
+    if (log.waitingForSettings) {
+      enableLogging.value = false;
+    }
+    return super.refreshBean();
+  }
+
+  @override
   void applyBeanConfig(String configString) {
     Map map = jsonDecode(configString);
+    final bool logging = map['enableLogging'];
 
-    enableLogging.value = map['enableLogging'];
     enableVerboseLogging.value = map['enableVerboseLogging'] ?? enableVerboseLogging.value;
     enableCheckUpdate.value = map['enableCheckUpdate'] ?? enableCheckUpdate.value;
     enableCheckClipboard.value = map['enableCheckClipboard'] ?? enableCheckClipboard.value;
     inNoImageMode.value = map['inNoImageMode'] ?? inNoImageMode.value;
+    // Only enable output after all settings have been decoded successfully.
+    enableLogging.value = logging;
   }
 
   @override

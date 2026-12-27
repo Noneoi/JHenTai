@@ -43,28 +43,30 @@ mixin ArchiveDownloadPageLogicMixin on GetxController
     return result == true;
   }
 
-  Future<void> handleChangeArchiveGroup(ArchiveDownloadedData archive) async {
-    String oldGroup = archiveDownloadService.archiveDownloadInfos[archive.gid]!.group;
-
-    ({String group, bool downloadOriginalImage})? result = await Get.dialog(
-      EHDownloadDialog(
-        title: 'changeGroup'.tr,
-        currentGroup: oldGroup,
-        candidates: archiveDownloadService.allGroups,
-      ),
+  Future<String?> _chooseGroup(String title, [String? current]) async {
+    final result = await Get.dialog<({String group, bool downloadOriginalImage})>(
+      EHDownloadDialog(title: title, currentGroup: current, candidates: archiveDownloadService.allGroups),
     );
+    return result?.group == current ? null : result?.group;
+  }
 
-    if (result == null) {
+  ArchiveDownloadedData? Function() bindArchiveAction(ArchiveDownloadedData archive) {
+    final scope = archiveDownloadService.actionScope;
+    final task = archiveDownloadService.archiveDownloadInfos[archive.gid];
+    return () => !isClosed && scope == archiveDownloadService.actionScope ? archiveDownloadService.currentArchive(archive, task) : null;
+  }
+
+  Future<void> handleChangeArchiveGroup(ArchiveDownloadedData archive) async {
+    final selected = bindArchiveAction(archive);
+    if (selected() == null) {
       return;
     }
-
-    String newGroup = result.group;
-    if (newGroup == oldGroup) {
-      return;
+    final group = await _chooseGroup('changeGroup'.tr, archiveDownloadService.archiveDownloadInfos[archive.gid]!.group);
+    if (group != null && selected() != null) {
+      if (!await archiveDownloadService.updateArchiveGroup(archive.gid, group)) {
+        toast('saveFailed'.tr);
+      }
     }
-
-    await archiveDownloadService.updateArchiveGroup(archive.gid, newGroup);
-    update([bodyId]);
   }
 
   @override
@@ -93,40 +95,19 @@ mixin ArchiveDownloadPageLogicMixin on GetxController
   }
 
   Future<void> handleRenameGroup(String oldGroup) async {
-    ({String group, bool downloadOriginalImage})? result = await Get.dialog(
-      EHDownloadDialog(
-        title: 'renameGroup'.tr,
-        currentGroup: oldGroup,
-        candidates: archiveDownloadService.allGroups,
-      ),
-    );
-
-    if (result == null) {
-      return;
+    final group = await _chooseGroup('renameGroup'.tr, oldGroup);
+    if (group != null && !await doRenameGroup(oldGroup, group)) {
+      toast('saveFailed'.tr);
     }
-
-    String newGroup = result.group;
-    if (newGroup == oldGroup) {
-      return;
-    }
-
-    return doRenameGroup(oldGroup, newGroup);
   }
 
-  Future<void> doRenameGroup(String oldGroup, String newGroup) async {
-    await archiveDownloadService.renameGroup(oldGroup, newGroup);
-    update([bodyId]);
-  }
+  Future<bool> doRenameGroup(String oldGroup, String newGroup) => archiveDownloadService.renameGroup(oldGroup, newGroup);
 
   Future<void> handleDeleteGroup(String oldGroup) async {
-    bool? success = await Get.dialog(EHDialog(title: 'deleteGroup'.tr + '?'));
-    if (success == null || !success) {
-      return;
+    final confirmed = await Get.dialog<bool>(EHDialog(title: '${'deleteGroup'.tr}?'));
+    if (confirmed == true && !await archiveDownloadService.deleteGroup(oldGroup)) {
+      toast('saveFailed'.tr);
     }
-
-    await archiveDownloadService.deleteGroup(oldGroup);
-
-    update([bodyId]);
   }
 
   void handleResumeAllTasks() {
@@ -142,84 +123,107 @@ mixin ArchiveDownloadPageLogicMixin on GetxController
   }
 
   Future<void> goToReadPage(ArchiveDownloadedData archive) async {
-    if (archiveDownloadService.archiveDownloadInfos[archive.gid]?.archiveStatus != ArchiveStatus.completed) {
+    final selected = bindArchiveAction(archive);
+    final row = selected();
+    if (row == null || archiveDownloadService.archiveDownloadInfos[row.gid]?.archiveStatus != ArchiveStatus.completed) {
       return;
     }
 
     if (readSetting.useThirdPartyViewer.isTrue && readSetting.thirdPartyViewerPath.value != null) {
-      openThirdPartyViewer(archiveDownloadService.computeArchiveUnpackingPath(archive));
+      openThirdPartyViewer(archiveDownloadService.computeArchiveUnpackingPath(row));
     } else {
-      toRoute(Routes.read, arguments: await buildArchiveReadPageInfo(archive));
+      final info = await buildArchiveReadPageInfo(row);
+      if (selected() != null) {
+        toRoute(Routes.read, arguments: info);
+      }
     }
   }
 
   void showBottomSheet(ArchiveDownloadedData archive, BuildContext context, {Offset? position}) {
-    ArchiveDownloadInfo? archiveDownloadInfo = archiveDownloadService.archiveDownloadInfos[archive.gid];
+    final selected = bindArchiveAction(archive);
+    if (selected() == null) {
+      return;
+    }
+    void apply(void Function(ArchiveDownloadedData) action) {
+      final row = selected();
+      if (row != null) {
+        action(row);
+      }
+    }
+
+    final archiveDownloadInfo = archiveDownloadService.archiveDownloadInfos[archive.gid];
+    const type = SuperResolutionType.archive;
+    final resolution = superResolutionService.get(archive.gid, type);
+    bool current() => selected() != null && identical(superResolutionService.get(archive.gid, type), resolution);
+
+    void changeResolution(Future<bool> Function(int, SuperResolutionType) action) async {
+      final success = current() && await action(archive.gid, type);
+      toast((success ? 'success' : 'operationFailed').tr);
+    }
 
     showEHContextMenu(
       context,
       position: position,
       actions: [
         if (superResolutionSetting.modelDirectoryPath.value != null &&
-            (superResolutionService.get(archive.gid, SuperResolutionType.archive) == null ||
-                superResolutionService.get(archive.gid, SuperResolutionType.archive)?.status == SuperResolutionStatus.paused))
+            (resolution == null || resolution.status == SuperResolutionStatus.paused))
           EHContextMenuAction(
             text: 'superResolution'.tr,
             onTap: () async {
-              if (superResolutionService.get(archive.gid, SuperResolutionType.archive) == null && archive.isOriginal) {
-                bool? result = await Get.dialog(EHDialog(title: 'attention'.tr + '!', content: 'superResolveOriginalImageHint'.tr));
+              if (resolution == null && archive.isOriginal) {
+                final result = await Get.dialog<bool>(EHDialog(title: 'attention'.tr + '!', content: 'superResolveOriginalImageHint'.tr));
                 if (result != true) {
                   return;
                 }
               }
-
-              superResolutionService.superResolve(archive.gid, SuperResolutionType.archive);
+              if (current()) {
+                await superResolutionService.superResolve(archive.gid, type);
+              }
             },
           ),
-        if (superResolutionService.get(archive.gid, SuperResolutionType.archive)?.status == SuperResolutionStatus.running)
+        if (resolution?.status == SuperResolutionStatus.running)
           EHContextMenuAction(
             text: 'stopSuperResolution'.tr,
-            onTap: () => superResolutionService.pauseSuperResolve(archive.gid, SuperResolutionType.archive).then((_) => toast("success".tr)),
+            onTap: () => changeResolution(superResolutionService.pauseSuperResolve),
           ),
-        if (superResolutionService.get(archive.gid, SuperResolutionType.archive)?.status == SuperResolutionStatus.paused ||
-            superResolutionService.get(archive.gid, SuperResolutionType.archive)?.status == SuperResolutionStatus.success)
+        if (resolution?.status == SuperResolutionStatus.paused || resolution?.status == SuperResolutionStatus.success)
           EHContextMenuAction(
             text: 'deleteSuperResolvedImage'.tr,
-            onTap: () => superResolutionService.deleteSuperResolve(archive.gid, SuperResolutionType.archive).then((_) => toast("success".tr)),
+            onTap: () => changeResolution(superResolutionService.deleteSuperResolve),
           ),
         if (archiveDownloadInfo != null &&
-            archiveDownloadInfo.archiveStatus.code < ArchiveStatus.downloaded.code &&
+            archiveDownloadInfo.archiveStatus.code <= ArchiveStatus.paused.code &&
             archiveDownloadInfo.parseSource == ArchiveParseSource.bot.code)
           EHContextMenuAction(
             text: 'changeParseSource2Official'.tr,
-            onTap: () => changeParseSource(archive.gid, ArchiveParseSource.official),
+            onTap: () => apply((row) => changeParseSource(row.gid, ArchiveParseSource.official)),
           ),
         if (archiveDownloadInfo != null &&
-            archiveDownloadInfo.archiveStatus.code < ArchiveStatus.downloaded.code &&
+            archiveDownloadInfo.archiveStatus.code <= ArchiveStatus.paused.code &&
             archiveBotSetting.isReady &&
             archiveDownloadInfo.parseSource == ArchiveParseSource.official.code)
           EHContextMenuAction(
             text: 'changeParseSource2Bot'.tr,
-            onTap: () => changeParseSource(archive.gid, ArchiveParseSource.bot),
+            onTap: () => apply((row) => changeParseSource(row.gid, ArchiveParseSource.bot)),
           ),
         EHContextMenuAction(
           text: 'changeGroup'.tr,
-          onTap: () => handleChangeArchiveGroup(archive),
+          onTap: () => apply(handleChangeArchiveGroup),
         ),
         EHContextMenuAction(
           text: 'delete'.tr,
           color: UIConfig.alertColor(context),
-          onTap: () => handleRemoveItem(archive),
+          onTap: () => apply(handleRemoveItem),
         ),
       ],
     );
   }
 
   Future<void> handleReUnlockArchive(ArchiveDownloadedData archive) async {
+    final reUnlock = archiveDownloadService.prepareArchiveReUnlock(archive);
     bool? ok = await Get.dialog(const ReUnlockDialog());
-    if (ok ?? false) {
-      await archiveDownloadService.cancelArchive(archive.gid);
-      await archiveDownloadService.downloadArchive(archive, resume: true, reParse: true);
+    if (ok == true && !isClosed) {
+      await reUnlock();
     }
   }
 
@@ -240,64 +244,69 @@ mixin ArchiveDownloadPageLogicMixin on GetxController
   }
 
   Future<void> handleMultiChangeGroup() async {
-    ({String group, bool downloadOriginalImage})? result = await Get.dialog(
-      EHDownloadDialog(
-        title: 'changeGroup'.tr,
-        candidates: archiveDownloadService.allGroups,
-      ),
-    );
-
-    if (result == null) {
+    final selected = multiSelectDownloadPageState.selectedGids;
+    final tasks = {for (final gid in selected) gid: archiveDownloadService.archiveDownloadInfos[gid]};
+    final group = await _chooseGroup('changeGroup'.tr);
+    if (group == null) {
+      return;
+    }
+    if (tasks.length != selected.length ||
+        tasks.entries.any((e) => !selected.contains(e.key) || !identical(e.value, archiveDownloadService.archiveDownloadInfos[e.key])) ||
+        !await archiveDownloadService.updateArchiveGroups(tasks.keys, group)) {
+      toast('saveFailed'.tr);
       return;
     }
 
-    String newGroup = result.group;
-
-    for (int gid in multiSelectDownloadPageState.selectedGids) {
-      await archiveDownloadService.updateArchiveGroup(gid, newGroup);
-    }
-
     multiSelectDownloadPageState.inMultiSelectMode = false;
-    multiSelectDownloadPageState.selectedGids.clear();
+    selected.clear();
     updateSafely([bottomAppbarId, bodyId]);
   }
 
   Future<void> handleMultiDelete() async {
+    final removals = [for (final gid in multiSelectDownloadPageState.selectedGids) archiveDownloadService.prepareArchiveDeletion(gid)];
     bool? result = await Get.dialog(
       EHDialog(title: 'delete'.tr, content: 'multiDeleteHint'.tr),
     );
 
     if (result == true) {
-      List<Future> futures = [];
-
-      for (int gid in multiSelectDownloadPageState.selectedGids) {
-        futures.add(archiveDownloadService.deleteArchive(gid));
-      }
-
       exitSelectMode();
-
-      await Future.wait(futures);
+      await Future.wait(removals.map((remove) => remove()));
       updateGalleryDownloadBadges();
     }
   }
 
   Future<void> handleChangeParseSource() async {
+    final scope = archiveDownloadService.actionScope;
+    final selected = multiSelectDownloadPageState.selectedGids;
+    final tasks = {for (final gid in selected) gid: archiveDownloadService.archiveDownloadInfos[gid]};
     ArchiveParseSource? result = await Get.dialog(const EHArchiveParseSourceSelectDialog());
 
-    if (result == null) {
+    if (result == null || isClosed) {
       return;
     }
 
-    for (int gid in multiSelectDownloadPageState.selectedGids) {
-      await archiveDownloadService.changeParseSource(gid, result);
+    for (final entry in tasks.entries) {
+      if (isClosed || scope != archiveDownloadService.actionScope) {
+        return;
+      }
+      final task = entry.value;
+      if (task != null && selected.contains(entry.key) && identical(task, archiveDownloadService.archiveDownloadInfos[entry.key]) &&
+          (task.parseSource == result.code || await archiveDownloadService.changeParseSource(entry.key, result))) {
+        selected.remove(entry.key);
+      }
     }
 
-    multiSelectDownloadPageState.inMultiSelectMode = false;
-    multiSelectDownloadPageState.selectedGids.clear();
+    if (selected.isEmpty) {
+      multiSelectDownloadPageState.inMultiSelectMode = false;
+    } else {
+      toast('operationFailed'.tr);
+    }
     updateSafely([bottomAppbarId, bodyId]);
   }
 
   Future<void> changeParseSource(int gid, ArchiveParseSource parseSource) async {
-    return archiveDownloadService.changeParseSource(gid, parseSource);
+    if (!await archiveDownloadService.changeParseSource(gid, parseSource)) {
+      toast('operationFailed'.tr);
+    }
   }
 }

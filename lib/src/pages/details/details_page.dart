@@ -8,12 +8,10 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter_rating_bar/flutter_rating_bar.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/config/ui_config.dart';
-import 'package:jhentai/src/enum/eh_namespace.dart';
 import 'package:jhentai/src/extension/string_extension.dart';
 import 'package:jhentai/src/extension/widget_extension.dart';
 import 'package:jhentai/src/mixin/scroll_to_top_page_mixin.dart';
 import 'package:jhentai/src/model/gallery_image.dart';
-import 'package:jhentai/src/model/gallery_tag.dart';
 import 'package:jhentai/src/pages/details/comment/eh_comment.dart';
 import 'package:jhentai/src/pages/download/download_base_page.dart';
 import 'package:jhentai/src/routes/routes.dart';
@@ -22,16 +20,15 @@ import 'package:jhentai/src/utils/uuid_util.dart';
 import 'package:jhentai/src/widget/eh_alert_dialog.dart';
 import 'package:jhentai/src/widget/eh_gallery_detail_dialog.dart';
 import 'package:jhentai/src/widget/eh_image.dart';
-import 'package:jhentai/src/widget/eh_tag.dart';
 import 'package:jhentai/src/widget/eh_thumbnail.dart';
 import 'package:jhentai/src/widget/eh_wheel_speed_controller.dart';
-import 'package:jhentai/src/widget/icon_text_button.dart';
-import 'package:jhentai/src/widget/keep_alive.dart';
 import 'package:jhentai/src/widget/loading_state_indicator.dart';
 
-import '../../database/database.dart';
+import '../../consts/locale_consts.dart';
 import '../../mixin/scroll_to_top_logic_mixin.dart';
 import '../../mixin/scroll_to_top_state_mixin.dart';
+import '../../model/detail_action.dart';
+import '../../model/gallery_detail.dart';
 import '../../service/gallery_download/gallery_download_service.dart';
 import '../../setting/preference_setting.dart';
 import '../../setting/style_setting.dart';
@@ -42,6 +39,8 @@ import '../../utils/string_uril.dart';
 import '../../widget/eh_gallery_category_tag.dart';
 import 'details_page_logic.dart';
 import 'details_page_state.dart';
+import 'details_tags.dart';
+import 'mac_detail_actions.dart';
 import 'read_later_menu_entry.dart';
 
 class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
@@ -62,7 +61,16 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
     state = logic.state;
   }
 
+  // The tab host owns this controller across mounts. Registering it against
+  // GetX's last pushed route could tie it to a different column or a menu.
+  DetailsPage.tab({required super.key}) : _isPreview = false {
+    logic = DetailsPageLogic();
+    state = logic.state;
+  }
+
   DetailsPage.preview({super.key}) : _isPreview = true;
+
+  bool get _mac => UIConfig.isMacOS && !_isPreview;
 
   @override
   Widget build(BuildContext context) {
@@ -70,20 +78,90 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
     return GetBuilder<DetailsPageLogic>(
       global: false,
       init: logic,
-      builder: (_) => Scaffold(
-        appBar: buildAppBar(context),
-
-        /// The content extends under iPhone Duo's vertical bar while the app bar and the floating button keep avoiding it, see
-        /// [EHPage.extendIntoVerticalBar]. Builder reads the padding below Scaffold, which has removed the top inset for the body.
-        body: Builder(
-          builder: (context) => MediaQuery.removePadding(context: context, removeLeft: true, removeRight: true, child: buildBody(context)),
-        ),
-        floatingActionButton: buildFloatingActionButton(),
-      ),
+      builder: (_) => !_mac
+          ? _scaffold(context)
+          : LayoutBuilder(
+              builder: (context, bounds) => Obx(() {
+                    if (logic.accessRevoked.value) {
+                      return Scaffold(appBar: AppBar(), body: Center(child: Text('needLoginToOperate'.tr)));
+                    }
+                    final layout = MacDetailActionLayout(bounds.maxWidth, MediaQuery.textScalerOf(context), preferenceSetting.macDetailActions.value);
+                    return _scaffold(context, layout);
+                  })),
     );
   }
 
-  AppBar buildAppBar(BuildContext context) {
+  Widget _scaffold(BuildContext context, [MacDetailActionLayout? layout]) => Scaffold(
+        appBar: buildAppBar(context, layout),
+        // Read insets below Scaffold, which has removed the top inset for the body.
+        body: Builder(
+          builder: (context) => MediaQuery.removePadding(
+            context: context,
+            removeLeft: true,
+            removeRight: true,
+            child: layout == null ? buildBody(context) : _buildBody(context, layout),
+          ),
+        ),
+        floatingActionButton: buildFloatingActionButton(),
+      );
+
+  AppBar buildAppBar(BuildContext context, [MacDetailActionLayout? layout]) {
+    if (layout != null) {
+      return AppBar(
+        toolbarHeight: 46,
+        centerTitle: false,
+        titleSpacing: 0,
+        leadingWidth: 44,
+        actionsIconTheme: IconThemeData(size: 20, color: Theme.of(context).colorScheme.onSurfaceVariant),
+        title: GetBuilder<DetailsPageLogic>(
+          id: DetailsPageLogic.detailsId,
+          global: false,
+          init: logic,
+          builder: (_) => !layout.showInfoLabel
+              ? IconButton(
+                  tooltip: 'galleryInformation'.tr,
+                  onPressed: state.galleryDetails == null ? null : _showInfo,
+                  icon: const Icon(Icons.info_outline, size: 20),
+                )
+              : TextButton.icon(
+                  onPressed: state.galleryDetails == null ? null : _showInfo,
+                  icon: const Icon(Icons.info_outline, size: 18),
+                  label: Text('galleryInformation'.tr, maxLines: 1, overflow: TextOverflow.ellipsis),
+                ),
+        ),
+        actions: [
+          GetBuilder<DetailsPageLogic>(
+            id: DetailsPageLogic.detailsId,
+            global: false,
+            init: logic,
+            builder: (_) {
+              final comments = state.galleryDetails?.comments;
+              if (comments == null) {
+                return const SizedBox.shrink();
+              }
+              return IconButton(
+                tooltip: (comments.isEmpty ? 'noComments' : 'allComments').tr,
+                onPressed: () => toRoute(Routes.comment, arguments: comments),
+                icon: const Icon(Icons.chat_bubble_outline_rounded, size: 20),
+              );
+            },
+          ),
+          if (layout.showCustomizeLabel)
+            TextButton.icon(
+              onPressed: () => customizeDetailActions(context),
+              icon: const Icon(Icons.tune, size: 18),
+              label: Text('customizeDetailActions'.tr),
+            )
+          else
+            IconButton(
+              tooltip: 'customizeDetailActions'.tr,
+              onPressed: () => customizeDetailActions(context),
+              icon: const Icon(Icons.tune, size: 20),
+            ),
+          _buildMenuButton(context, layout),
+        ],
+      );
+    }
     return AppBar(
       title: GetBuilder<DetailsPageLogic>(
         id: DetailsPageLogic.galleryId,
@@ -91,124 +169,118 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
         init: logic,
         builder: (_) => Text(logic.mainTitleText.breakWord, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
       ),
-      actions: [
-        _buildMenuButton(context),
-      ],
+      actions: [_buildMenuButton(context, null)],
     );
   }
 
-  Widget _buildMenuButton(BuildContext context) {
+  void _showInfo() {
+    final details = state.galleryDetails;
+    if (details != null) {
+      Get.dialog(EHGalleryDetailDialog(galleryDetail: details));
+    }
+  }
+
+  Widget _buildMenuButton(BuildContext context, MacDetailActionLayout? layout) {
+    PopupMenuItem<int> item(String label, IconData icon, VoidCallback onTap, {bool confirm = false}) => PopupMenuItem(
+          height: layout == null ? kMinInteractiveDimension : 42,
+          onTap: () {
+            if (!logic.canAccess) {
+              return;
+            }
+            if (layout != null && confirm) {
+              _confirmMenuAction(context, label, onTap);
+            } else {
+              onTap();
+            }
+          },
+          child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+            Flexible(child: Text(label.tr)),
+            const SizedBox(width: 8),
+            Icon(icon, size: layout != null || label == 'jump' ? 20 : null),
+          ]),
+        );
     return GetBuilder<DetailsPageLogic>(
       id: DetailsPageLogic.detailsId,
       global: false,
       init: logic,
       builder: (_) {
-        final showReadLater = UIConfig.isMacOS && !_isPreview;
-        if (state.galleryDetails == null && state.galleryMetadata == null) {
-          return showReadLater ? PopupMenuButton<int>(itemBuilder: (_) => [_readLaterMenuEntry()]) : const SizedBox();
+        if (layout == null && state.galleryDetails == null && state.galleryMetadata == null) {
+          return const SizedBox();
         }
-
-        return GetBuilder<ArchiveDownloadService>(
-          id: '${ArchiveDownloadService.archiveStatusId}::${state.galleryUrl.gid}',
-          builder: (_) => GetBuilder<GalleryDownloadService>(
-            id: '${galleryDownloadService.galleryDownloadProgressId}::${state.galleryUrl.gid}',
-            builder: (_) {
-              bool containGallery = galleryDownloadService.containGallery(state.galleryUrl.gid);
-              bool containArchive = archiveDownloadService.containArchive(state.galleryUrl.gid);
-
-              return PopupMenuButton<int>(
-                itemBuilder: (context) {
-                  return [
-                    if (showReadLater) _readLaterMenuEntry(),
-                    if ((state.galleryDetails?.thumbnailsPageCount ?? 0) > 0 && (state.galleryDetails?.pageCount ?? 0) > 0)
-                      PopupMenuItem(
-                        value: 0,
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [Flexible(child: Text('jump'.tr)), const Icon(Icons.send, size: 20)],
-                        ),
-                      ),
-                    PopupMenuItem(
-                      value: 1,
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [Flexible(child: Text('share'.tr)), const Icon(Icons.share)],
-                      ),
-                    ),
-                    if (state.galleryDetails != null)
-                      PopupMenuItem(
-                        value: 2,
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [Flexible(child: Text('addTag'.tr)), const Icon(Icons.bookmark_border)],
-                        ),
-                      ),
-                    if (containGallery || containArchive)
-                      PopupMenuItem(
-                        value: 3,
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [Flexible(child: Text('delete'.tr)), const Icon(Icons.delete)],
-                        ),
-                      ),
-                    if (state.galleryDetails?.parentGalleryUrl != null || (state.galleryDetails?.childrenGalleries?.isNotEmpty ?? false))
-                      PopupMenuItem(
-                        value: 4,
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [Flexible(child: Text('history'.tr)), const Icon(Icons.history)],
-                        ),
-                      ),
-                    if (state.galleryDetails != null)
-                      PopupMenuItem(
-                        value: 5,
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [Flexible(child: Text('blockThisGallery'.tr)), const Icon(Icons.block)],
-                        ),
-                      ),
-                    PopupMenuItem(
-                      value: 6,
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [Flexible(child: Text('resetReadProgress'.tr)), const Icon(Icons.restore)],
-                      ),
-                    ),
-                  ];
-                },
-                onSelected: (value) {
-                  if (value == 0) {
-                    logic.handleTapJumpButton();
-                  }
-                  if (value == 1) {
-                    logic.shareGallery();
-                  }
-                  if (value == 2) {
-                    logic.handleAddTag(context);
-                  }
-                  if (value == 3) {
-                    logic.handleTapDeleteDownload(
-                      context,
-                      state.galleryUrl.gid,
-                      containGallery ? DownloadPageGalleryType.download : DownloadPageGalleryType.archive,
-                    );
-                  }
-                  if (value == 4) {
-                    logic.handleTapHistoryButton(context);
-                  }
-                  if (value == 5) {
-                    logic.blockGallery();
-                  }
-                  if (value == 6) {
-                    logic.handleResetReadProgress();
-                  }
-                },
-              );
-            },
-          ),
+        return PopupMenuButton<int>(
+          tooltip: layout == null ? null : 'searchMoreActions'.tr,
+          itemBuilder: (_) {
+            final details = state.galleryDetails;
+            final loaded = details != null || state.galleryMetadata != null;
+            final gid = state.galleryUrl.gid;
+            final hasGallery = galleryDownloadService.containGallery(gid);
+            final hasArchive = archiveDownloadService.containArchive(gid);
+            final petitions = layout == null ? const <GalleryPetition>{} : logic.petitions;
+            return [
+              if (layout != null) _readLaterMenuEntry(),
+              if (details != null && details.thumbnailsPageCount > 0 && details.pageCount > 0) item('jump', Icons.send, logic.handleTapJumpButton),
+              if (layout != null && layout.menu.isNotEmpty) ...[
+                const PopupMenuDivider(),
+                for (final action in layout.menu) DetailActionMenuEntry(key: ValueKey(action), child: _action(context, action, DetailActionLocation.menu)),
+                const PopupMenuDivider(),
+              ],
+              if (loaded) item('share', Icons.share, logic.shareGallery),
+              if (details != null) item('addTag', Icons.bookmark_border, () => logic.handleAddTag(context)),
+              if (details?.parentGalleryUrl != null || (details?.childrenGalleries?.isNotEmpty ?? false))
+                item('history', Icons.history, () => logic.handleTapHistoryButton(context)),
+              if (petitions.isNotEmpty) ...[
+                const PopupMenuDivider(),
+                for (final petition in GalleryPetition.values)
+                  if (petitions.contains(petition)) item(petition.labelKey, Icons.open_in_new, () => logic.viewPetition(petition)),
+              ],
+              if (layout != null && loaded) const PopupMenuDivider(),
+              if (loaded && (hasGallery || hasArchive))
+                item('delete', Icons.delete,
+                    () => logic.handleTapDeleteDownload(context, gid, hasGallery ? DownloadPageGalleryType.download : DownloadPageGalleryType.archive)),
+              if (details != null) item('blockThisGallery', Icons.block, logic.blockGallery, confirm: true),
+              if (loaded) item('resetReadProgress', Icons.restore, logic.handleResetReadProgress, confirm: true),
+            ];
+          },
+          elevation: layout == null ? null : 0,
+          shape: layout == null
+              ? null
+              : RoundedRectangleBorder(borderRadius: BorderRadius.circular(10), side: BorderSide(color: Theme.of(context).colorScheme.outlineVariant)),
+          icon: layout != null && !layout.showInfoLabel ? const Icon(Icons.more_horiz) : null,
+          child: layout == null || !layout.showInfoLabel
+              ? null
+              : Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    const Icon(Icons.more_horiz, size: 20),
+                    const SizedBox(width: 5),
+                    Text('searchMoreActions'.tr, style: Theme.of(context).textTheme.labelLarge),
+                  ]),
+                ),
         );
       },
     );
+  }
+
+  Future<void> _confirmMenuAction(BuildContext context, String label, VoidCallback run) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        scrollable: true,
+        title: Text(label.tr),
+        content: Text(logic.mainTitleText, maxLines: 4, overflow: TextOverflow.ellipsis),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog), child: Text('cancel'.tr)),
+          TextButton(
+            style: TextButton.styleFrom(foregroundColor: Theme.of(dialog).colorScheme.error),
+            onPressed: () => Navigator.pop(dialog, true),
+            child: Text(label.tr),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && context.mounted && logic.canAccess && DetailsPageLogic.current == logic) {
+      run();
+    }
   }
 
   ReadLaterMenuEntry _readLaterMenuEntry() {
@@ -221,14 +293,16 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
     );
   }
 
-  Widget buildBody(BuildContext context) {
+  Widget buildBody(BuildContext context) => _buildBody(context, null);
+
+  Widget _buildBody(BuildContext context, MacDetailActionLayout? layout) {
     if (logic.openedFromReadLater) {
       return GetBuilder<DetailsPageLogic>(
         id: DetailsPageLogic.loadingStateId,
         global: false,
         init: logic,
         builder: (_) => state.galleryDetails != null
-            ? _buildGalleryBody(context)
+            ? _buildGalleryBody(context, layout)
             : LoadingStateIndicator(
                 loadingState: state.loadingState,
                 errorWidgetBuilder: () => SingleChildScrollView(
@@ -248,26 +322,31 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
               ),
       );
     }
-    return _buildGalleryBody(context);
+    return _buildGalleryBody(context, layout);
   }
 
-  Widget _buildGalleryBody(BuildContext context) {
+  Widget _buildGalleryBody(BuildContext context, MacDetailActionLayout? layout) {
     return NotificationListener<UserScrollNotification>(
       onNotification: logic.onUserScroll,
       child: EHWheelSpeedController(
         controller: state.scrollController,
         child: CustomScrollView(
+          key: logic.isTab ? const PageStorageKey('detail-scroll') : null,
           physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
           scrollBehavior: UIConfig.scrollBehaviourWithScrollBarWithMouse,
           controller: state.scrollController,
-          scrollCacheExtent: const ScrollCacheExtent.pixels(250),
+          // The shorter Mac header exposes more previews. Avoid fetching a further group just for the cache.
+          scrollCacheExtent: ScrollCacheExtent.pixels(_mac ? 120 : 250),
           slivers: [
             CupertinoSliverRefreshControl(onRefresh: logic.handleRefresh),
-            if (preferenceSetting.showAllGalleryTitles.isTrue) _buildSubTitle(context),
-            buildDetail(context),
-            buildDivider(),
+            if (layout == null) ...[
+              if (preferenceSetting.showAllGalleryTitles.isTrue) _buildSubTitle(context),
+              buildDetail(context),
+              buildDivider(),
+            ] else
+              _macHeader(context, layout),
             buildNewVersionHint(),
-            buildActions(context),
+            if (layout == null) buildActions(context),
             buildCopyRightRemovedHint(),
             buildLoadingDetailsIndicator(),
             buildTags(),
@@ -277,6 +356,108 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _macHeader(BuildContext context, MacDetailActionLayout layout) {
+    final colors = Theme.of(context).colorScheme;
+    final coverHeight = layout.coverWidth * UIConfig.detailsPageCoverHeight / UIConfig.detailsPageCoverWidth;
+    final metadata = Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: DefaultTextStyle.merge(
+        style: TextStyle(fontSize: 14, color: colors.onSurfaceVariant),
+        child: _macMetadata(context),
+      ),
+    );
+
+    Widget actions(List<DetailAction> list, {bool prominent = false}) {
+      if (list.isEmpty) {
+        return const SizedBox.shrink();
+      }
+      return Padding(
+        padding: EdgeInsets.only(top: prominent ? 14 : 8),
+        child: Row(children: [
+          for (final (index, action) in list.indexed) ...[
+            if (index > 0) const SizedBox(width: 6),
+            Flexible(
+              child: SizedBox(
+                  width: prominent ? 182 : 144,
+                  child: _action(
+                      context,
+                      action,
+                      !prominent
+                          ? DetailActionLocation.secondary
+                          : index == 0
+                              ? DetailActionLocation.primary
+                              : DetailActionLocation.tonal)),
+            ),
+          ],
+        ]),
+      );
+    }
+
+    return SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(UIConfig.detailPagePadding, 8, UIConfig.detailPagePadding, 0),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            _buildCover(context, width: layout.coverWidth, height: coverHeight),
+            const SizedBox(width: 16),
+            Expanded(
+                child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: coverHeight),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  _buildTitle(),
+                  if (preferenceSetting.showAllGalleryTitles.isTrue) _subtitle(context),
+                  const SizedBox(height: 8),
+                  Wrap(spacing: 10, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                    _buildCategory(),
+                    _buildUploader(context),
+                  ]),
+                  if (!layout.metadataBelowCover) metadata,
+                ]),
+                if (layout.besideCover) actions(layout.primary, prominent: true),
+              ]),
+            )),
+          ]),
+          if (layout.metadataBelowCover) metadata,
+          if (!layout.besideCover) actions(layout.primary, prominent: true),
+          actions(layout.secondary),
+          Divider(height: 24, color: colors.outlineVariant),
+        ]),
+      ),
+    );
+  }
+
+  Widget _macMetadata(BuildContext context) {
+    return GetBuilder<DetailsPageLogic>(
+      id: DetailsPageLogic.detailsId,
+      global: false,
+      init: logic,
+      builder: (_) {
+        final details = state.galleryDetails;
+        final size = details?.size ?? state.galleryMetadata?.size;
+        return InkWell(
+          onTap: details != null ? _showInfo : null,
+          borderRadius: BorderRadius.circular(6),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Wrap(spacing: 10, runSpacing: 5, crossAxisAlignment: WrapCrossAlignment.center, children: [
+              _buildRatingBar(context),
+              _buildRealRating(),
+              if (details != null) Tooltip(message: 'ratingCount'.tr, child: Text('(${details.ratingCount})')),
+              _buildFavoriteCount(16, 5, context),
+            ]),
+            const SizedBox(height: 8),
+            Wrap(spacing: 14, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
+              _buildLanguage(16, 5, context),
+              _buildPageCount(16, 5, context),
+              if (size != null && size.isNotEmpty && size != '${details?.pageCount} pages') _buildSize(16, 5, context),
+              _buildPublishTime(16, 5, context),
+            ]),
+          ]),
+        );
+      },
     );
   }
 
@@ -296,7 +477,7 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
     );
   }
 
-  Widget _buildCover(BuildContext context) {
+  Widget _buildCover(BuildContext context, {double width = UIConfig.detailsPageCoverWidth, double height = UIConfig.detailsPageCoverHeight}) {
     return GetBuilder<DetailsPageLogic>(
       id: DetailsPageLogic.galleryId,
       global: false,
@@ -306,8 +487,8 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
 
         if (cover == null) {
           return Container(
-            height: UIConfig.detailsPageCoverHeight,
-            width: UIConfig.detailsPageCoverWidth,
+            height: height,
+            width: width,
             alignment: Alignment.center,
             child: UIConfig.loadingAnimation(context),
           );
@@ -320,17 +501,19 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
 
         final image = EHImage(
           galleryImage: cover,
-          containerHeight: UIConfig.detailsPageCoverHeight,
-          containerWidth: UIConfig.detailsPageCoverWidth,
+          containerHeight: height,
+          containerWidth: width,
           borderRadius: BorderRadius.circular(UIConfig.detailsPageCoverBorderRadius),
           heroTag: cover,
-          shadows: [
-            BoxShadow(
-              color: UIConfig.detailPageCoverShadowColor(context),
-              blurRadius: 5,
-              offset: const Offset(3, 5),
-            ),
-          ],
+          shadows: _mac
+              ? null
+              : [
+                  BoxShadow(
+                    color: UIConfig.detailPageCoverShadowColor(context),
+                    blurRadius: 5,
+                    offset: const Offset(3, 5),
+                  ),
+                ],
         );
         if (!GetPlatform.isMacOS || _isPreview) {
           return GestureDetector(onTap: preview, child: image);
@@ -390,90 +573,69 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
     );
   }
 
-  Widget _buildTitle() {
-    return GetBuilder<DetailsPageLogic>(
-      id: DetailsPageLogic.galleryId,
-      global: false,
-      init: logic,
-      builder: (_) {
-        return SelectableText(
-          logic.mainTitleText,
-          minLines: 1,
-          maxLines: 5,
-          style: const TextStyle(
-            fontSize: UIConfig.detailsPageTitleTextSize,
-            letterSpacing: UIConfig.detailsPageTitleLetterSpacing,
-            height: UIConfig.detailsPageTitleTextHeight,
-          ),
-          contextMenuBuilder: (BuildContext context, EditableTextState editableTextState) {
-            AdaptiveTextSelectionToolbar toolbar = AdaptiveTextSelectionToolbar.buttonItems(
-              buttonItems: editableTextState.contextMenuButtonItems,
-              anchors: editableTextState.contextMenuAnchors,
-            );
+  Widget _buildTitle() => GetBuilder<DetailsPageLogic>(
+        id: DetailsPageLogic.galleryId,
+        global: false,
+        init: logic,
+        builder: (logic) => _selectableTitle(logic.mainTitleText,
+                style: TextStyle(
+                  fontSize: _mac ? 20 : UIConfig.detailsPageTitleTextSize,
+                  fontWeight: _mac ? FontWeight.w600 : null,
+                  letterSpacing: UIConfig.detailsPageTitleLetterSpacing,
+                  height: UIConfig.detailsPageTitleTextHeight,
+                ),
+                maxLines: _mac ? null : 5)
+            .enableMouseDrag(withScrollBar: false),
+      );
 
-            _appendTitleContextMenuItems(toolbar, editableTextState);
+  Widget _selectableTitle(String text, {required TextStyle style, int? maxLines}) => SelectableText(
+        text,
+        minLines: 1,
+        maxLines: maxLines,
+        style: style,
+        contextMenuBuilder: (context, editable) {
+          final toolbar = AdaptiveTextSelectionToolbar.buttonItems(
+            buttonItems: editable.contextMenuButtonItems,
+            anchors: editable.contextMenuAnchors,
+          );
+          _appendTitleContextMenuItems(toolbar, editable);
+          return toolbar;
+        },
+      );
 
-            return toolbar;
-          },
-        ).enableMouseDrag(withScrollBar: false);
-      },
-    );
-  }
-
-  Widget _buildSubTitle(BuildContext context) {
-    return SliverToBoxAdapter(
-      child: Container(
-        height: 28,
-        padding: const EdgeInsets.symmetric(horizontal: UIConfig.detailPagePadding),
-        alignment: Alignment.centerLeft,
-        child: GetBuilder<DetailsPageLogic>(
-          id: DetailsPageLogic.detailsId,
-          global: false,
-          init: logic,
-          builder: (_) {
-            if (state.galleryDetails == null && state.galleryMetadata == null) {
-              return const AnimatedSwitcher(duration: Duration(milliseconds: UIConfig.detailsPageAnimationDuration), child: SizedBox());
-            }
-
-            String? subTitle;
-            if (state.galleryDetails?.japaneseTitle != null && state.galleryDetails!.japaneseTitle! != logic.mainTitleText) {
-              subTitle = state.galleryDetails!.japaneseTitle;
-            } else if (state.galleryDetails?.rawTitle != null && state.galleryDetails!.rawTitle != logic.mainTitleText) {
-              subTitle = state.galleryDetails!.rawTitle;
-            } else if (state.galleryMetadata?.title != null && state.galleryMetadata!.title != logic.mainTitleText) {
-              subTitle = state.galleryMetadata!.title;
-            } else if (state.galleryMetadata?.japaneseTitle != null && state.galleryMetadata!.japaneseTitle != logic.mainTitleText) {
-              subTitle = state.galleryMetadata!.japaneseTitle;
-            }
-
-            if (subTitle == null) {
-              return const AnimatedSwitcher(duration: Duration(milliseconds: UIConfig.detailsPageAnimationDuration), child: SizedBox());
-            }
-
-            return AnimatedSwitcher(
-              duration: const Duration(milliseconds: UIConfig.detailsPageAnimationDuration),
-              child: SelectableText(
-                subTitle,
-                minLines: 1,
-                maxLines: 2,
-                style: UIConfig.detailsPageSubTitleTextStyle(context),
-                contextMenuBuilder: (BuildContext context, EditableTextState editableTextState) {
-                  AdaptiveTextSelectionToolbar toolbar = AdaptiveTextSelectionToolbar.buttonItems(
-                    buttonItems: editableTextState.contextMenuButtonItems,
-                    anchors: editableTextState.contextMenuAnchors,
-                  );
-
-                  _appendTitleContextMenuItems(toolbar, editableTextState);
-
-                  return toolbar;
-                },
-              ),
-            );
-          },
+  Widget _buildSubTitle(BuildContext context) => SliverToBoxAdapter(
+        child: Container(
+          height: 28,
+          padding: const EdgeInsets.symmetric(horizontal: UIConfig.detailPagePadding),
+          alignment: Alignment.centerLeft,
+          child: _subtitle(context),
         ),
-      ),
-    );
-  }
+      );
+
+  Widget _subtitle(BuildContext context) => GetBuilder<DetailsPageLogic>(
+        id: DetailsPageLogic.detailsId,
+        global: false,
+        init: logic,
+        builder: (_) {
+          final title = [
+            state.galleryDetails?.japaneseTitle,
+            state.galleryDetails?.rawTitle,
+            state.galleryMetadata?.title,
+            state.galleryMetadata?.japaneseTitle,
+          ].nonNulls.where((s) => s.isNotEmpty && s != logic.mainTitleText).firstOrNull;
+          return AnimatedSwitcher(
+            duration: const Duration(milliseconds: UIConfig.detailsPageAnimationDuration),
+            child: title == null
+                ? const SizedBox.shrink()
+                : _selectableTitle(
+                    title,
+                    maxLines: _mac ? null : 2,
+                    style:
+                        _mac ? TextStyle(fontSize: 14, color: Theme.of(context).colorScheme.onSurfaceVariant) : UIConfig.detailsPageSubTitleTextStyle(context),
+                  ),
+          );
+        },
+      );
 
   void _appendTitleContextMenuItems(
     AdaptiveTextSelectionToolbar toolbar,
@@ -528,7 +690,9 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
                 },
           child: SelectableText(
             logic.uploader,
-            style: TextStyle(fontSize: UIConfig.detailsPageUploaderTextSize, color: UIConfig.detailsPageUploaderTextColor(context)),
+            style: _mac
+                ? TextStyle(fontSize: 14, color: Theme.of(context).colorScheme.primary)
+                : TextStyle(fontSize: UIConfig.detailsPageUploaderTextSize, color: UIConfig.detailsPageUploaderTextColor(context)),
             onTap: logic.searchUploader,
             contextMenuBuilder: (BuildContext context, EditableTextState editableTextState) {
               AdaptiveTextSelectionToolbar toolbar = AdaptiveTextSelectionToolbar.editableText(
@@ -556,11 +720,7 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
   Widget _buildDataInfo(BuildContext context) {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTap: () {
-        if (state.galleryDetails != null) {
-          Get.dialog(EHGalleryDetailDialog(galleryDetail: state.galleryDetails!));
-        }
-      },
+      onTap: _showInfo,
       child: styleSetting.isInMobileLayout ? _buildInfoInThreeRows(context) : _buildInfoInTwoRows(),
     );
   }
@@ -635,187 +795,80 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
     );
   }
 
-  Widget _buildLanguage(double iconSize, double space, BuildContext context) {
+  Widget _infoField(BuildContext context, String id, IconData icon, double iconSize, double space, String Function() value, {String? tooltip}) {
     return GetBuilder<DetailsPageLogic>(
-      id: DetailsPageLogic.languageId,
+      id: id,
       global: false,
       init: logic,
       builder: (_) {
-        String language;
-        if (state.galleryDetails != null) {
-          language = state.galleryDetails!.language.capitalizeFirst!;
-        } else if (state.gallery?.language != null) {
-          language = state.gallery!.language!.capitalizeFirst!;
-        } else if (state.gallery?.tags.isNotEmpty ?? false) {
-          language = 'Japanese';
-        } else if (state.galleryMetadata?.language != null) {
-          language = state.galleryMetadata!.language.capitalizeFirst!;
-        } else {
-          language = '...';
-        }
-
-        return Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.language, size: iconSize, color: UIConfig.detailsPageIconColor(context)),
-            SizedBox(width: space),
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: UIConfig.detailsPageAnimationDuration),
-              child: Text(
-                language,
-                key: ValueKey(language),
-                style: const TextStyle(fontSize: UIConfig.detailsPageInfoTextSize),
-              ),
-            ),
-          ],
+        final text = value();
+        final label = AnimatedSwitcher(
+          duration: const Duration(milliseconds: UIConfig.detailsPageAnimationDuration),
+          child: Text(
+            text,
+            key: ValueKey(text),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: _mac ? null : const TextStyle(fontSize: UIConfig.detailsPageInfoTextSize),
+          ),
         );
-      },
-    );
-  }
-
-  Widget _buildFavoriteCount(double iconSize, double space, BuildContext context) {
-    return GetBuilder<DetailsPageLogic>(
-      id: DetailsPageLogic.detailsId,
-      global: false,
-      init: logic,
-      builder: (_) => Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.favorite, size: iconSize, color: UIConfig.detailsPageIconColor(context)),
+        final row = Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(icon, size: iconSize, color: _mac ? Theme.of(context).colorScheme.onSurfaceVariant : UIConfig.detailsPageIconColor(context)),
           SizedBox(width: space),
-          AnimatedSwitcher(
-            duration: const Duration(milliseconds: UIConfig.detailsPageAnimationDuration),
-            child: Text(
-              state.galleryDetails?.favoriteCount.toString() ?? '...',
-              key: ValueKey(state.galleryDetails?.favoriteCount.toString() ?? '...'),
-              style: const TextStyle(fontSize: UIConfig.detailsPageInfoTextSize),
-            ),
-          )
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSize(double iconSize, double space, BuildContext context) {
-    return GetBuilder<DetailsPageLogic>(
-      id: DetailsPageLogic.detailsId,
-      global: false,
-      init: logic,
-      builder: (_) {
-        String size = state.galleryDetails?.size ?? state.galleryMetadata?.size ?? '...';
-
-        return Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.archive, size: iconSize, color: UIConfig.detailsPageIconColor(context)),
-            SizedBox(width: space),
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: UIConfig.detailsPageAnimationDuration),
-              child: Text(
-                size,
-                key: ValueKey(size),
-                style: const TextStyle(fontSize: UIConfig.detailsPageInfoTextSize),
-              ),
-            )
-          ],
-        );
+          Flexible(child: label),
+        ]);
+        return !_mac || tooltip == null ? row : Tooltip(message: tooltip.tr, child: row);
       },
     );
   }
 
-  Widget _buildPageCount(double iconSize, double space, BuildContext context) {
-    return GetBuilder<DetailsPageLogic>(
-      id: DetailsPageLogic.pageCountId,
-      global: false,
-      init: logic,
-      builder: (_) {
-        String pageCount =
-            state.galleryDetails?.pageCount.toString() ?? state.gallery?.pageCount?.toString() ?? state.galleryMetadata?.pageCount.toString() ?? '...';
-
-        return Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.collections, size: iconSize, color: UIConfig.detailsPageIconColor(context)),
-            SizedBox(width: space),
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: UIConfig.detailsPageAnimationDuration),
-              child: Text(
-                pageCount,
-                key: ValueKey(pageCount),
-                style: const TextStyle(fontSize: UIConfig.detailsPageInfoTextSize),
-              ),
-            )
-          ],
-        );
-      },
-    );
-  }
-
-  Widget _buildRatingCount(double iconSize, double space, BuildContext context) {
-    return GetBuilder<DetailsPageLogic>(
-      id: DetailsPageLogic.detailsId,
-      global: false,
-      init: logic,
-      builder: (_) {
-        String ratingCount = state.galleryDetails?.ratingCount.toString() ?? '...';
-
-        return Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.star, size: iconSize, color: UIConfig.detailsPageIconColor(context)),
-            SizedBox(width: space),
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: UIConfig.detailsPageAnimationDuration),
-              child: Text(
-                ratingCount,
-                key: ValueKey(ratingCount),
-                style: const TextStyle(fontSize: UIConfig.detailsPageInfoTextSize),
-              ),
-            )
-          ],
-        );
-      },
-    );
-  }
-
-  Widget _buildPublishTime(double iconSize, double space, BuildContext context) {
-    return GetBuilder<DetailsPageLogic>(
-      id: DetailsPageLogic.galleryId,
-      global: false,
-      init: logic,
-      builder: (_) {
-        String? publishTime = state.galleryDetails != null
-            ? state.galleryDetails!.publishTime
-            : state.gallery != null
-                ? state.gallery!.publishTime
-                : state.galleryMetadata?.publishTime;
-        if (publishTime != null && preferenceSetting.showUtcTime.isFalse) {
-          publishTime = DateUtil.transformUtc2LocalTimeString(publishTime);
+  Widget _buildLanguage(double iconSize, double space, BuildContext context) =>
+      _infoField(context, DetailsPageLogic.languageId, Icons.language, iconSize, space, () {
+        if (_mac) {
+          final language = (state.galleryDetails?.language ?? state.gallery?.language ?? state.galleryMetadata?.language)?.toLowerCase();
+          if (language != null && LocaleConsts.language2Abbreviation.containsKey(language)) {
+            return language.tr;
+          }
         }
-        publishTime ??= '...';
+        if (state.galleryDetails != null) {
+          return state.galleryDetails!.language.capitalizeFirst!;
+        }
+        if (state.gallery?.language != null) {
+          return state.gallery!.language!.capitalizeFirst!;
+        }
+        if (state.gallery?.tags.isNotEmpty ?? false) {
+          return 'Japanese';
+        }
+        return state.galleryMetadata?.language.capitalizeFirst ?? '...';
+      }, tooltip: 'language');
 
-        return Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.cloud_upload, size: iconSize, color: UIConfig.detailsPageIconColor(context)),
-            SizedBox(width: space),
-            Flexible(
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: UIConfig.detailsPageAnimationDuration),
-                child: Text(
-                  publishTime,
-                  key: ValueKey(publishTime),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: UIConfig.detailsPageInfoTextSize),
-                ),
-              ),
-            )
-          ],
-        );
-      },
-    );
-  }
+  Widget _buildFavoriteCount(double iconSize, double space, BuildContext context) => _infoField(context, DetailsPageLogic.detailsId, Icons.favorite, iconSize,
+      space, () => state.galleryDetails?.favoriteCount?.toString() ?? (state.galleryDetails == null ? '...' : '—'),
+      tooltip: 'favoriteCount');
+
+  Widget _buildSize(double iconSize, double space, BuildContext context) =>
+      _infoField(context, DetailsPageLogic.detailsId, Icons.archive, iconSize, space, () => state.galleryDetails?.size ?? state.galleryMetadata?.size ?? '...');
+
+  Widget _buildPageCount(double iconSize, double space, BuildContext context) => _infoField(
+      context,
+      DetailsPageLogic.pageCountId,
+      _mac ? Icons.collections_outlined : Icons.collections,
+      iconSize,
+      space,
+      () => (state.galleryDetails?.pageCount ?? state.gallery?.pageCount ?? state.galleryMetadata?.pageCount)?.toString() ?? '...',
+      tooltip: 'pageCount');
+
+  Widget _buildRatingCount(double iconSize, double space, BuildContext context) =>
+      _infoField(context, DetailsPageLogic.detailsId, Icons.star, iconSize, space, () => state.galleryDetails?.ratingCount.toString() ?? '...');
+
+  Widget _buildPublishTime(double iconSize, double space, BuildContext context) =>
+      _infoField(context, DetailsPageLogic.galleryId, _mac ? Icons.calendar_today_outlined : Icons.cloud_upload, iconSize, space, () {
+        final time = state.galleryDetails?.publishTime ?? state.gallery?.publishTime ?? state.galleryMetadata?.publishTime;
+        if (time == null || time.isEmpty) {
+          return '...';
+        }
+        return preferenceSetting.showUtcTime.isFalse ? DateUtil.transformUtc2LocalTimeString(time) : time;
+      }, tooltip: 'publishTime');
 
   Widget _buildRatingAndCategory(BuildContext context) {
     return Row(
@@ -884,7 +937,7 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
           child: Text(
             realRating,
             key: Key(realRating),
-            style: const TextStyle(fontSize: UIConfig.detailsPageRatingTextSize),
+            style: _mac ? const TextStyle(fontWeight: FontWeight.w600) : const TextStyle(fontSize: UIConfig.detailsPageRatingTextSize),
           ),
         );
       },
@@ -900,14 +953,16 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
         String? category = state.galleryDetails?.category ?? state.gallery?.category ?? state.galleryMetadata?.category;
 
         final onSearch = UIConfig.isMacOS && !_isPreview && category != null ? logic.searchCategoryAction(category) : null;
-        final badge = EHGalleryCategoryTag(
-          enabled: category != null,
-          width: category == null ? 56 : null,
-          category: category ?? '',
-          padding: const EdgeInsets.only(top: 2, bottom: 4, left: 4, right: 4),
-          textStyle: const TextStyle(fontSize: UIConfig.detailsPageRatingTextSize, color: UIConfig.galleryCategoryTagTextColor, height: 1),
-          borderRadius: 3,
-        );
+        final badge = _mac && category != null
+            ? MacGalleryCategory(category: category, fontSize: 13)
+            : EHGalleryCategoryTag(
+                enabled: category != null,
+                width: category == null ? 56 : null,
+                category: category ?? '',
+                padding: const EdgeInsets.only(top: 2, bottom: 4, left: 4, right: 4),
+                textStyle: const TextStyle(fontSize: UIConfig.detailsPageRatingTextSize, color: UIConfig.galleryCategoryTagTextColor, height: 1),
+                borderRadius: 3,
+              );
         return AnimatedSwitcher(
           duration: const Duration(milliseconds: UIConfig.detailsPageAnimationDuration),
           child: onSearch == null
@@ -977,18 +1032,10 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
           builder: (_, BoxConstraints constraints) => ListView(
             scrollDirection: Axis.horizontal,
             physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
-            itemExtent: max(UIConfig.detailsPageActionExtent, (constraints.maxWidth - UIConfig.detailPagePadding * 2) / 8),
+            itemExtent: max(UIConfig.detailsPageActionExtent, (constraints.maxWidth - UIConfig.detailPagePadding * 2) / DetailAction.values.length),
             padding: EdgeInsets.zero,
             children: [
-              _buildReadButton(context),
-              _buildDownloadButton(context),
-              _buildFavoriteButton(context),
-              _buildRatingButton(context),
-              _buildArchiveButton(context),
-              _buildHHButton(context),
-              _buildSimilarButton(context),
-              _buildTorrentButton(context),
-              // _buildStatisticButton(context),
+              for (final action in DetailAction.values) _action(context, action, DetailActionLocation.stacked),
             ],
           ).enableMouseDrag(withScrollBar: false),
         ),
@@ -996,331 +1043,135 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
     );
   }
 
-  Widget _buildReadButton(BuildContext context) {
-    return GetBuilder<DetailsPageLogic>(
-      id: DetailsPageLogic.pageCountId,
-      global: false,
-      init: logic,
-      builder: (_) {
-        bool disabled = !logic.canRead;
+  Widget _action(BuildContext context, DetailAction action, DetailActionLocation location) {
+    Widget listen(String id, Widget Function() build) => GetBuilder<DetailsPageLogic>(id: id, global: false, init: logic, builder: (_) => build());
 
-        return GetBuilder<DetailsPageLogic>(
-          id: DetailsPageLogic.readButtonId,
-          global: false,
-          init: logic,
-          builder: (_) {
-            Future<int> future = logic.getReadIndexRecord();
-            return FutureBuilder(
-              future: future,
-              initialData: 0,
-              builder: (_, AsyncSnapshot<int> snapshot) {
-                int readIndexRecord = snapshot.data ?? 0;
-                String text = (readIndexRecord == 0 ? 'read'.tr : 'P${readIndexRecord + 1}');
+    // A popup can outlive the book underneath it during an account change.
+    VoidCallback? guarded(VoidCallback? callback) {
+      if (callback == null || location != DetailActionLocation.menu) {
+        return callback;
+      }
+      return () {
+        if (logic.canAccess) {
+          callback();
+        }
+      };
+    }
 
-                return IconTextButton(
-                  width: UIConfig.detailsPageActionExtent,
-                  icon: Icon(
-                    Icons.visibility,
-                    color: disabled ? UIConfig.detailsPageActionDisabledIconColor(context) : UIConfig.detailsPageActionIconColor(context),
-                  ),
-                  text: Text(
-                    text,
-                    style: TextStyle(
-                      fontSize: UIConfig.detailsPageActionTextSize,
-                      color: disabled ? UIConfig.detailsPageActionDisabledIconColor(context) : UIConfig.detailsPageActionTextColor(context),
-                      height: 1,
-                    ),
-                  ),
-                  onPressed: disabled ? null : logic.goToReadPage,
-                );
-              },
-            );
-          },
-        );
-      },
-    );
-  }
+    Widget button(IconData icon, VoidCallback? onPressed, {String? label, Color? color, VoidCallback? alternate}) =>
+        detailActionButton(context, action, location, icon: icon, onPressed: guarded(onPressed), label: label, color: color, alternate: guarded(alternate));
 
-  Widget _buildDownloadButton(BuildContext context) {
-    return GetBuilder<DetailsPageLogic>(
-      id: DetailsPageLogic.pageCountId,
-      global: false,
-      init: logic,
-      builder: (_) {
-        bool disabled = state.galleryDetails?.pageCount == null && state.gallery?.pageCount == null;
-
-        return GetBuilder<GalleryDownloadService>(
-          id: '${galleryDownloadService.galleryDownloadProgressId}::${state.galleryUrl.gid}',
-          builder: (_) {
-            GalleryDownloadProgress? downloadProgress = galleryDownloadService.galleryDownloadInfos[state.galleryUrl.gid]?.downloadProgress;
-
-            String text = downloadProgress == null
-                ? 'download'.tr
-                : downloadProgress.downloadStatus == DownloadStatus.paused
-                    ? 'resume'.tr
-                    : downloadProgress.downloadStatus == DownloadStatus.downloading
-                        ? 'pause'.tr
-                        : state.galleryDetails?.newVersionGalleryUrl == null
-                            ? 'finished'.tr
-                            : 'update'.tr;
-
-            Icon icon = downloadProgress == null
-                ? Icon(Icons.download, color: disabled ? UIConfig.detailsPageActionDisabledIconColor(context) : UIConfig.detailsPageActionIconColor(context))
-                : downloadProgress.downloadStatus == DownloadStatus.paused
-                    ? Icon(Icons.play_circle_outline, color: UIConfig.resumePauseButtonColor(context))
-                    : downloadProgress.downloadStatus == DownloadStatus.downloading
-                        ? Icon(Icons.pause_circle_outline, color: UIConfig.resumePauseButtonColor(context))
-                        : state.galleryDetails?.newVersionGalleryUrl == null
-                            ? Icon(Icons.done, color: UIConfig.resumePauseButtonColor(context))
-                            : Icon(Icons.auto_awesome, color: UIConfig.alertColor(context));
-
-            return IconTextButton(
-              width: UIConfig.detailsPageActionExtent,
-              icon: icon,
-              text: Text(
-                text,
-                style: TextStyle(
-                  fontSize: UIConfig.detailsPageActionTextSize,
-                  color: disabled ? UIConfig.detailsPageActionDisabledIconColor(context) : UIConfig.detailsPageActionTextColor(context),
-                  height: 1,
-                ),
-              ),
-              onPressed: disabled ? null : logic.handleTapDownload,
-              onLongPress: () => toRoute(Routes.download),
-              onSecondaryTap: () => toRoute(Routes.download),
-            );
-          },
-        );
-      },
-    );
-  }
-
-  Widget _buildFavoriteButton(BuildContext context) {
-    return GetBuilder<DetailsPageLogic>(
-      id: DetailsPageLogic.favoriteId,
-      global: false,
-      init: logic,
-      builder: (_) {
-        bool disabled = state.galleryDetails == null && state.gallery == null;
-        final (index: favoriteTagIndex, name: favoriteTagName) = logic.displayedFavorite;
-
-        return LoadingStateIndicator(
-          loadingState: state.favoriteState,
-          idleWidgetBuilder: () => IconTextButton(
-            width: UIConfig.detailsPageActionExtent,
-            icon: Icon(
-              favoriteTagIndex != null ? Icons.favorite : Icons.favorite_border,
-              color: disabled
-                  ? UIConfig.detailsPageActionDisabledIconColor(context)
-                  : favoriteTagIndex != null
-                      ? UIConfig.favoriteTagColor[favoriteTagIndex]
-                      : UIConfig.detailsPageActionIconColor(context),
-            ),
-            text: Text(
-              favoriteTagName ?? 'favorite'.tr,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: UIConfig.detailsPageActionTextSize,
-                color: disabled ? UIConfig.detailsPageActionDisabledIconColor(context) : UIConfig.detailsPageActionTextColor(context),
-                height: 1,
-              ),
-            ),
-            onPressed: disabled ? null : () => logic.handleTapFavorite(useDefault: preferenceSetting.enableDefaultFavorite.isTrue),
-            onLongPress: disabled || preferenceSetting.enableDefaultFavorite.isFalse ? null : () => logic.handleTapFavorite(useDefault: false),
-            onSecondaryTap: disabled || preferenceSetting.enableDefaultFavorite.isFalse ? null : () => logic.handleTapFavorite(useDefault: false),
-          ),
+    Widget busy(LoadingState status, Widget Function() idle) => LoadingStateIndicator(
+          loadingState: status,
+          idleWidgetBuilder: idle,
           errorWidgetSameWithIdle: true,
+          loadingWidgetBuilder: location == DetailActionLocation.menu ? () => button(Icons.hourglass_top, null, label: 'loading'.tr) : null,
         );
-      },
-    );
-  }
 
-  Widget _buildRatingButton(BuildContext context) {
-    return GetBuilder<DetailsPageLogic>(
-      id: DetailsPageLogic.ratingId,
-      global: false,
-      init: logic,
-      builder: (_) {
-        bool disabled = state.galleryDetails == null && state.gallery == null;
-        bool hasRated = state.galleryDetails?.hasRated ?? state.gallery?.hasRated ?? false;
-        double? rating = state.galleryDetails?.rating ?? state.gallery?.rating ?? state.galleryMetadata?.rating;
+    Widget build() {
+      switch (action) {
+        case DetailAction.read:
+          return listen(
+              DetailsPageLogic.pageCountId,
+              () => listen(
+                  DetailsPageLogic.readButtonId,
+                  () => FutureBuilder<int>(
+                        future: logic.getReadIndexRecord(),
+                        initialData: 0,
+                        builder: (_, snapshot) {
+                          final index = snapshot.data ?? 0;
+                          return button(Icons.visibility, logic.canRead ? logic.goToReadPage : null, label: index == 0 ? null : 'P${index + 1}');
+                        },
+                      )));
+        case DetailAction.download:
+          return listen(
+              _mac ? DetailsPageLogic.detailsId : DetailsPageLogic.pageCountId,
+              () => GetBuilder<GalleryDownloadService>(
+                    id: '${galleryDownloadService.galleryDownloadProgressId}::${state.galleryUrl.gid}',
+                    builder: (_) {
+                      final disabled = state.galleryDetails?.pageCount == null && state.gallery?.pageCount == null;
+                      final progress = galleryDownloadService.galleryDownloadInfos[state.galleryUrl.gid]?.downloadProgress;
+                      final color = UIConfig.resumePauseButtonColor(context);
+                      final (text, icon, tint) = switch (progress?.downloadStatus) {
+                        null => ('download', Icons.download, null),
+                        DownloadStatus.paused => ('resume', Icons.play_circle_outline, color),
+                        DownloadStatus.downloading => ('pause', Icons.pause_circle_outline, color),
+                        _ when state.galleryDetails?.newVersionGalleryUrl != null => ('update', Icons.auto_awesome, UIConfig.alertColor(context)),
+                        _ => ('finished', Icons.done, color),
+                      };
+                      return button(icon, disabled ? null : logic.handleTapDownload, label: text.tr, color: tint, alternate: () => toRoute(Routes.download));
+                    },
+                  ));
+        case DetailAction.favorite:
+          return listen(DetailsPageLogic.favoriteId, () {
+            final disabled = state.galleryDetails == null && state.gallery == null;
+            final (index: index, name: name) = logic.displayedFavorite;
+            Widget favorite() {
+              final useDefault = preferenceSetting.enableDefaultFavorite.isTrue;
+              return button(
+                index == null ? Icons.favorite_border : Icons.favorite,
+                disabled ? null : () => logic.handleTapFavorite(useDefault: preferenceSetting.enableDefaultFavorite.isTrue),
+                label: _mac && index != null ? logic.syncedFavoriteName(index) ?? name : name,
+                color: disabled || index == null ? null : UIConfig.favoriteTagColor[index],
+                alternate: disabled || !useDefault ? null : () => logic.handleTapFavorite(useDefault: false),
+              );
+            }
 
-        return LoadingStateIndicator(
-          loadingState: state.ratingState,
-          idleWidgetBuilder: () => IconTextButton(
-            width: UIConfig.detailsPageActionExtent,
-            icon: Icon(
-              hasRated ? Icons.star : Icons.star_border,
-              color: disabled
-                  ? UIConfig.detailsPageActionDisabledIconColor(context)
-                  : hasRated
-                      ? UIConfig.alertColor(context)
-                      : UIConfig.detailsPageActionIconColor(context),
-            ),
-            text: Text(
-              hasRated ? rating!.toString() : 'rating'.tr,
-              style: TextStyle(
-                fontSize: UIConfig.detailsPageActionTextSize,
-                color: disabled ? UIConfig.detailsPageActionDisabledIconColor(context) : UIConfig.detailsPageActionTextColor(context),
-                height: 1,
-              ),
-            ),
-            onPressed: disabled ? null : logic.handleTapRating,
-          ),
-          errorWidgetSameWithIdle: true,
-        );
-      },
-    );
-  }
+            return busy(state.favoriteState, () => _mac ? Obx(favorite) : favorite());
+          });
+        case DetailAction.rating:
+          return listen(_mac ? DetailsPageLogic.detailsId : DetailsPageLogic.ratingId, () {
+            Widget rating() {
+              final disabled = (state.galleryDetails == null && state.gallery == null) || (_mac && state.apikey == null);
+              final rated = state.galleryDetails?.hasRated ?? state.gallery?.hasRated ?? false;
+              final value = state.galleryDetails?.rating ?? state.gallery?.rating ?? state.galleryMetadata?.rating;
+              return busy(
+                  state.ratingState,
+                  () => button(
+                        rated ? Icons.star : Icons.star_border,
+                        disabled ? null : logic.handleTapRating,
+                        color: !disabled && rated ? UIConfig.alertColor(context) : null,
+                        label: rated ? value?.toString() : null,
+                      ));
+            }
 
-  Widget _buildArchiveButton(BuildContext context) {
-    return GetBuilder<DetailsPageLogic>(
-      id: DetailsPageLogic.detailsId,
-      global: false,
-      init: logic,
-      builder: (_) {
-        bool disabled = state.galleryDetails == null;
+            return _mac ? listen(DetailsPageLogic.ratingId, rating) : rating();
+          });
+        case DetailAction.archive:
+          return listen(
+              DetailsPageLogic.detailsId,
+              () => GetBuilder<ArchiveDownloadService>(
+                    id: '${ArchiveDownloadService.archiveStatusId}::${state.galleryUrl.gid}',
+                    builder: (_) {
+                      final status = archiveDownloadService.archiveDownloadInfos[state.galleryUrl.gid]?.archiveStatus;
+                      final color = UIConfig.resumePauseButtonColor(context);
+                      final (icon, tint) = switch (status) {
+                        null => (Icons.archive, null),
+                        ArchiveStatus.needReUnlock => (Icons.lock_open, UIConfig.alertColor(context)),
+                        ArchiveStatus.paused => (Icons.play_circle_outline, color),
+                        ArchiveStatus.completed => (Icons.done, color),
+                        _ => (Icons.pause_circle_outline, color),
+                      };
+                      return button(icon, state.galleryDetails == null ? null : () => logic.handleTapArchive(context),
+                          label: status?.name.tr, color: tint, alternate: () => toRoute(Routes.download));
+                    },
+                  ));
+        case DetailAction.hh:
+          return listen(DetailsPageLogic.detailsId, () => button(Icons.cloud_download, state.galleryDetails == null ? null : logic.handleTapHH));
+        case DetailAction.similar:
+          return listen(DetailsPageLogic.detailsId, () {
+            final disabled = state.gallery == null && state.galleryDetails == null && state.galleryMetadata == null;
+            return button(Icons.saved_search, disabled ? null : logic.searchSimilar);
+          });
+        case DetailAction.torrent:
+          return listen(DetailsPageLogic.detailsId, () {
+            final count = state.galleryDetails?.torrentCount;
+            return button(Icons.file_present, count == null || count == '0' ? null : logic.handleTapTorrent, label: '${action.label}(${count ?? '.'})');
+          });
+      }
+    }
 
-        return GetBuilder<ArchiveDownloadService>(
-          id: '${ArchiveDownloadService.archiveStatusId}::${state.galleryUrl.gid}',
-          builder: (_) {
-            ArchiveStatus? archiveStatus = archiveDownloadService.archiveDownloadInfos[state.galleryUrl.gid]?.archiveStatus;
-
-            String text = archiveStatus == null ? 'archive'.tr : archiveStatus.name.tr;
-
-            Icon icon = archiveStatus == null
-                ? Icon(Icons.archive, color: disabled ? UIConfig.detailsPageActionDisabledIconColor(context) : UIConfig.detailsPageActionIconColor(context))
-                : archiveStatus == ArchiveStatus.needReUnlock
-                    ? Icon(Icons.lock_open, color: UIConfig.alertColor(context))
-                    : archiveStatus == ArchiveStatus.paused
-                        ? Icon(Icons.play_circle_outline, color: UIConfig.resumePauseButtonColor(context))
-                        : archiveStatus == ArchiveStatus.completed
-                            ? Icon(Icons.done, color: UIConfig.resumePauseButtonColor(context))
-                            : Icon(Icons.pause_circle_outline, color: UIConfig.resumePauseButtonColor(context));
-
-            return IconTextButton(
-              width: UIConfig.detailsPageActionExtent,
-              icon: icon,
-              text: Text(
-                text,
-                style: TextStyle(
-                  fontSize: UIConfig.detailsPageActionTextSize,
-                  color: disabled ? UIConfig.detailsPageActionDisabledIconColor(context) : UIConfig.detailsPageActionTextColor(context),
-                  height: 1,
-                ),
-              ),
-              onPressed: disabled ? null : () => logic.handleTapArchive(context),
-              onLongPress: () => toRoute(Routes.download),
-              onSecondaryTap: () => toRoute(Routes.download),
-            );
-          },
-        );
-      },
-    );
-  }
-
-  Widget _buildHHButton(BuildContext context) {
-    return GetBuilder<DetailsPageLogic>(
-      id: DetailsPageLogic.detailsId,
-      global: false,
-      init: logic,
-      builder: (_) {
-        bool disabled = state.galleryDetails == null;
-
-        return IconTextButton(
-          width: UIConfig.detailsPageActionExtent,
-          icon:
-              Icon(Icons.cloud_download, color: disabled ? UIConfig.detailsPageActionDisabledIconColor(context) : UIConfig.detailsPageActionIconColor(context)),
-          text: Text(
-            'H@H',
-            style: TextStyle(
-              fontSize: UIConfig.detailsPageActionTextSize,
-              color: disabled ? UIConfig.detailsPageActionDisabledIconColor(context) : UIConfig.detailsPageActionTextColor(context),
-              height: 1,
-            ),
-          ),
-          onPressed: disabled ? null : logic.handleTapHH,
-        );
-      },
-    );
-  }
-
-  Widget _buildSimilarButton(BuildContext context) {
-    return GetBuilder<DetailsPageLogic>(
-      id: DetailsPageLogic.detailsId,
-      global: false,
-      init: logic,
-      builder: (_) {
-        bool disabled = state.gallery == null && state.galleryDetails == null && state.galleryMetadata == null;
-
-        return IconTextButton(
-          width: UIConfig.detailsPageActionExtent,
-          icon: Icon(Icons.saved_search, color: disabled ? UIConfig.detailsPageActionDisabledIconColor(context) : UIConfig.detailsPageActionIconColor(context)),
-          text: Text(
-            'similar'.tr,
-            style: TextStyle(
-              fontSize: UIConfig.detailsPageActionTextSize,
-              color: disabled ? UIConfig.detailsPageActionDisabledIconColor(context) : UIConfig.detailsPageActionTextColor(context),
-              height: 1,
-            ),
-          ),
-          onPressed: disabled ? null : logic.searchSimilar,
-        );
-      },
-    );
-  }
-
-  Widget _buildTorrentButton(BuildContext context) {
-    return GetBuilder<DetailsPageLogic>(
-      id: DetailsPageLogic.detailsId,
-      global: false,
-      init: logic,
-      builder: (_) {
-        bool disabled = state.galleryDetails == null || state.galleryDetails!.torrentCount == '0';
-
-        String text = '${'torrent'.tr}(${state.galleryDetails?.torrentCount ?? '.'})';
-
-        return IconTextButton(
-          width: UIConfig.detailsPageActionExtent,
-          icon: Icon(Icons.file_present, color: disabled ? UIConfig.detailsPageActionDisabledIconColor(context) : UIConfig.detailsPageActionIconColor(context)),
-          text: Text(
-            text,
-            style: TextStyle(
-              fontSize: UIConfig.detailsPageActionTextSize,
-              color: disabled ? UIConfig.detailsPageActionDisabledIconColor(context) : UIConfig.detailsPageActionTextColor(context),
-              height: 1,
-            ),
-          ),
-          onPressed: disabled || state.galleryDetails!.torrentCount == '0' ? null : logic.handleTapTorrent,
-        );
-      },
-    );
-  }
-
-  Widget _buildStatisticButton(BuildContext context) {
-    return GetBuilder<DetailsPageLogic>(
-      id: DetailsPageLogic.detailsId,
-      global: false,
-      init: logic,
-      builder: (_) {
-        bool disabled = state.galleryDetails == null;
-
-        return IconTextButton(
-          width: UIConfig.detailsPageActionExtent,
-          icon: Icon(Icons.analytics, color: disabled ? UIConfig.detailsPageActionDisabledIconColor(context) : UIConfig.detailsPageActionIconColor(context)),
-          text: Text(
-            'statistic'.tr,
-            style: TextStyle(
-              fontSize: UIConfig.detailsPageActionTextSize,
-              color: disabled ? UIConfig.detailsPageActionDisabledIconColor(context) : UIConfig.detailsPageActionTextColor(context),
-              height: 1,
-            ),
-          ),
-          onPressed: state.galleryDetails == null ? null : logic.handleTapStatistic,
-        );
-      },
-    );
+    return KeyedSubtree(key: ValueKey('detail-action-${action.name}'), child: build());
   }
 
   Widget buildLoadingDetailsIndicator() {
@@ -1366,60 +1217,22 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
         global: false,
         init: logic,
         builder: (_) {
-          if (state.galleryDetails?.tags.isEmpty ?? true) {
+          final details = state.galleryDetails;
+          if (details == null || details.tags.isEmpty) {
             return const SizedBox();
           }
 
-          return Column(
-            children: state.galleryDetails!.tags.entries
-                .map(
-                  (entry) => Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _buildCategoryTag(entry.key),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Wrap(
-                          spacing: 5,
-                          runSpacing: 5,
-                          children: _buildSubTags(entry.value),
-                        ),
-                      ),
-                    ],
-                  ).marginOnly(top: 10),
-                )
-                .toList(),
+          return DetailsTags(
+            // Votes update the current response in place. A refresh replaces it.
+            key: ObjectKey(details),
+            selection: logic.isTab ? state.tagSelection ??= DetailsTagSelection() : null,
+            tags: details.tags,
+            onShowMenu: logic.showTagDialog,
+            onSearchSelected: UIConfig.isMacOS && !_isPreview ? (config) => logic.searchSelectedTags(details, config) : null,
           ).fadeIn().marginSymmetric(horizontal: UIConfig.detailPagePadding);
         },
       ),
     );
-  }
-
-  Widget _buildCategoryTag(String category) {
-    return EHTag(
-      tag: GalleryTag(
-        tagData: TagData(
-          namespace: 'rows',
-          key: category,
-          tagName: preferenceSetting.enableTagZHTranslation.isTrue ? EHNamespace.findNameSpaceFromDescOrAbbr(category)?.chineseDesc : null,
-        ),
-      ),
-      addNameSpaceColor: true,
-    );
-  }
-
-  List<Widget> _buildSubTags(List<GalleryTag> tags) {
-    return tags
-        .map(
-          (tag) => EHTag(
-            tag: tag,
-            onTap: (tag) => newSearch(keyword: '${tag.tagData.namespace}:"${tag.tagData.key}\$"', forceNewRoute: true),
-            onSecondaryTap: logic.showTagDialog,
-            onLongPress: logic.showTagDialog,
-            showTagStatus: preferenceSetting.showGalleryTagVoteStatus.isTrue,
-          ),
-        )
-        .toList();
   }
 
   Widget buildComments() {
@@ -1437,36 +1250,52 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
 
           return Column(
             children: [
-              SizedBox(
-                height: UIConfig.detailsPageCommentIndicatorHeight,
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: TextButton(
-                    onPressed: () => toRoute(Routes.comment, arguments: state.galleryDetails!.comments),
-                    child: Text(state.galleryDetails!.comments.isEmpty ? 'noComments'.tr : 'allComments'.tr),
+              if (!_mac)
+                SizedBox(
+                  height: UIConfig.detailsPageCommentIndicatorHeight,
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton(
+                      onPressed: () => toRoute(Routes.comment, arguments: state.galleryDetails!.comments),
+                      child: Text(state.galleryDetails!.comments.isEmpty ? 'noComments'.tr : 'allComments'.tr),
+                    ),
                   ),
                 ),
-              ),
               if (preferenceSetting.showComments.isTrue && state.galleryDetails!.comments.isNotEmpty)
                 GestureDetector(
                   onTap: () => toRoute(Routes.comment, arguments: state.galleryDetails!.comments),
-                  child: SizedBox(
-                    height: UIConfig.detailsPageCommentsRegionHeight,
-                    child: ListView.builder(
-                      scrollDirection: Axis.horizontal,
-                      padding: EdgeInsets.zero,
-                      itemExtent: UIConfig.detailsPageCommentsWidth,
-                      itemCount: state.galleryDetails!.comments.length,
-                      itemBuilder: (BuildContext context, int index) => EHComment(
-                        key: ValueKey(state.galleryDetails!.comments[index].score),
-                        comment: state.galleryDetails!.comments[index],
-                        inDetailPage: true,
-                        disableButtons: disableButtons,
-                        onVoted: (bool isVotingUp, String score) => logic.onCommentVoted(state.galleryDetails!.comments[index], isVotingUp, score),
-                        onBlockUser: () => logic.blockUser(state.galleryDetails!.comments[index]),
+                  child: LayoutBuilder(builder: (context, bounds) {
+                    final width = bounds.maxWidth;
+                    final count = state.galleryDetails!.comments.length;
+                    final scale = MediaQuery.textScalerOf(context);
+                    final extent = switch (count) {
+                      _ when !_mac => UIConfig.detailsPageCommentsWidth,
+                      1 => min(width, 600.0),
+                      2 when width >= scale.scale(560) => width / 2,
+                      _ => min(width * .9, scale.scale(320)),
+                    };
+                    return Padding(
+                      padding: EdgeInsets.only(top: _mac ? 12 : 0),
+                      child: SizedBox(
+                        height: _mac ? 58 + scale.scale(78) : UIConfig.detailsPageCommentsRegionHeight,
+                        child: ListView.builder(
+                          key: logic.isTab ? const PageStorageKey('detail-comments') : null,
+                          scrollDirection: Axis.horizontal,
+                          padding: EdgeInsets.zero,
+                          itemExtent: extent,
+                          itemCount: state.galleryDetails!.comments.length,
+                          itemBuilder: (BuildContext context, int index) => EHComment(
+                            key: ValueKey(state.galleryDetails!.comments[index].score),
+                            comment: state.galleryDetails!.comments[index],
+                            inDetailPage: true,
+                            disableButtons: disableButtons,
+                            onVoted: (bool isVotingUp, String score) => logic.onCommentVoted(state.galleryDetails!.comments[index], isVotingUp, score),
+                            onBlockUser: () => logic.blockUser(state.galleryDetails!.comments[index]),
+                          ),
+                        ).enableMouseDrag(withScrollBar: false),
                       ),
-                    ).enableMouseDrag(withScrollBar: false),
-                  ),
+                    );
+                  }),
                 ),
             ],
           ).fadeIn().marginSymmetric(horizontal: UIConfig.detailPagePadding);
@@ -1485,7 +1314,7 @@ class DetailsPage extends StatelessWidget with Scroll2TopPageMixin {
         global: false,
         init: logic,
         builder: (_) => SliverPadding(
-          padding: const EdgeInsets.only(top: 36, left: UIConfig.detailPagePadding, right: UIConfig.detailPagePadding),
+          padding: EdgeInsets.only(top: _mac ? 12 : 36, left: UIConfig.detailPagePadding, right: UIConfig.detailPagePadding),
           sliver: state.galleryDetails == null
               ? const SliverToBoxAdapter()
               : SliverGrid(

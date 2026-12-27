@@ -1,5 +1,7 @@
+import '../../database/database.dart';
 import '../../enum/eh_namespace.dart';
 import '../../model/gallery.dart';
+import '../../model/search_tag.dart';
 
 enum RanklistFilterAddResult { added, duplicate, invalid }
 
@@ -16,6 +18,16 @@ class RanklistFilter {
   static String _normalize(String value) {
     final lower = value.trim().toLowerCase();
     return _nonStandardWhitespace.hasMatch(lower) ? lower.replaceAll(_nonStandardWhitespace, ' ') : lower;
+  }
+
+  // Unlike the user's text filters, a site rule is an exact pair of source
+  // fields. Never compare titles, translated labels or tag weights here.
+  static SearchTagIdentity? siteTag(TagData data) {
+    final identity = data.searchIdentity;
+    if (identity == null || identity.namespace.isEmpty || identity.key.isEmpty) {
+      return null;
+    }
+    return (namespace: identity.namespace, key: _normalize(identity.key));
   }
 
   static RanklistFilter? parse(String input, {bool exclude = false}) {

@@ -26,6 +26,7 @@ import 'package:jhentai/src/setting/read_setting.dart';
 import 'package:jhentai/src/setting/style_setting.dart';
 // ignore: implementation_imports
 import 'package:photo_view/src/core/photo_view_core.dart';
+import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
 import 'fixtures/pump_io.dart';
 import 'fixtures/reader_file_channel.dart';
@@ -101,6 +102,40 @@ void main() {
     await tester.pumpAndSettle();
     reader.toggleMenu();
     await tester.pumpAndSettle();
+  }
+
+  for (final direction in [ReadDirection.left2rightList, ReadDirection.right2leftList, ReadDirection.top2bottomList]) {
+    testWidgets('$direction keeps the reading position when the local preload distance changes', (tester) async {
+      try {
+        final reader = await open(tester, direction);
+        ScrollablePositionedList list() => tester.widget(find.byType(ScrollablePositionedList));
+        final controller = list().scrollOffsetController!;
+        final axis = controller.position.axisDirection;
+        expect(list().physics, same(const ClampingScrollPhysics()));
+        final unit = list().minCacheExtent! / readSetting.preloadDistanceLocal.value;
+        controller.jumpTo(value: 100);
+        await shown(tester, 0);
+        final visible = reader.state.visibleImageIndices.value;
+        expect(visible, contains(0));
+
+        for (final distance in [2, 0, 1, 3, 8, 10]) {
+          readSetting.preloadDistanceLocal.value = distance;
+          // Growing the cache can start real asynchronous file reads.
+          await shown(tester, 0);
+          expect(list().minCacheExtent, distance * unit);
+          expect(controller.position.physics.runtimeType == ClampingScrollPhysics, distance > 2);
+          expect(controller.position.pixels, 100);
+          expect(controller.position.axisDirection, axis);
+          expect(reader.state.visibleImageIndices.value, visible);
+          expect(frame(0), findsOneWidget);
+        }
+        // Let ScrollStatusListener clear the scroll flag set by jumpTo.
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(reader.state.isScrolling, isFalse);
+      } finally {
+        await fixture.close(tester);
+      }
+    }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
   }
 
   testWidgets('the reader carries the normal fitted ratio on turns and jumps, and unlocks cached pages', (tester) async {

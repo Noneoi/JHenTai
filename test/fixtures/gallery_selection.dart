@@ -234,6 +234,19 @@ class GallerySelectionNetwork extends EHRequest {
   }
 
   @override
+  bool matchesCurrentAccount = false;
+
+  @override
+  Future<T> requestExternalDetailPage<T>({
+    required GalleryUrl gallery,
+    required HtmlParser<T> parser,
+    int thumbnailsPageIndex = 0,
+    CancelToken? cancelToken,
+    bool Function()? canSend,
+  }) =>
+      requestDetailPage(galleryUrl: gallery.url, thumbnailsPageIndex: thumbnailsPageIndex, parser: parser, cancelToken: cancelToken);
+
+  @override
   Future<T> requestDetailPage<T>({
     required String galleryUrl,
     int thumbnailsPageIndex = 0,

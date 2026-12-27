@@ -9,7 +9,6 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:intl/intl.dart';
 import 'package:jhentai/src/extension/widget_extension.dart';
-import 'package:jhentai/src/model/config.dart';
 import 'package:jhentai/src/network/eh_request.dart';
 import 'package:jhentai/src/service/cloud_service.dart';
 import 'package:jhentai/src/setting/advanced_setting.dart';
@@ -17,16 +16,16 @@ import 'package:jhentai/src/service/path_service.dart';
 import 'package:jhentai/src/service/log.dart';
 import 'package:jhentai/src/utils/toast_util.dart';
 import 'package:jhentai/src/widget/loading_state_indicator.dart';
-import 'package:path/path.dart';
+import 'package:path/path.dart' show join;
 
 import '../../../config/ui_config.dart';
 import '../../../enum/config_type_enum.dart';
 import '../../../routes/routes.dart';
-import '../../../service/isolate_service.dart';
+import '../../../service/history_service.dart';
 import '../../../utils/byte_util.dart';
-import '../../../utils/permission_util.dart';
 import '../../../utils/route_util.dart';
 import '../../../widget/eh_config_type_select_dialog.dart';
+import 'config_backup_file.dart';
 
 class SettingAdvancedPage extends StatefulWidget {
   const SettingAdvancedPage({Key? key}) : super(key: key);
@@ -35,15 +34,14 @@ class SettingAdvancedPage extends StatefulWidget {
   _SettingAdvancedPageState createState() => _SettingAdvancedPageState();
 }
 
-class _SettingAdvancedPageState extends State<SettingAdvancedPage> {
+class _SettingAdvancedPageState extends State<SettingAdvancedPage> with SafeSetStateMixin {
   LoadingState _logLoadingState = LoadingState.idle;
   String _logSize = '...';
 
   LoadingState _imageCacheLoadingState = LoadingState.idle;
   String _imageCacheSize = '...';
 
-  LoadingState _exportDataLoadingState = LoadingState.idle;
-  LoadingState _importDataLoadingState = LoadingState.idle;
+  String? _activeTransfer;
 
   @override
   void initState() {
@@ -73,8 +71,8 @@ class _SettingAdvancedPageState extends State<SettingAdvancedPage> {
             if (GetPlatform.isAndroid) _buildVerifyAppLinks(),
             if (GetPlatform.isAndroid) _buildRefreshRate(),
             _buildInNoImageMode(),
-            _buildImportData(context),
-            _buildExportData(context),
+            _buildTransfer('importData', _importData),
+            _buildTransfer('exportData', _exportData, hint: "${'galleryHistory'.tr} · ${'newest'.tr} ${HistoryService.backupLimit}"),
           ],
         ).withListTileTheme(context),
       ),
@@ -84,7 +82,6 @@ class _SettingAdvancedPageState extends State<SettingAdvancedPage> {
   Widget _buildEnableLogging() {
     return ListTile(
       title: Text('enableLogging'.tr),
-      subtitle: Text('needRestart'.tr),
       trailing: Switch(value: advancedSetting.enableLogging.value, onChanged: advancedSetting.saveEnableLogging),
     );
   }
@@ -92,7 +89,6 @@ class _SettingAdvancedPageState extends State<SettingAdvancedPage> {
   Widget _buildRecordAllLogs() {
     return SwitchListTile(
       title: Text('enableVerboseLogging'.tr),
-      subtitle: Text('needRestart'.tr),
       value: advancedSetting.enableVerboseLogging.value,
       onChanged: advancedSetting.saveEnableVerboseLogging,
     );
@@ -124,7 +120,7 @@ class _SettingAdvancedPageState extends State<SettingAdvancedPage> {
           ).marginOnly(right: 8)
         ],
       ),
-      onLongPress: _clearAndLoadingLogSize,
+      onLongPress: () => _loadingLogSize(clear: true),
     );
   }
 
@@ -221,45 +217,25 @@ class _SettingAdvancedPageState extends State<SettingAdvancedPage> {
     );
   }
 
-  Widget _buildImportData(BuildContext context) {
+  Widget _buildTransfer(String label, Future<bool> Function() transfer, {String? hint}) {
     return ListTile(
-      title: Text('importData'.tr),
+      title: Text(label.tr),
+      subtitle: hint == null ? null : Text(hint),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           LoadingStateIndicator(
-            loadingState: _importDataLoadingState,
+            loadingState: _activeTransfer == label ? LoadingState.loading : LoadingState.idle,
             idleWidgetBuilder: () => const Icon(Icons.keyboard_arrow_right),
-            successWidgetSameWithIdle: true,
             useCupertinoIndicator: true,
-            errorWidgetSameWithIdle: true,
           ).marginOnly(right: 8)
         ],
       ),
-      onTap: () => _importData(context),
+      onTap: _activeTransfer == null ? () => _runTransfer(label, transfer) : null,
     );
   }
 
-  Widget _buildExportData(BuildContext context) {
-    return ListTile(
-      title: Text('exportData'.tr),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          LoadingStateIndicator(
-            loadingState: _exportDataLoadingState,
-            idleWidgetBuilder: () => const Icon(Icons.keyboard_arrow_right),
-            successWidgetSameWithIdle: true,
-            useCupertinoIndicator: true,
-            errorWidgetSameWithIdle: true,
-          ).marginOnly(right: 8)
-        ],
-      ),
-      onTap: () => _exportData(context),
-    );
-  }
-
-  Future<void> _loadingLogSize() async {
+  Future<void> _loadingLogSize({bool clear = false}) async {
     if (_logLoadingState == LoadingState.loading) {
       return;
     }
@@ -267,26 +243,22 @@ class _SettingAdvancedPageState extends State<SettingAdvancedPage> {
     setStateSafely(() => _logLoadingState = LoadingState.loading);
 
     try {
+      if (clear) {
+        await log.clear();
+      }
       _logSize = await log.getSize();
-    } catch (e) {
-      log.error('loading log size error', e);
-      _logSize = '-1B';
-      setStateSafely(() => _imageCacheLoadingState = LoadingState.error);
+    } catch (_) {
+      setStateSafely(() => _logLoadingState = LoadingState.error);
+      if (clear && mounted) {
+        toast('failed'.tr, isCenter: false);
+      }
       return;
     }
 
     setStateSafely(() => _logLoadingState = LoadingState.success);
-  }
-
-  Future<void> _clearAndLoadingLogSize() async {
-    if (_logLoadingState == LoadingState.loading) {
-      return;
+    if (clear && mounted) {
+      toast('clearSuccess'.tr, isCenter: false);
     }
-
-    await log.clear();
-    await _loadingLogSize();
-
-    toast('clearSuccess'.tr, isCenter: false);
   }
 
   Future<void> _getImagesCacheSize() async {
@@ -333,145 +305,73 @@ class _SettingAdvancedPageState extends State<SettingAdvancedPage> {
     toast('clearSuccess'.tr, isCenter: false);
   }
 
-  Future<void> _importData(BuildContext context) async {
-    FilePickerResult? result;
+  Future<void> _runTransfer(String label, Future<bool> Function() transfer) async {
+    if (_activeTransfer != null) {
+      return;
+    }
+    setStateSafely(() => _activeTransfer = label);
     try {
-      result = await FilePicker.platform.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: ['json'],
-        allowCompression: false,
-        compressionQuality: 0,
-      );
-    } on Exception catch (e) {
-      log.error('Pick import data file failed', e);
-      return;
-    }
-
-    if (result == null) {
-      return;
-    }
-
-    if (_importDataLoadingState == LoadingState.loading) {
-      return;
-    }
-
-    log.info('Import data from ${result.files.first.path}');
-    setStateSafely(() => _importDataLoadingState = LoadingState.loading);
-
-    File file = File(result.files.first.path!);
-    String string = await file.readAsString();
-
-    try {
-      await cloudConfigService.importFile(string);
-
-      toast('success'.tr);
-      setStateSafely(() => _importDataLoadingState = LoadingState.success);
-    } catch (e, s) {
-      log.error('Import data failed', e, s);
-      toast('internalError'.tr);
-      setStateSafely(() => _importDataLoadingState = LoadingState.error);
-      return;
+      if (await transfer() && mounted) {
+        toast('success'.tr);
+      }
+    } catch (error, stack) {
+      log.error('Failed to complete $label', error is FormatException ? error.message : error, stack);
+      if (mounted) {
+        final message = switch (error) {
+          InvalidBackupData(:final type) => '${type.name.tr} · ${'invalid'.tr}',
+          PartialConfigImport(:final completed, :final failed) =>
+            '${'failed'.tr} · ${failed.name.tr}\n${'success'.tr} · ${completed.map((type) => type.name.tr).join(' · ')}',
+          FormatException() => 'parseFailed'.tr,
+          _ => '${label.tr} · ${'failed'.tr}',
+        };
+        toast(message, isShort: false);
+      }
+    } finally {
+      setStateSafely(() => _activeTransfer = null);
     }
   }
 
-  Future<void> _exportData(BuildContext context) async {
-    List<CloudConfigTypeEnum>? result = await showDialog(
+  Future<bool> _importData() async {
+    final picked = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['json'],
+      allowCompression: false,
+      compressionQuality: 0,
+    );
+    if (picked == null || !mounted) {
+      return false;
+    }
+    final file = picked.files.single;
+    final contents = switch (file) {
+      PlatformFile(bytes: final bytes?) => utf8.decode(bytes),
+      PlatformFile(path: final path?) => await File(path).readAsString(),
+      _ => throw const FileSystemException('Unavailable backup file'),
+    };
+    if (!mounted) {
+      return false;
+    }
+    await cloudConfigService.importFile(contents);
+    return true;
+  }
+
+  Future<bool> _exportData() async {
+    final types = await showDialog<List<CloudConfigTypeEnum>>(
       context: context,
       builder: (_) => EHConfigTypeSelectDialog(title: 'selectExportItems'.tr),
     );
-    if (result?.isEmpty ?? true) {
-      return;
+    if (types == null || types.isEmpty || !mounted) {
+      return false;
     }
 
-    String fileName = '${CloudConfigService.configFileName}-${DateFormat('yyyyMMddHHmmss').format(DateTime.now())}.json';
-    if (GetPlatform.isMobile) {
-      return _exportDataMobile(fileName, result);
-    } else {
-      return _exportDataDesktop(fileName, result);
+    final contents = await cloudConfigService.exportFile(types);
+    if (!mounted) {
+      return false;
     }
-  }
-
-  Future<void> _exportDataMobile(String fileName, List<CloudConfigTypeEnum>? result) async {
-    if (_exportDataLoadingState == LoadingState.loading) {
-      return;
+    if (contents == null) {
+      toast('noData'.tr);
+      return false;
     }
-    setStateSafely(() => _exportDataLoadingState = LoadingState.loading);
-
-    List<CloudConfig> uploadConfigs = [];
-    for (CloudConfigTypeEnum type in result!) {
-      CloudConfig? config = await cloudConfigService.getLocalConfig(type);
-      if (config != null) {
-        uploadConfigs.add(config);
-      }
-    }
-
-    try {
-      String? savedPath = await FilePicker.platform.saveFile(
-        fileName: fileName,
-        type: FileType.custom,
-        allowedExtensions: ['json'],
-        bytes: utf8.encode(await isolateService.jsonEncodeAsync(uploadConfigs)),
-        lockParentWindow: true,
-      );
-      if (savedPath != null) {
-        log.info('Export data to $savedPath success');
-        toast('success'.tr);
-        setStateSafely(() => _exportDataLoadingState = LoadingState.success);
-      }
-    } on Exception catch (e) {
-      log.error('Export data failed', e);
-      toast('internalError'.tr);
-      setStateSafely(() => _exportDataLoadingState = LoadingState.error);
-    }
-  }
-
-  Future<void> _exportDataDesktop(String fileName, List<CloudConfigTypeEnum>? result) async {
-    if (_exportDataLoadingState == LoadingState.loading) {
-      return;
-    }
-    setStateSafely(() => _exportDataLoadingState = LoadingState.loading);
-
-    String? savedPath;
-    try {
-      savedPath = await FilePicker.platform.saveFile(
-        fileName: fileName,
-        type: FileType.custom,
-        allowedExtensions: ['json'],
-        lockParentWindow: true,
-      );
-    } on Exception catch (e) {
-      log.error('Select save path for exporting data failed', e);
-      toast('internalError'.tr);
-      setStateSafely(() => _exportDataLoadingState = LoadingState.error);
-      return;
-    }
-
-    if (savedPath == null) {
-      return;
-    }
-
-    List<CloudConfig> uploadConfigs = [];
-    for (CloudConfigTypeEnum type in result!) {
-      CloudConfig? config = await cloudConfigService.getLocalConfig(type);
-      if (config != null) {
-        uploadConfigs.add(config);
-      }
-    }
-
-    File file = File(savedPath);
-    try {
-      if (await file.exists()) {
-        await file.create(recursive: true);
-      }
-      await file.writeAsString(await isolateService.jsonEncodeAsync(uploadConfigs));
-      log.info('Export data to $savedPath success');
-      toast('success'.tr);
-      setStateSafely(() => _exportDataLoadingState = LoadingState.success);
-    } on Exception catch (e) {
-      log.error('Export data failed', e);
-      toast('internalError'.tr);
-      setStateSafely(() => _exportDataLoadingState = LoadingState.error);
-      file.delete().ignore();
-    }
+    final name = '${CloudConfigService.configFileName}-${DateFormat('yyyyMMddHHmmss').format(DateTime.now())}.json';
+    return saveConfigBackup(FilePicker.platform, name, contents, mobile: GetPlatform.isMobile);
   }
 }

@@ -9,6 +9,7 @@ import 'package:jhentai/src/service/jh_service.dart';
 import 'package:jhentai/src/service/log.dart';
 
 import '../model/jh_layout.dart';
+import 'setting_values.dart';
 
 StyleSetting styleSetting = StyleSetting();
 
@@ -23,11 +24,15 @@ class StyleSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircl
   RxnInt crossAxisCountInDetailPage = RxnInt(null);
   RxMap<String, ListMode> pageListMode = <String, ListMode>{}.obs;
   RxBool moveCover2RightSide = false.obs;
-  Rx<LayoutMode> layout = PlatformDispatcher.instance.views.first.physicalSize.width / PlatformDispatcher.instance.views.first.devicePixelRatio < 600
-      ? LayoutMode.mobileV2.obs
-      : GetPlatform.isDesktop
-          ? LayoutMode.desktop.obs
-          : LayoutMode.tabletV2.obs;
+  Rx<LayoutMode> layout = _defaultLayout.obs;
+
+  static LayoutMode get _defaultLayout {
+    final view = PlatformDispatcher.instance.views.first;
+    if (view.physicalSize.width / view.devicePixelRatio < 600) {
+      return LayoutMode.mobileV2;
+    }
+    return GetPlatform.isDesktop ? LayoutMode.desktop : LayoutMode.tabletV2;
+  }
 
   /// Whether to apply [portraitLayout] or [landscapeLayout] by the current window orientation instead of [layout].
   RxBool layoutFollowOrientation = false.obs;
@@ -44,11 +49,7 @@ class StyleSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircl
           : Brightness.dark;
 
   /// If the current window width is too small, App will degrade to mobile mode. Use [actualLayout] to indicate actual layout.
-  LayoutMode actualLayout = PlatformDispatcher.instance.views.first.physicalSize.width / PlatformDispatcher.instance.views.first.devicePixelRatio < 600
-      ? LayoutMode.mobileV2
-      : GetPlatform.isDesktop
-          ? LayoutMode.desktop
-          : LayoutMode.tabletV2;
+  LayoutMode actualLayout = _defaultLayout;
 
   bool get isInMobileLayout => actualLayout == LayoutMode.mobileV2 || actualLayout == LayoutMode.mobile;
 
@@ -81,44 +82,45 @@ class StyleSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircl
 
   @override
   void applyBeanConfig(String configString) {
-    Map map = jsonDecode(configString);
-
-    themeMode.value = ThemeMode.values[map['themeMode']];
-    lightThemeColor.value = Color(map['lightThemeColor'] ?? lightThemeColor.value.toARGB32());
-    darkThemeColor.value = Color(map['darkThemeColor'] ?? darkThemeColor.value.toARGB32());
-    listMode.value = ListMode.values[map['listMode']];
-    crossAxisCountInWaterFallFlow.value = map['crossAxisCountInWaterFallFlow'];
-    crossAxisCountInGridDownloadPageForGroup.value = map['crossAxisCountInGridDownloadPageForGroup'];
-    crossAxisCountInGridDownloadPageForGallery.value = map['crossAxisCountInGridDownloadPageForGallery'];
-    crossAxisCountInDetailPage.value = map['crossAxisCountInDetailPage'];
-    pageListMode.value = Map.from(map['pageListMode']?.map((route, listModeIndex) => MapEntry(route, ListMode.values[listModeIndex])) ?? {});
-    moveCover2RightSide.value = map['moveCover2RightSide'] ?? moveCover2RightSide.value;
-    layout.value = LayoutMode.values[map['layout'] ?? layout.value.index];
-    layoutFollowOrientation.value = map['layoutFollowOrientation'] ?? layoutFollowOrientation.value;
-    portraitLayout.value = _migrateV1Layout(LayoutMode.values[map['portraitLayout'] ?? portraitLayout.value.index]);
-    landscapeLayout.value = _migrateV1Layout(LayoutMode.values[map['landscapeLayout'] ?? landscapeLayout.value.index]);
-
-    /// old layout has been removed in v5.0.0
-    if (isInV1Layout) {
-      layout = PlatformDispatcher.instance.views.first.physicalSize.width / PlatformDispatcher.instance.views.first.devicePixelRatio < 600
-          ? LayoutMode.mobileV2.obs
-          : GetPlatform.isDesktop
-              ? LayoutMode.desktop.obs
-              : LayoutMode.tabletV2.obs;
+    final map = decodeSettings(configString);
+    if (map == null) {
+      return;
     }
+    themeMode.restore(indexedSetting(ThemeMode.values, map['themeMode']));
+    lightThemeColor.restore(_themeColor(map['lightThemeColor']));
+    darkThemeColor.restore(_themeColor(map['darkThemeColor']));
+    listMode.restore(indexedSetting(ListMode.values, map['listMode']));
+    crossAxisCountInWaterFallFlow.value = _columns(map['crossAxisCountInWaterFallFlow']);
+    crossAxisCountInGridDownloadPageForGroup.value = _columns(map['crossAxisCountInGridDownloadPageForGroup']);
+    crossAxisCountInGridDownloadPageForGallery.value = _columns(map['crossAxisCountInGridDownloadPageForGallery']);
+    crossAxisCountInDetailPage.value = _columns(map['crossAxisCountInDetailPage']);
+    final pages = map['pageListMode'];
+    pageListMode.assignAll({
+      if (pages is Map<String, Object?>)
+        for (final entry in pages.entries)
+          if (indexedSetting(ListMode.values, entry.value) case final mode?) entry.key: mode,
+    });
+    moveCover2RightSide.restore(map['moveCover2RightSide']);
+    layout.value = _layout(map['layout'], layout.value);
+    layoutFollowOrientation.restore(map['layoutFollowOrientation']);
+    portraitLayout.value = _layout(map['portraitLayout'], portraitLayout.value);
+    landscapeLayout.value = _layout(map['landscapeLayout'], landscapeLayout.value);
     final view = PlatformDispatcher.instance.views.first;
     actualLayout = layoutForViewport(view.physicalSize / view.devicePixelRatio);
   }
 
-  LayoutMode _migrateV1Layout(LayoutMode layoutMode) {
-    if (layoutMode == LayoutMode.mobile) {
-      return LayoutMode.mobileV2;
-    }
-    if (layoutMode == LayoutMode.tablet) {
-      return LayoutMode.tabletV2;
-    }
-    return layoutMode;
-  }
+  // Existing colors can be signed or unsigned 32-bit ARGB.
+  static Color? _themeColor(Object? value) => value is int && value >= -0x80000000 && value <= 0xffffffff ? Color(value) : null;
+
+  // Waterfall layout allocates per column. Allow custom counts beyond the menu
+  // without letting corrupt data request an unbounded allocation.
+  static int? _columns(Object? value) => value is int && value > 0 && value <= 1024 ? value : null;
+
+  static LayoutMode _layout(Object? index, LayoutMode fallback) => switch (indexedSetting(LayoutMode.values, index) ?? fallback) {
+        LayoutMode.mobile => LayoutMode.mobileV2,
+        LayoutMode.tablet => LayoutMode.tabletV2,
+        final mode => mode,
+      };
 
   @override
   String toConfigString() {
@@ -150,53 +152,25 @@ class StyleSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircl
     });
   }
 
-  Future<void> saveThemeMode(ThemeMode themeMode) async {
-    log.debug('saveThemeMode:${themeMode.name}');
-    this.themeMode.value = themeMode;
-    await saveBeanConfig();
-  }
+  Future<void> saveThemeMode(ThemeMode mode) => themeMode.saveFor(this, mode, message: 'saveThemeMode:${mode.name}');
 
-  Future<void> saveLightThemeColor(Color color) async {
-    log.debug('saveLightThemeColor:$color');
-    this.lightThemeColor.value = color;
-    await saveBeanConfig();
-  }
+  Future<void> saveLightThemeColor(Color color) => lightThemeColor.saveFor(this, color, message: 'saveLightThemeColor:$color');
 
-  Future<void> saveDarkThemeColor(Color color) async {
-    log.debug('saveDarkThemeColor:$color');
-    this.darkThemeColor.value = color;
-    await saveBeanConfig();
-  }
+  Future<void> saveDarkThemeColor(Color color) => darkThemeColor.saveFor(this, color, message: 'saveDarkThemeColor:$color');
 
-  Future<void> saveListMode(ListMode listMode) async {
-    log.debug('saveListMode:${listMode.name}');
-    this.listMode.value = listMode;
-    await saveBeanConfig();
-  }
+  Future<void> saveListMode(ListMode mode) => listMode.saveFor(this, mode, message: 'saveListMode:${mode.name}');
 
-  Future<void> saveCrossAxisCountInWaterFallFlow(int? crossAxisCountInWaterFallFlow) async {
-    log.debug('saveCrossAxisCountInWaterFallFlow:$crossAxisCountInWaterFallFlow');
-    this.crossAxisCountInWaterFallFlow.value = crossAxisCountInWaterFallFlow;
-    await saveBeanConfig();
-  }
+  Future<void> saveCrossAxisCountInWaterFallFlow(int? count) =>
+      crossAxisCountInWaterFallFlow.saveFor(this, _columns(count), message: 'saveCrossAxisCountInWaterFallFlow:$count');
 
-  Future<void> saveCrossAxisCountInGridDownloadPageForGroup(int? crossAxisCountInGridDownloadPageForGroup) async {
-    log.debug('saveCrossAxisCountInGridDownloadPageForGroup:$crossAxisCountInGridDownloadPageForGroup');
-    this.crossAxisCountInGridDownloadPageForGroup.value = crossAxisCountInGridDownloadPageForGroup;
-    await saveBeanConfig();
-  }
+  Future<void> saveCrossAxisCountInGridDownloadPageForGroup(int? count) =>
+      crossAxisCountInGridDownloadPageForGroup.saveFor(this, _columns(count), message: 'saveCrossAxisCountInGridDownloadPageForGroup:$count');
 
-  Future<void> saveCrossAxisCountInGridDownloadPageForGallery(int? crossAxisCountInGridDownloadPageForGallery) async {
-    log.debug('saveCrossAxisCountInGridDownloadPageForGallery:$crossAxisCountInGridDownloadPageForGallery');
-    this.crossAxisCountInGridDownloadPageForGallery.value = crossAxisCountInGridDownloadPageForGallery;
-    await saveBeanConfig();
-  }
+  Future<void> saveCrossAxisCountInGridDownloadPageForGallery(int? count) =>
+      crossAxisCountInGridDownloadPageForGallery.saveFor(this, _columns(count), message: 'saveCrossAxisCountInGridDownloadPageForGallery:$count');
 
-  Future<void> saveCrossAxisCountInDetailPage(int? crossAxisCountInDetailPage) async {
-    log.debug('saveCrossAxisCountInDetailPage:$crossAxisCountInDetailPage');
-    this.crossAxisCountInDetailPage.value = crossAxisCountInDetailPage;
-    await saveBeanConfig();
-  }
+  Future<void> saveCrossAxisCountInDetailPage(int? count) =>
+      crossAxisCountInDetailPage.saveFor(this, _columns(count), message: 'saveCrossAxisCountInDetailPage:$count');
 
   Future<void> savePageListMode(String routeName, ListMode? listMode) async {
     log.debug('savePageListMode:$routeName, $listMode');
@@ -208,35 +182,16 @@ class StyleSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircl
     await saveBeanConfig();
   }
 
-  Future<void> saveMoveCover2RightSide(bool moveCover2RightSide) async {
-    log.debug('saveMoveCover2RightSide:$moveCover2RightSide');
-    this.moveCover2RightSide.value = moveCover2RightSide;
-    await saveBeanConfig();
-  }
+  Future<void> saveMoveCover2RightSide(bool value) => moveCover2RightSide.saveFor(this, value, message: 'saveMoveCover2RightSide:$value');
 
-  Future<void> saveLayoutMode(LayoutMode layoutMode) async {
-    log.debug('saveLayoutMode:${layoutMode.name}');
-    this.layout.value = layoutMode;
-    await saveBeanConfig();
-  }
+  Future<void> saveLayoutMode(LayoutMode mode) => layout.saveFor(this, mode, message: 'saveLayoutMode:${mode.name}');
 
-  Future<void> saveLayoutFollowOrientation(bool layoutFollowOrientation) async {
-    log.debug('saveLayoutFollowOrientation:$layoutFollowOrientation');
-    this.layoutFollowOrientation.value = layoutFollowOrientation;
-    await saveBeanConfig();
-  }
+  Future<void> saveLayoutFollowOrientation(bool value) =>
+      layoutFollowOrientation.saveFor(this, value, message: 'saveLayoutFollowOrientation:$value');
 
-  Future<void> savePortraitLayout(LayoutMode layoutMode) async {
-    log.debug('savePortraitLayout:${layoutMode.name}');
-    this.portraitLayout.value = layoutMode;
-    await saveBeanConfig();
-  }
+  Future<void> savePortraitLayout(LayoutMode mode) => portraitLayout.saveFor(this, mode, message: 'savePortraitLayout:${mode.name}');
 
-  Future<void> saveLandscapeLayout(LayoutMode layoutMode) async {
-    log.debug('saveLandscapeLayout:${layoutMode.name}');
-    this.landscapeLayout.value = layoutMode;
-    await saveBeanConfig();
-  }
+  Future<void> saveLandscapeLayout(LayoutMode mode) => landscapeLayout.saveFor(this, mode, message: 'saveLandscapeLayout:${mode.name}');
 }
 
 enum ListMode {

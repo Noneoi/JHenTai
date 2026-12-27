@@ -15,13 +15,15 @@ import '../../model/gallery.dart';
 import '../../network/ranklist_request_gate.dart';
 import '../../service/local_block_rule_service.dart';
 import '../../service/log.dart';
+import '../../setting/my_tags_setting.dart';
 import '../../setting/ranklist_setting.dart';
+import '../../setting/user_setting.dart';
 import '../../utils/uuid_util.dart';
 import '../base/old_base_page_logic.dart';
 import 'ranklist_filter.dart';
 import 'ranklist_page_cache.dart';
 
-enum _RanklistNavigation { next, previous, jump, refresh, initial }
+enum _RanklistNavigation { next, previous, jump, refresh, recheck, initial }
 
 class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
   @override
@@ -46,6 +48,7 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
   bool _viewportDemandPending = false;
   int? _accountRevision;
   Worker? _accountWorker;
+  late final _tags = myTagsSetting;
   Completer<void>? _blockRulesReady;
   StreamSubscription<GalleryBlockFilter>? _blockRuleUpdates;
   GalleryBlockFilter? _galleryBlockFilter;
@@ -67,6 +70,8 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
   }
 
   DateTime? get ranklistCooldownUntil => ehRequest.ranklistCooldownUntil;
+  DateTime? get ranklistSiteDeadline => ehRequest.ranklistSiteDeadline;
+  bool get canRecheckRanklist => ehRequest.canRecheckRanklist;
   DateTime get ranklistNow => DateTime.now();
 
   bool get automaticLoadPaused => _automaticLoadPaused;
@@ -88,6 +93,7 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
       binding.addObserver(this);
       _accountRevision = ehRequest.ranklistAccountRevision.value;
       _accountWorker = ever(ehRequest.ranklistAccountRevision, _handleRanklistAccountChange);
+      _tags.revision.addListener(_syncHiddenTags);
     }
     await super.onInit();
     if (usesRanklistFill) {
@@ -101,6 +107,7 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
     if (usesRanklistFill) {
       WidgetsBinding.instance.removeObserver(this);
       _accountWorker?.dispose();
+      _tags.revision.removeListener(_syncHiddenTags);
       unawaited(_blockRuleUpdates?.cancel());
       _finishLoadingBlockRules();
       _suspendBrowsing();
@@ -223,6 +230,34 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
     }
   }
 
+  void toggleHiddenTags(bool enabled) {
+    if (!usesRanklistFill || isClosed || enabled == state.useHiddenTags || !userSetting.hasLoggedIn()) {
+      return;
+    }
+    state.useHiddenTags = enabled;
+    _syncHiddenTags(toggled: true);
+  }
+
+  void _syncHiddenTags({bool toggled = false}) {
+    if (isClosed || (!state.useHiddenTags && !toggled)) {
+      return;
+    }
+    if (!userSetting.hasLoggedIn()) {
+      state.useHiddenTags = false;
+      toggled = true;
+    }
+    final changed = state.setHiddenTags(state.useHiddenTags ? _tags.enabledHiddenTags.map(RanklistFilter.siteTag).nonNulls.toSet() : const {});
+    if (changed && _browsingPages.isNotEmpty) {
+      leaveGallerySelection();
+      state.galleryCollectionKey = UniqueKey();
+      // Like local rules, an account update must not start a new scan.
+      _pauseForRuleChange();
+    }
+    if (changed || toggled) {
+      updateSafely();
+    }
+  }
+
   void _handleFiltersChanged() {
     leaveGallerySelection();
     if (usesRanklistFill) {
@@ -285,6 +320,12 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
       return super.handleClearAndRefresh();
     }
     return handleRefresh();
+  }
+
+  Future<void> recheckRanklist(Object owner) async {
+    if (identical(owner, _visibleOwner) && usesRanklistFill && canRecheckRanklist && _scan == null) {
+      await _navigate(0, _RanklistNavigation.recheck);
+    }
   }
 
   @override
@@ -355,6 +396,7 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
     int pageIndex, {
     CancelToken? cancelToken,
     bool allowAfterCooldown = false,
+    bool recheckNetwork = false,
     void Function(bool waiting, DateTime? until)? onWaitChanged,
   }) =>
       ehRequest.requestRanklistPage(
@@ -363,6 +405,7 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
         parser: usesRanklistFill ? EHSpiderParser.ranklistParserFor(type.siteParameter, pageIndex) : EHSpiderParser.ranklistPageWithRanks,
         cancelToken: cancelToken,
         allowAfterCooldown: allowAfterCooldown,
+        recheckNetwork: recheckNetwork,
         onWaitChanged: onWaitChanged,
       );
 
@@ -390,6 +433,7 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
       return;
     }
     _accountRevision = revision;
+    state.setHiddenTags(const {});
     _resetRanklistScope();
     updateSafely();
     _needsInitialPage = true;
@@ -423,11 +467,12 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
     if (!_canBrowse || _navigation != null) {
       return;
     }
-    final replace = action == _RanklistNavigation.initial || action == _RanklistNavigation.refresh || action == _RanklistNavigation.jump;
+    final recheck = action == _RanklistNavigation.recheck;
+    final refresh = action == _RanklistNavigation.refresh || recheck;
+    final replace = action == _RanklistNavigation.initial || refresh || action == _RanklistNavigation.jump;
     if (replace) {
       leaveGallerySelection();
     }
-    final refresh = action == _RanklistNavigation.refresh;
     if (explicit) {
       _viewportDemandPending = false;
       state.filterRevision++;
@@ -445,7 +490,8 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
 
     final cache = refresh ? RanklistPageCache() : _cache;
     try {
-      if (cache[index] == null && !await _fetchPage(index, cache, request.token, scanning: false, allowAfterCooldown: explicit)) {
+      if (cache[index] == null &&
+          !await _fetchPage(index, cache, request.token, scanning: false, allowAfterCooldown: explicit, recheckNetwork: recheck)) {
         return;
       }
       if (!_isActiveRequest(request.token)) {
@@ -467,7 +513,17 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
       state.refreshState = LoadingState.idle;
       _settleLoadingState();
       _settleFilterStatus();
-      if (explicit && state.filterRevision == revision) {
+      if (recheck) {
+        // Verification is exactly one page, even when it cannot fill the viewport.
+        _automaticLoadPaused = true;
+        _viewportDemandPending = false;
+        return;
+      }
+      if (state.hiddenTagCount > 0) {
+        // An entirely hidden next page can leave the same last card mounted.
+        // Continue on the next scroll or the page button, never from a rebuild.
+        _automaticLoadPaused = true;
+      } else if (explicit && state.filterRevision == revision) {
         _automaticLoadPaused = false;
       }
       if ((refresh || action == _RanklistNavigation.initial) && explicit && state.filterRevision == revision) {
@@ -582,6 +638,7 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
     CancelToken token, {
     required bool scanning,
     required bool allowAfterCooldown,
+    bool recheckNetwork = false,
   }) async {
     final type = state.ranklistType;
     log.info('Get ranklist data, type:${type.name}, pageIndex:$index');
@@ -590,6 +647,7 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
       index,
       cancelToken: token,
       allowAfterCooldown: allowAfterCooldown,
+      recheckNetwork: recheckNetwork,
       onWaitChanged: (waiting, until) {
         if (_isActiveRequest(token) && (waiting != state.waitingForRanklistRequest || until != state.ranklistRequestReadyAt)) {
           state.waitingForRanklistRequest = waiting;
@@ -648,6 +706,12 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
     if (!_cache.reproject(filter)) {
       return;
     }
+    _pauseForRuleChange();
+    _publishPages();
+    updateSafely();
+  }
+
+  void _pauseForRuleChange() {
     // A smaller projection can bring the last row into view without a scroll.
     _automaticLoadPaused = true;
     _viewportDemandPending = false;
@@ -656,8 +720,6 @@ class RanklistPageLogic extends OldBasePageLogic with WidgetsBindingObserver {
     if (_showingCompleteRanklist) {
       _settleFilterStatus();
     }
-    _publishPages();
-    updateSafely();
   }
 
   bool _isActiveRequest(CancelToken token) =>

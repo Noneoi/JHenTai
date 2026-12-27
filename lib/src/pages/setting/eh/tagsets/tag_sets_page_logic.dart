@@ -9,6 +9,7 @@ import 'package:jhentai/src/setting/user_setting.dart';
 import 'package:jhentai/src/utils/eh_spider_parser.dart';
 import 'package:jhentai/src/utils/toast_util.dart';
 
+import '../../../../config/ui_config.dart';
 import '../../../../database/database.dart';
 import '../../../../exception/eh_site_exception.dart';
 import '../../../../mixin/scroll_to_top_logic_mixin.dart';
@@ -107,9 +108,12 @@ class TagSetsLogic extends GetxController with Scroll2TopLogicMixin {
     state.loadingState = LoadingState.loading;
     updateSafely([tagSetId, bodyId]);
 
-    ({List<({int number, String name})> tagSets, bool tagSetEnable, Color? tagSetBackgroundColor, List<WatchedTag> tags, String apikey}) pageInfo;
+    final number = state.currentTagSetNo;
+    MyTagsPage? pageInfo;
     try {
-      pageInfo = await ehRequest.requestMyTagsPage(tagSetNo: state.currentTagSetNo, parser: EHSpiderParser.myTagsPage2TagSetNamesAndTagSetsAndApikey);
+      pageInfo = UIConfig.isMacOS
+          ? await myTagsSetting.readOnlineTagSet(number)
+          : await ehRequest.requestMyTagsPage(tagSetNo: number, parser: EHSpiderParser.myTagsPage2TagSetNamesAndTagSetsAndApikey);
     } on DioException catch (e) {
       log.error('getTagSetFailed'.tr, e.errorMsg);
       snack('getTagSetFailed'.tr, e.errorMsg ?? '', isShort: true);
@@ -130,6 +134,14 @@ class TagSetsLogic extends GetxController with Scroll2TopLogicMixin {
       return;
     }
 
+    if (isClosed || number != state.currentTagSetNo) {
+      return;
+    }
+    if (pageInfo == null) {
+      state.loadingState = LoadingState.error;
+      updateSafely([titleId, tagSetId, bodyId]);
+      return;
+    }
     state.currentTagSetEnable = pageInfo.tagSetEnable;
     state.currentTagSetBackgroundColor = pageInfo.tagSetBackgroundColor;
     state.tagSets = pageInfo.tagSets;
@@ -179,8 +191,9 @@ class TagSetsLogic extends GetxController with Scroll2TopLogicMixin {
     }
 
     getCurrentTagSet();
-    
-    myTagsSetting.refreshOnlineTagSets(state.currentTagSetNo);
+    if (!UIConfig.isMacOS) {
+      myTagsSetting.refreshOnlineTagSets(state.currentTagSetNo);
+    }
   }
 
   /// Pack all edited fields (status / weight / color) into one API call.

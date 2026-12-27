@@ -4,12 +4,12 @@ import 'package:jhentai/src/model/read_page_info.dart';
 import 'package:jhentai/src/pages/read/layout/vertical_list/vertical_list_layout_state.dart';
 import 'package:photo_view/photo_view_gallery.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
-import 'package:zoom_view/zoom_view.dart';
 
 import '../../../../setting/read_setting.dart';
 import '../../../../utils/screen_size_util.dart';
 import '../../../../widget/eh_wheel_speed_controller_for_read_page.dart';
 import '../base/base_layout.dart';
+import '../base/reader_list_physics.dart';
 import 'vertical_list_layout_logic.dart';
 
 class VerticalListLayout extends BaseLayout {
@@ -34,7 +34,7 @@ class VerticalListLayout extends BaseLayout {
             allowScroll: readPageLogic.allowsWheelScroll,
             onWheelScroll: logic.onWheelScroll,
             child: ScrollablePositionedList.separated(
-              physics: const ClampingScrollPhysics(),
+              physics: readerListPhysics(readPageState),
               minCacheExtent: readPageState.readPageInfo.mode == ReadMode.online
                   ? readSetting.preloadDistance * screenHeight * 1
                   : readSetting.preloadDistanceLocal * screenHeight * 1,

@@ -94,8 +94,8 @@ class DesktopLayoutPageState with DoubleTapToRefreshStateMixin {
         scrollController: () => Get.find<FavoritePageLogic>().state.scrollController,
         shouldRender: false,
       ),
-      if (UIConfig.isMacOS) ReadLaterPage.shortcut,
-      if (UIConfig.isMacOS) LocalTagSubscriptionsPage.shortcut,
+      if (UIConfig.isMacOS) ReadLaterPage.tab(),
+      if (UIConfig.isMacOS) LocalTagSubscriptionsPage.tab(),
       TabBarIcon(
         name: TabBarIconNameEnum.watched,
         routeName: Routes.watched,

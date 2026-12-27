@@ -1,19 +1,20 @@
 import 'dart:convert';
 
 import 'package:drift/drift.dart';
+import 'package:flutter/foundation.dart';
 
 import '../database/database.dart';
 import '../enum/eh_namespace.dart';
 import '../model/search_config.dart';
 
-const localTagSubscriptionService = LocalTagSubscriptionService();
+final localTagSubscriptionService = LocalTagSubscriptionService();
 
 enum LocalTagSearchIssue { emptySelection, invalidTag, tooManyTags, queryTooLong }
 
 typedef LocalTagSearchResult = ({SearchConfig? config, LocalTagSearchIssue? issue});
 
-class LocalTagSubscriptionService {
-  const LocalTagSubscriptionService([this._database]);
+class LocalTagSubscriptionService extends ChangeNotifier {
+  LocalTagSubscriptionService([this._database]);
 
   // The site limits positive title/tag terms and the unencoded search string.
   static const maxSearchTags = 5;
@@ -63,6 +64,9 @@ class LocalTagSubscriptionService {
           ),
           onConflict: DoNothing(target: [table.configKey, table.subConfigKey]),
         );
+    if (inserted != null) {
+      notifyListeners();
+    }
     return inserted != null;
   }
 
@@ -70,6 +74,9 @@ class LocalTagSubscriptionService {
     final identity = _identity(_requireTag(tag));
     final db = _db;
     final deleted = await (db.delete(db.localConfig)..where((row) => row.configKey.equals(_configKey) & row.subConfigKey.equals(identity))).go();
+    if (deleted != 0) {
+      notifyListeners();
+    }
     return deleted != 0;
   }
 

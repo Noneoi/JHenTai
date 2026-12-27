@@ -8,6 +8,7 @@ import 'package:jhentai/src/enum/config_enum.dart';
 import 'package:jhentai/src/model/read_page_info.dart';
 import 'package:jhentai/src/pages/read/layout/base/list_layout_logic_mixin.dart';
 import 'package:jhentai/src/pages/read/layout/base/reader_viewport.dart';
+import 'package:jhentai/src/pages/read/layout/horizontal_double_column/horizontal_double_column_layout.dart';
 import 'package:jhentai/src/pages/read/layout/horizontal_double_column/horizontal_double_column_layout_logic.dart';
 import 'package:jhentai/src/pages/read/layout/horizontal_list/horizontal_list_layout_logic.dart';
 import 'package:jhentai/src/pages/read/layout/horizontal_page/horizontal_page_layout_logic.dart';
@@ -163,6 +164,42 @@ void main() {
     });
   }
 
+  testReader('closing during continuous scrolling cannot stop automatic turns in the next reader', (tester) async {
+    final first = await openPages(tester, ReadDirection.top2bottomList, index: 0);
+    await pumpUntil(tester, () => first.state.imageContainerSizes[0] != null);
+    await showImages(tester);
+    final list = first.layoutLogic as VerticalListLayoutLogic;
+    readSetting.autoModeStyle.value = AutoModeStyle.scroll;
+    readSetting.autoModeInterval.value = 1;
+    first.toggleMenu();
+    first.enterAutoMode();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(list.scrollOffsetController.position.pixels, greaterThan(0));
+    expect(first.state.autoMode, isTrue);
+    var lateUpdates = 0;
+    first.addListenerId(first.autoModeId, () {
+      if (first.isClosed) {
+        lateUpdates++;
+      }
+    });
+    await closePages(tester);
+    expect(list.isClosed, isTrue);
+
+    final next = await openPages(tester, ReadDirection.right2leftList, index: 0);
+    await pumpUntil(tester, () => next.state.imageContainerSizes[0] != null);
+    await showImages(tester);
+    readSetting.autoModeStyle.value = AutoModeStyle.turnPage;
+    readSetting.autoModeInterval.value = 10;
+    next.toggleMenu();
+    next.enterAutoMode();
+    await tester.pump(const Duration(seconds: 6));
+    expect(lateUpdates, 0);
+    expect(next.state.autoMode, isTrue);
+    expect(next.layoutLogic.autoModeTimer!.isActive, isTrue);
+    await closePages(tester);
+  });
+
   testReader('the first decoded strip can follow a loading first page without moving the thumbnail anchor', (tester) async {
     setImage(0, wide);
     setImage(1, wide);
@@ -275,6 +312,71 @@ void main() {
     await closePages(tester);
   });
 
+  testReader('returning to spreads picks up a cover setting changed in single-page mode', (tester) async {
+    final reader = await openPages(tester, ReadDirection.right2leftDoubleColumn, index: 5);
+    await pumpUntil(tester, () => reader.state.imageContainerSizes[5] != null);
+    await showImages(tester);
+    final spread = reader.layoutLogic as HorizontalDoubleColumnLayoutLogic;
+    expect(spread.state.pageCount, 3);
+    readSetting.readDirection.value = ReadDirection.right2leftSinglePage;
+    await pumpUntil(tester, () => !spread.state.pageController.hasClients && reader.state.imageContainerSizes[5] != null);
+    readSetting.displayFirstPageAlone.value = true;
+    await pumpUntil(tester, () => reader.state.displayFirstPageAlone);
+    readSetting.readDirection.value = ReadDirection.right2leftDoubleColumn;
+    await pumpUntil(tester, () => spread.state.pageController.hasClients && reader.state.imageContainerSizes[5] != null);
+    await showImages(tester);
+    expect(spread.state.pageCount, 4);
+    expect(spread.state.pageController.page, 3);
+    expect(reader.state.visibleImageIndices.value, [5]);
+    await closePages(tester);
+  });
+
+  testReader('splitting a pair keeps the selected loading original despite invalid follow-up jumps', (tester) async {
+    fixture.images[3].downloadStatus = DownloadStatus.paused;
+    final reader = await openPages(tester, ReadDirection.left2rightDoubleColumn, index: 2);
+    await pumpUntil(tester, () => reader.state.imageContainerSizes[2] != null);
+    await showImages(tester);
+    final spread = reader.layoutLogic as HorizontalDoubleColumnLayoutLogic;
+    await spread.jump2ImageIndex(3);
+    await spread.jump2ImageIndex(-1);
+    await spread.scroll2ImageIndex(_count);
+    expect(reader.state.readPageInfo.currentImageIndex, 2);
+    reader.toggleDisplayFirstPageAlone();
+    await showImages(tester);
+    expect(reader.state.visibleImageIndices.value, [3, 4]);
+    await closePages(tester);
+  });
+
+  testReader('a newer jump wins over a cover reflow queued in the same frame', (tester) async {
+    final reader = await openPages(tester, ReadDirection.right2leftDoubleColumn, index: 5);
+    await pumpUntil(tester, () => reader.state.imageContainerSizes[5] != null);
+    await showImages(tester);
+    final spread = reader.layoutLogic as HorizontalDoubleColumnLayoutLogic;
+    expect(reader.state.readPageInfo.currentImageIndex, 5);
+    reader.toggleDisplayFirstPageAlone();
+    await spread.jump2ImageIndex(0);
+    await showImages(tester);
+    expect(spread.state.pageCount, 4);
+    expect(spread.state.pageController.page, 0);
+    expect(reader.state.visibleImageIndices.value, [0]);
+    await closePages(tester);
+  });
+
+  testReader('a decoded portrait replaces a stale landscape flag and rejoins the preceding original', (tester) async {
+    setImage(3, portrait);
+    await pumpOperation(tester, localConfigService.write(configKey: ConfigEnum.isSpreadPage, subConfigKey: viewportRecord, value: '[0,0,0,1]'));
+    final reader = await openPages(tester, ReadDirection.right2leftDoubleColumn, index: 3);
+    await pumpUntil(tester, () => reader.state.imageContainerSizes[3] != null);
+    await showImages(tester);
+    final spread = reader.layoutLogic as HorizontalDoubleColumnLayoutLogic;
+    expect(spread.state.pageCount, 3);
+    expect(spread.state.pageController.page, 1);
+    expect(reader.state.visibleImageIndices.value, [2, 3]);
+    final flags = await pumpOperation(tester, localConfigService.read(configKey: ConfigEnum.isSpreadPage, subConfigKey: viewportRecord));
+    expect(flags, '[0,0,0,0,0,0]');
+    await closePages(tester);
+  });
+
   testReader('late spread discovery preserves a newly requested original even before the next paint', (tester) async {
     final reader = await openPages(tester, ReadDirection.left2rightDoubleColumn);
     await pumpUntil(tester, () => reader.state.imageContainerSizes[0] != null);
@@ -326,6 +428,21 @@ void main() {
       await closePages(tester);
     });
   }
+
+  testReader('late image sizes outside the book or after close cannot reflow a spread', (tester) async {
+    final reader = await openPages(tester, ReadDirection.right2leftDoubleColumn, count: 4);
+    await pumpUntil(tester, () => reader.state.imageContainerSizes[0] != null);
+    final view = tester.widget<HorizontalDoubleColumnLayout>(find.byType(HorizontalDoubleColumnLayout));
+    const landscape = Size(2, 1);
+    view.onImageSized(-1, landscape);
+    view.onImageSized(4, landscape);
+    await tester.pump();
+    expect(view.state.pageCount, 2);
+    await closePages(tester);
+    view.onImageSized(0, landscape);
+    await tester.pump();
+    expect(view.state.isSpreadPage[0], isFalse);
+  });
 
   testReader('closing a reader releases its visible pages and rejects a late layout result after reopening', (tester) async {
     final first = await openPages(tester, ReadDirection.right2leftDoubleColumn, count: 4);

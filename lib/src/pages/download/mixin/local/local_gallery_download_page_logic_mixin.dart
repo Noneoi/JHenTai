@@ -27,37 +27,29 @@ mixin LocalGalleryDownloadPageLogicMixin on GetxController {
 
   bool get isAtRootPath => currentPath == LocalGalleryService.rootPath;
 
-  int computeItemCount() {
-    return isAtRootPath
-        ? localGalleryService.rootDirectories.length
-        : (localGalleryService.path2GalleryDir[currentPath]?.length ?? 0) + (localGalleryService.path2SubDir[currentPath]?.length ?? 0) + 1;
-  }
+  int computeItemCount() => computeCurrentDirectoryCount() + (localGalleryService.path2GalleryDir[currentPath]?.length ?? 0) + (isAtRootPath ? 0 : 1);
 
-  int computeCurrentDirectoryCount() {
-    if (isAtRootPath) {
-      return localGalleryService.rootDirectories.length;
-    }
+  int computeCurrentDirectoryCount() => localGalleryService.path2SubDir[currentPath]?.length ?? 0;
 
-    return localGalleryService.path2SubDir[currentPath]?.length ?? 0;
-  }
-
-  String computeChildPath(int index) {
-    if (isAtRootPath) {
-      return localGalleryService.rootDirectories[index];
-    }
-
-    return localGalleryService.path2SubDir[currentPath]![index];
-  }
+  String computeChildPath(int index) => localGalleryService.path2SubDir[currentPath]![index];
 
   Future<void> handleRemoveItem(LocalGallery gallery) async {
-    bool? result = await Get.dialog(EHDialog(title: 'deleteLocalGalleryHint'.tr + '?'));
-    if (result == true) {
-      doRemoveItem(gallery);
+    final parent = currentPath;
+    final confirmed = await Get.dialog<bool>(EHDialog(
+      title: 'delete'.tr,
+      content: "${'deleteLocalGalleryHint'.tr}\n\n${gallery.path}",
+    ));
+    if (confirmed != true) {
+      return;
     }
-  }
-
-  Future<void> doRemoveItem(LocalGallery gallery) async {
-    update([bodyId]);
+    try {
+      if (currentPath == parent && await localGalleryService.deleteGallery(gallery, parent)) {
+        return;
+      }
+    } catch (error, stack) {
+      log.error('Failed to remove local gallery', error, stack);
+    }
+    toast('deleteLocalGalleryFailed'.tr, isShort: false);
   }
 
   void pushRoute(String dirName) {
@@ -70,10 +62,12 @@ mixin LocalGalleryDownloadPageLogicMixin on GetxController {
       return;
     }
 
-    if (localGalleryService.rootDirectories.contains(currentPath)) {
+    final parent = Directory(currentPath).parent.path;
+    if (localGalleryService.rootDirectories.contains(currentPath) ||
+        (!localGalleryService.path2GalleryDir.containsKey(parent) && !localGalleryService.path2SubDir.containsKey(parent))) {
       currentPath = LocalGalleryService.rootPath;
     } else {
-      currentPath = Directory(currentPath).parent.path;
+      currentPath = parent;
     }
 
     update([bodyId]);
@@ -81,10 +75,18 @@ mixin LocalGalleryDownloadPageLogicMixin on GetxController {
 
   Future<void> goToReadPage(LocalGallery gallery) async {
     if (readSetting.useThirdPartyViewer.isTrue && readSetting.thirdPartyViewerPath.value != null) {
-      openThirdPartyViewer(gallery.path);
+      if (localGalleryService.canReadGallery(gallery)) {
+        openThirdPartyViewer(gallery.path);
+        return;
+      }
     } else {
-      route.toRoute(Routes.read, arguments: await buildLocalGalleryReadPageInfo(gallery));
+      final info = await buildLocalGalleryReadPageInfo(gallery);
+      if (info.pageCount > 0) {
+        route.toRoute(Routes.read, arguments: info);
+        return;
+      }
     }
+    toast('localGalleryUnavailable'.tr);
   }
 
   Future<void> handleRefreshLocalGallery() async {

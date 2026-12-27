@@ -83,9 +83,7 @@ class FavoriteSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCi
   }
 
   @override
-  void doAfterBeanReady() {
-    fetchDataFromEH();
-  }
+  Future<void> doAfterBeanReady() => fetchDataFromEH();
 
   Future<void> fetchDataFromEH() async {
     if (UIConfig.isMacOS) {
@@ -124,6 +122,12 @@ class FavoriteSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCi
 
     log.info('Fetch favorite setting from EH success');
     await saveBeanConfig();
+  }
+
+  /// Details may come from an older cache or a mirror. Only use names read for their source session.
+  String? managedName(FavoriteSession source, int index) {
+    final name = favoriteTagNames.elementAtOrNull(index);
+    return _managedSession == source ? name : null;
   }
 
   void replaceManagedStats(FavoriteSession session, FavoriteStats stats) {

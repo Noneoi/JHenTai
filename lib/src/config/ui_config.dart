@@ -16,9 +16,6 @@ class UIConfig {
   static ScrollBehavior scrollBehaviourWithScrollBar = EHScrollBehaviourWithScrollBar().copyWith(
     scrollbars: true,
   );
-  static ScrollBehavior scrollBehaviourWithoutScrollBar = const MaterialScrollBehavior().copyWith(
-    scrollbars: false,
-  );
   static ScrollBehavior scrollBehaviourWithScrollBarWithMouse = EHScrollBehaviourWithScrollBar().copyWith(
     dragDevices: {
       PointerDeviceKind.mouse,
@@ -145,8 +142,6 @@ class UIConfig {
   static Color onBackGroundColor(BuildContext context) => Theme.of(context).colorScheme.onSurface;
 
   /// snack
-  static Color get snackBackGroundColor => Colors.black.withValues(alpha: 0.7);
-  static const Color snackTextColor = Colors.white70;
   static const double snackWidth = 400;
 
   /// toast
@@ -154,13 +149,8 @@ class UIConfig {
 
   static Color toastTextColor(BuildContext context) => Theme.of(context).colorScheme.surface;
 
-  /// window
-  static const Color windowBorderColor = Colors.black;
-
   /// layout
   static const double appBarHeight = 40;
-  static const double tabBarHeight = 36;
-  static const double searchBarHeight = 40;
   static const double refreshTriggerPullDistance = 100;
 
   static Color layoutDividerColor(BuildContext context) => Theme.of(context).colorScheme.surfaceContainerHighest;
@@ -168,7 +158,7 @@ class UIConfig {
   static Color desktopLeftTabIconColor(BuildContext context) => Theme.of(context).colorScheme.onSurface;
   static const double desktopTitleBarHeight = 32;
   static const double desktopFullScreenTopPadding = 12;
-  static const double desktopLeftTabBarWidth = 56;
+  static double get desktopLeftTabBarWidth => isMacOS ? 80 : 56;
   static const double desktopLeftTabBarItemHeight = 60;
   static const double desktopLeftTabBarTextHeight = 18;
 
@@ -192,9 +182,9 @@ class UIConfig {
   );
 
   /// Gallery card
-  static const double galleryCardHeight = 200;
+  static double get galleryCardHeight => isMacOS ? 168 : 200;
   static const double galleryCardHeightWithoutTags = 125;
-  static const double galleryCardCoverWidth = 140;
+  static double get galleryCardCoverWidth => isMacOS ? 112 : 140;
   static const double galleryCardCoverWidthWithoutTags = 85;
   static const double galleryCardTitleSize = 15;
   static const double galleryCardTextSize = 12;
@@ -264,10 +254,6 @@ class UIConfig {
   static const double detailsPageInfoIconSize = 12;
   static const double detailsPageInfoTextSize = 10;
   static const double detailsPageRatingTextSize = 12;
-  static const double detailsPageDetailsTextSize = 8;
-  static const double detailsPageFirstSpanWidthSize = 72;
-  static const double detailsPageSecondSpanWidthSize = 55;
-  static const double detailsPageThirdSpanWidthSize = 80;
   static const double detailsPageNewVersionHintHeight = 36;
   static const double detailsPageCopyRightRemovedHintHeight = 36;
   static const double detailsPageCopyRightRemovedHintTextSize = 13;
@@ -316,12 +302,6 @@ class UIConfig {
 
   static const double downloadPageCardBorderRadius = 12;
 
-  static BoxShadow downloadPageCardShadow(BuildContext context) => BoxShadow(
-        color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.1),
-        blurRadius: 2,
-        spreadRadius: 1,
-        offset: const Offset(0.3, 1),
-      );
   static const double downloadPageCoverWidth = 110;
   static const double downloadPageCoverHeight = 130;
   static const double downloadPageCardTitleSize = 14;
@@ -337,8 +317,6 @@ class UIConfig {
 
   static Color downloadPageLoadingIndicatorColor(BuildContext context) => Theme.of(context).colorScheme.onSurfaceVariant;
 
-  static Duration downloadPageAnimationDuration = const Duration(milliseconds: 300);
-
   static const double downloadPageBotIconSize = 13;
 
   /// download page with gridview
@@ -346,7 +324,6 @@ class UIConfig {
 
   static const double downloadPageGridViewCardAspectRatio = 0.8;
   static const double downloadPageGridViewCardWidth = 180;
-  static const double downloadPageGridViewCardHeight = 180 / 0.8;
 
   static const double downloadPageGridViewGroupPadding = 6;
   static const double downloadPageGridViewInfoTextSize = 12;
@@ -396,8 +373,6 @@ class UIConfig {
 
   static const double searchDialogSuggestionTitleTextSize = 13;
   static const double searchDialogSuggestionSubTitleTextSize = 11;
-
-  static const int searchPageAnimationDuration = 250;
 
   /// Read page
   static const Color readPageBackGroundColor = Colors.black;
@@ -536,9 +511,6 @@ class UIConfig {
 
   static Duration ehTagAnimationDuration = const Duration(milliseconds: 200);
 
-  /// Gallery card favorite tag
-  static const Color galleryCardFavoriteTagTextColor = Colors.white;
-
   /// Warning image
   static const Color warningImageBlurColor = Colors.black;
 
@@ -549,7 +521,6 @@ class UIConfig {
 
   /// Download dialog
   static double get downloadDialogWidth => isMacOS ? 440 : 230;
-  static const double downloadDialogBodyHeight = 140;
   static const double downloadDialogCheckBoxHeight = 20;
 
   static const double groupDialogCheckBoxTextSize = 14;
@@ -565,12 +536,8 @@ class UIConfig {
 
   /// Archive parse source select dialog
   static const double archiveParseSourceSelectDialogWidth = 230;
-  static const double archiveParseSourceSelectDialogHeight = 140;
 
   static Color archiveDialogCostTextColor(BuildContext context) => Theme.of(context).colorScheme.outline;
-
-  /// tagSet dialog
-  static const double tagSetDialogBodyHeight = 230;
 
   /// HH download dialog
   static const double hhDialogBodyHeight = 220;
@@ -580,7 +547,6 @@ class UIConfig {
   static Color hhDialogCostTextColor(BuildContext context) => Theme.of(context).colorScheme.outline;
 
   /// Favorite dialog
-  static const double favoriteDialogHeight = 400;
   static const double favoriteDialogLeadingTextSize = 13;
   static const double favoriteDialogTrailingTextSize = 12;
 
@@ -615,20 +581,9 @@ class UIConfig {
   static Color tagDialogButtonColor(BuildContext context) => Theme.of(context).colorScheme.primary;
 
   static Color tagDialogLikedButtonColor(BuildContext context) => Theme.of(context).colorScheme.error;
-  static const double tagDialogButtonSize = 20;
 
   /// Tag sets page
   static Color tagSetsPageIconDefaultColor(BuildContext context) => Theme.of(context).colorScheme.primary;
-
-  /// Add local tag page
-  static const double addLocalTagPageSuggestionTitleTextSize = 14;
-  static const double addLocalTagPageSuggestionSubTitleTextSize = 11;
-
-  static Color addLocalTagPageSuggestionTitleColor(BuildContext context) => Theme.of(context).colorScheme.secondary;
-
-  static Color addLocalTagPageSuggestionSubTitleColor(BuildContext context) => Theme.of(context).colorScheme.secondary.withValues(alpha: 0.5);
-
-  static const Color addLocalTagPageSuggestionHighlightColor = Colors.red;
 
   /// auth dialog
   static const double authDialogPinWidth = 300;

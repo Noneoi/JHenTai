@@ -1,1 +1,0 @@
-class RetryException implements Exception {}

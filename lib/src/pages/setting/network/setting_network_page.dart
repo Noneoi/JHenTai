@@ -11,9 +11,7 @@ import '../../../utils/text_input_formatter.dart';
 import '../../../utils/toast_util.dart';
 
 class SettingNetworkPage extends StatelessWidget {
-  final TextEditingController proxyAddressController = TextEditingController(text: networkSetting.proxyAddress.value);
-
-  SettingNetworkPage({Key? key}) : super(key: key);
+  const SettingNetworkPage({Key? key}) : super(key: key);
 
   @override
   Widget build(BuildContext context) {

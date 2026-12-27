@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
@@ -20,11 +21,14 @@ import '../../exception/eh_site_exception.dart';
 import '../../mixin/scroll_to_top_logic_mixin.dart';
 import '../../mixin/scroll_to_top_state_mixin.dart';
 import '../../model/gallery.dart';
+import '../../model/gallery_url.dart';
 import '../../model/search_resume_position.dart';
 import '../../network/eh_request.dart';
 import '../../routes/routes.dart';
 import '../../service/local_block_rule_service.dart';
+import '../../service/read_later_service.dart';
 import '../../service/tag_translation_service.dart';
+import '../../setting/style_setting.dart';
 import '../../setting/user_setting.dart';
 import '../../utils/eh_spider_parser.dart';
 import '../../service/log.dart';
@@ -32,9 +36,14 @@ import '../../utils/route_util.dart';
 import '../../utils/snack_util.dart';
 import '../../utils/toast_util.dart';
 import '../../utils/uuid_util.dart';
+import '../../widget/eh_context_menu.dart';
 import '../../widget/loading_state_indicator.dart';
 import '../details/details_page_logic.dart';
+import '../details/mac_detail_tabs.dart';
+import '../layout/home_tab_scope.dart';
 import 'base_page_state.dart';
+
+enum _PageLoad { refresh, before, more, replace }
 
 abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
   BasePageState get state;
@@ -55,6 +64,7 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
   bool get supportsGallerySelection => false;
   late final gallerySelectionEpoch = ValueNotifier(0);
   int _resultGeneration = 0;
+  final _consumedNextCursors = <String>{};
   SearchConfig? _refreshingQuery;
   final _favoriteFoldersByPage = Expando<int>();
   int? _listedFavoriteFolder;
@@ -63,6 +73,9 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
   int? get listedFavoriteFolder => _listedFavoriteFolder;
 
   List<Gallery> get visibleGalleries => state.galleries;
+
+  /// A scroll may load one more page only while this revision stays current.
+  int? get scrollPagingRevision => null;
 
   /// Changes when checked rows can leave the current range without a new query.
   int get galleryMembershipRevision => 0;
@@ -91,11 +104,9 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
   @protected
   int replaceGalleryResultSource() {
     leaveGallerySelection();
-    if (supportsGallerySelection) {
-      _resultGeneration++;
-      state.refreshState = LoadingState.idle;
-    }
-    return _resultGeneration;
+    _consumedNextCursors.clear();
+    state.refreshState = LoadingState.idle;
+    return ++_resultGeneration;
   }
 
   @protected
@@ -121,18 +132,7 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
   Future<void> onInit() async {
     super.onInit();
 
-    if (useSearchConfig) {
-      localConfigService.read(configKey: ConfigEnum.searchConfig, subConfigKey: searchConfigKey).then((searchConfigString) {
-        if (searchConfigString != null) {
-          Map<String, dynamic> map = jsonDecode(searchConfigString);
-          state.searchConfig = SearchConfig.fromJson(map);
-        }
-      }).whenComplete(() {
-        state.searchConfigInitCompleter.complete();
-      });
-    } else {
-      state.searchConfigInitCompleter.complete();
-    }
+    unawaited(_initializeSearchConfig());
 
     if (autoLoadForFirstTime) {
       if (autoLoadNeedLogin && !userSetting.hasLoggedIn()) {
@@ -146,101 +146,48 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
     }
   }
 
-  void _updateRefreshState() => updateSafely([refreshStateId, if (supportsGallerySelection) bodyId]);
-
-  /// pull-down
-  Future<void> handlePullDown() async {
-    if (state.prevGid == null) {
-      return handleRefresh();
+  Future<void> _initializeSearchConfig() async {
+    try {
+      if (useSearchConfig) {
+        final initial = state.searchConfig;
+        final saved = await localConfigService.read(configKey: ConfigEnum.searchConfig, subConfigKey: searchConfigKey);
+        if (saved != null && !isClosed && identical(initial, state.searchConfig)) {
+          state.searchConfig = SearchConfig.fromJson(jsonDecode(saved));
+        }
+      }
+    } catch (error) {
+      // Keep this page's defaults. A decode error can contain the saved search text.
+      if (!isClosed) {
+        log.warning('Cannot restore search config for $searchConfigKey: ${error.runtimeType}');
+      }
+    } finally {
+      state.searchConfigInitCompleter.complete();
     }
-
-    return loadBefore();
   }
 
-  /// not clear current data before refresh
-  /// [updateId] is for subclass to override
+  void _updateRefreshState() {
+    // Even a failed refresh invalidated the last-card callback of the retained range.
+    final failed = state.refreshState == LoadingState.error;
+    updateSafely([refreshStateId, if (supportsGallerySelection || (failed && state.nextGid != null)) bodyId, if (failed) loadingStateId]);
+  }
+
+  Future<void> handlePullDown() => state.prevGid == null ? handleRefresh() : loadBefore();
+
+  /// Refresh keeps the loaded range until the new first page succeeds.
   Future<void> handleRefresh({String? updateId}) async {
-    if (state.refreshState == LoadingState.loading) {
+    if (!acceptsGalleryPage || state.refreshState == LoadingState.loading) {
       return;
     }
 
-    final generation = replaceGalleryResultSource();
-    if (supportsGallerySelection && state.loadingState == LoadingState.loading) {
-      state.loadingState = state.nextGid == null && state.galleries.isNotEmpty ? LoadingState.noMore : LoadingState.idle;
-    }
-    state.refreshState = LoadingState.loading;
-    _updateRefreshState();
-
-    GalleryPageInfo galleryPage;
-    List<Gallery> galleries;
-    try {
-      final result = await _getActiveGalleryPage(cleanDuplicate: false);
-      if (result == null || !acceptsResultGeneration(generation)) {
-        return;
-      }
-      (galleryPage, galleries) = result;
-    } on DioException catch (e) {
-      if (!acceptsResultGeneration(generation)) {
-        return;
-      }
-      log.error('refreshGalleryFailed'.tr, e.errorMsg);
-      snack('refreshGalleryFailed'.tr, e.errorMsg ?? '', isShort: true);
-      state.refreshState = LoadingState.error;
-      _updateRefreshState();
-      return;
-    } on EHSiteException catch (e) {
-      if (!acceptsResultGeneration(generation)) {
-        return;
-      }
-      log.error('refreshGalleryFailed'.tr, e.message);
-      snack(
-        'refreshGalleryFailed'.tr,
-        e.message,
-        isShort: true,
-        onPressed: e.referLink == null ? null : () => launchUrlString(e.referLink!, mode: LaunchMode.externalApplication),
-      );
-      state.refreshState = LoadingState.error;
-      _updateRefreshState();
-      return;
-    } catch (e) {
-      if (!acceptsResultGeneration(generation)) {
-        return;
-      }
-      log.error('refreshGalleryFailed'.tr, e.toString());
-      snack('refreshGalleryFailed'.tr, e.toString(), isShort: true);
-      state.refreshState = LoadingState.error;
-      _updateRefreshState();
-      return;
-    }
-
-    state.firstGalleryIndex = 0;
-    state.galleries = galleries;
-    state.totalCount = galleryPage.totalCount;
-    state.prevGid = galleryPage.prevGid;
-    state.nextGid = galleryPage.nextGid;
-    state.favoriteSortOrder = galleryPage.favoriteSortOrder;
-    state.galleryCollectionKey = Key(newUUID());
-    didLoadGalleryPage(galleryPage, galleries, replacesResults: true);
-
-    state.refreshState = LoadingState.idle;
-
-    if (state.nextGid == null && state.prevGid == null && state.galleries.isEmpty) {
-      state.loadingState = LoadingState.noData;
-    } else if (state.nextGid == null) {
-      state.loadingState = LoadingState.noMore;
-    } else {
-      state.loadingState = LoadingState.idle;
-    }
-
-    if (updateId != null) {
-      updateSafely([updateId]);
-    } else {
-      updateSafely();
-    }
+    replaceGalleryResultSource();
+    return _loadGalleryPage(_PageLoad.refresh, () => _getActiveGalleryPage(cleanDuplicate: false), updateId: updateId);
   }
 
   /// clear current data first, then refresh
   Future<void> handleClearAndRefresh() async {
+    if (!acceptsGalleryPage) {
+      return;
+    }
     if (state.loadingState == LoadingState.loading && (!supportsGallerySelection || _refreshingQuery?.isSameQueryAs(state.searchConfig) == true)) {
       leaveGallerySelection();
       return;
@@ -278,142 +225,39 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
     return generation;
   }
 
-  /// pull-down to load page before(after jumping to a certain page), after load, we must restore [state.downloadState]
-  /// to [prevState] in case of [prevState] is [noMore]
+  /// Prepending must preserve the footer state at the other end of the list.
   Future<void> loadBefore() async {
-    if (state.loadingState == LoadingState.loading || (supportsGallerySelection && state.refreshState == LoadingState.loading)) {
+    if (!acceptsGalleryPage || state.loadingState == LoadingState.loading || state.refreshState == LoadingState.loading) {
       return;
     }
 
-    final generation = _resultGeneration;
-    LoadingState prevState = state.loadingState;
-    state.loadingState = LoadingState.loading;
-
-    GalleryPageInfo galleryPage;
-    List<Gallery> galleries;
-    try {
-      final result = await _getActiveGalleryPage(prevGid: state.prevGid);
-      if (result == null || !acceptsResultGeneration(generation)) {
-        return;
-      }
-      (galleryPage, galleries) = result;
-    } on DioException catch (e) {
-      if (!acceptsResultGeneration(generation)) {
-        return;
-      }
-      log.error('getGalleriesFailed'.tr, e.errorMsg);
-      snack('getGalleriesFailed'.tr, e.errorMsg ?? '', isShort: true);
-      state.loadingState = prevState;
-      updateSafely([loadingStateId]);
-      return;
-    } on EHSiteException catch (e) {
-      if (!acceptsResultGeneration(generation)) {
-        return;
-      }
-      log.error('getGalleriesFailed'.tr, e.message);
-      snack(
-        'getGalleriesFailed'.tr,
-        e.message,
-        isShort: true,
-        onPressed: e.referLink == null ? null : () => launchUrlString(e.referLink!, mode: LaunchMode.externalApplication),
-      );
-      state.loadingState = prevState;
-      updateSafely([loadingStateId]);
-      return;
-    } catch (e) {
-      if (!acceptsResultGeneration(generation)) {
-        return;
-      }
-      log.error('getGalleriesFailed'.tr, e.toString());
-      snack('getGalleriesFailed'.tr, e.toString(), isShort: true);
-      state.loadingState = prevState;
-      updateSafely([loadingStateId]);
-      return;
-    }
-
-    state.firstGalleryIndex -= galleries.length;
-    state.galleries.insertAll(0, galleries);
-    state.totalCount = galleryPage.totalCount;
-    state.prevGid = galleryPage.prevGid;
-    state.favoriteSortOrder = galleryPage.favoriteSortOrder;
-    didLoadGalleryPage(galleryPage, galleries, replacesResults: false);
-
-    state.loadingState = prevState;
-
-    updateSafely();
+    return _loadGalleryPage(_PageLoad.before, () => _getActiveGalleryPage(prevGid: state.prevGid));
   }
 
-  /// has scrolled to bottom, so need to load more data.
+  /// A last-card callback runs after layout, possibly after a refresh or failure.
+  VoidCallback? get autoLoadNextPage {
+    final cursor = state.nextGid;
+    if (cursor == null || state.loadingState != LoadingState.idle || state.refreshState == LoadingState.loading) {
+      return null;
+    }
+    final generation = resultGeneration;
+    return () {
+      if (acceptsResultGeneration(generation) && state.loadingState == LoadingState.idle && state.nextGid == cursor) {
+        loadMore();
+      }
+    };
+  }
+
   Future<void> loadMore({bool checkLoadingState = true}) async {
-    if ((checkLoadingState && state.loadingState == LoadingState.loading) || (supportsGallerySelection && state.refreshState == LoadingState.loading)) {
+    if (!acceptsGalleryPage || (checkLoadingState && state.loadingState == LoadingState.loading) || state.refreshState == LoadingState.loading) {
       return;
     }
 
-    final generation = _resultGeneration;
-    state.loadingState = LoadingState.loading;
-    updateSafely([loadingStateId]);
-
-    GalleryPageInfo galleryPage;
-    List<Gallery> galleries;
-    try {
-      final result = await _getActiveGalleryPage(nextGid: state.nextGid);
-      if (result == null || !acceptsResultGeneration(generation)) {
-        return;
-      }
-      (galleryPage, galleries) = result;
-    } on DioException catch (e) {
-      if (!acceptsResultGeneration(generation)) {
-        return;
-      }
-      log.error('getGalleriesFailed'.tr, e.errorMsg);
-      snack('getGalleriesFailed'.tr, e.errorMsg ?? '', isShort: true);
-      state.loadingState = LoadingState.error;
-      updateSafely([loadingStateId]);
-      return;
-    } on EHSiteException catch (e) {
-      if (!acceptsResultGeneration(generation)) {
-        return;
-      }
-      log.error('getGalleriesFailed'.tr, e.message);
-      snack(
-        'getGalleriesFailed'.tr,
-        e.message,
-        isShort: true,
-        onPressed: e.referLink == null ? null : () => launchUrlString(e.referLink!, mode: LaunchMode.externalApplication),
-      );
-      state.loadingState = LoadingState.error;
-      updateSafely([loadingStateId]);
-      return;
-    } catch (e) {
-      if (!acceptsResultGeneration(generation)) {
-        return;
-      }
-      log.error('getGalleriesFailed'.tr, e.toString());
-      snack('getGalleriesFailed'.tr, e.toString(), isShort: true);
-      state.loadingState = LoadingState.error;
-      updateSafely([loadingStateId]);
-      return;
-    }
-
-    state.galleries.addAll(galleries);
-    state.totalCount = galleryPage.totalCount;
-    state.nextGid = galleryPage.nextGid;
-    state.favoriteSortOrder = galleryPage.favoriteSortOrder;
-    didLoadGalleryPage(galleryPage, galleries, replacesResults: false);
-
-    if (state.nextGid == null && state.prevGid == null && state.galleries.isEmpty) {
-      state.loadingState = LoadingState.noData;
-    } else if (state.nextGid == null) {
-      state.loadingState = LoadingState.noMore;
-    } else {
-      state.loadingState = LoadingState.idle;
-    }
-
-    updateSafely();
+    return _loadGalleryPage(_PageLoad.more, () => _getActiveGalleryPage(nextGid: state.nextGid));
   }
 
   Future<void> jumpPage(DateTime dateTime) async {
-    if (state.loadingState == LoadingState.loading) {
+    if (!acceptsGalleryPage || state.loadingState == LoadingState.loading) {
       return;
     }
 
@@ -424,7 +268,7 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
   Future<void> loadGalleryPageAtDate(DateTime dateTime, {String? prevGid, String? nextGid, bool clearCursors = false}) {
     log.info('Jump page to $dateTime');
     return loadGalleryPageReplacingResults(
-      () => _getActiveGalleryPage(fetchPage: () => getGalleryPage(nextGid: nextGid, prevGid: prevGid, seek: dateTime)),
+      () => _getActiveGalleryPage(nextGid: nextGid, prevGid: prevGid, seek: dateTime),
       clearCursors: clearCursors,
       date: dateTime,
     );
@@ -438,71 +282,143 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
     bool reportFailure = true,
     bool Function()? isCurrent,
   }) async {
-    final generation = clearCursors ? clearGalleryResults() : replaceGalleryResultSource();
-    bool canApply() => acceptsResultGeneration(generation) && (isCurrent?.call() ?? true);
-
-    if (!clearCursors) {
+    if (!acceptsGalleryPage) {
+      return;
+    }
+    if (clearCursors) {
+      clearGalleryResults();
+    } else {
+      replaceGalleryResultSource();
       state.galleries.clear();
     }
-    state.loadingState = LoadingState.loading;
-    updateSafely();
+    return _loadGalleryPage(_PageLoad.replace, loadPage, date: date, reportFailure: reportFailure, isCurrent: isCurrent);
+  }
 
-    jump2Top();
+  Future<void> _loadGalleryPage(
+    _PageLoad action,
+    Future<(GalleryPageInfo, List<Gallery>)?> Function() loadPage, {
+    String? updateId,
+    DateTime? date,
+    bool reportFailure = true,
+    bool Function()? isCurrent,
+  }) async {
+    final generation = resultGeneration;
+    bool canApply() => acceptsResultGeneration(generation) && (isCurrent?.call() ?? true);
 
-    GalleryPageInfo galleryPage;
-    List<Gallery> galleries;
-    try {
-      final result = await loadPage();
-      if (result == null || !canApply()) {
-        return;
+    final previous = state.loadingState;
+    final requestedNext = action == _PageLoad.more ? state.nextGid : null;
+    final refresh = action == _PageLoad.refresh;
+    final before = action == _PageLoad.before;
+    if (refresh) {
+      if (previous == LoadingState.loading) {
+        state.loadingState = state.nextGid == null && state.galleries.isNotEmpty ? LoadingState.noMore : LoadingState.idle;
       }
-      (galleryPage, galleries) = result;
+      state.refreshState = LoadingState.loading;
+      _updateRefreshState();
+    } else {
+      state.loadingState = LoadingState.loading;
+      if (action == _PageLoad.replace) {
+        updateSafely();
+        jump2Top();
+      } else if (!before) {
+        updateSafely([loadingStateId]);
+      }
+    }
+
+    final (GalleryPageInfo, List<Gallery>)? result;
+    try {
+      result = await loadPage();
     } catch (error) {
       if (!canApply()) {
         return;
       }
       if (reportFailure) {
-        final message = switch (error) {
-          DioException() => error.errorMsg,
-          EHSiteException() => error.message,
-          _ => error.toString(),
-        };
-        final referLink = error is EHSiteException ? error.referLink : null;
-        log.error('getGalleriesFailed'.tr, message);
-        snack(
-          'getGalleriesFailed'.tr,
-          message ?? '',
-          isShort: true,
-          onPressed: referLink == null ? null : () => launchUrlString(referLink, mode: LaunchMode.externalApplication),
-        );
+        notifyGalleryFailure(refresh ? 'refreshGalleryFailed'.tr : 'getGalleriesFailed'.tr, error);
       }
-      state.loadingState = LoadingState.error;
-      updateSafely([loadingStateId]);
+      finishGalleryPageFailure(refresh: refresh, restore: before ? previous : null);
+      return;
+    }
+    if (result == null || !canApply()) {
       return;
     }
 
-    state.firstGalleryIndex = 0;
-    state.galleries = galleries;
-    state.totalCount = galleryPage.totalCount;
-    state.prevGid = galleryPage.prevGid;
-    state.nextGid = galleryPage.nextGid;
-    state.favoriteSortOrder = galleryPage.favoriteSortOrder;
-    state.galleryCollectionKey = Key(newUUID());
-    didLoadGalleryPage(galleryPage, galleries, replacesResults: true);
+    final (page, galleries) = result;
+    final replace = refresh || action == _PageLoad.replace;
+    if (replace) {
+      state.firstGalleryIndex = 0;
+      state.galleries = galleries;
+      state.prevGid = page.prevGid;
+      state.nextGid = page.nextGid;
+      state.galleryCollectionKey = Key(newUUID());
+    } else if (before) {
+      state.firstGalleryIndex -= galleries.length;
+      state.galleries.insertAll(0, galleries);
+      state.prevGid = page.prevGid;
+    } else {
+      state.galleries.addAll(galleries);
+      state.nextGid = page.nextGid;
+    }
+    state.totalCount = page.totalCount;
+    state.favoriteSortOrder = page.favoriteSortOrder;
+    didLoadGalleryPage(page, galleries, replacesResults: replace);
 
+    if (refresh) {
+      state.refreshState = LoadingState.idle;
+    }
     if (date != null) {
       state.seek = date;
     }
-
-    if (state.nextGid == null && state.prevGid == null && state.galleries.isEmpty) {
-      state.loadingState = LoadingState.noData;
+    if (before) {
+      state.loadingState = previous;
     } else if (state.nextGid == null) {
-      state.loadingState = LoadingState.noMore;
+      _consumedNextCursors.clear();
+      state.loadingState = state.prevGid == null && state.galleries.isEmpty ? LoadingState.noData : LoadingState.noMore;
     } else {
-      state.loadingState = LoadingState.idle;
+      // A page may add no rows yet advance. Only a previously requested cursor
+      // stops automatic loading. Keep the response and its cursor for retry.
+      if (previous == LoadingState.error) {
+        _consumedNextCursors.clear();
+      }
+      if (requestedNext != null) {
+        _consumedNextCursors.add(requestedNext);
+      }
+      state.loadingState = _consumedNextCursors.contains(state.nextGid) ? LoadingState.error : LoadingState.idle;
     }
+    updateSafely(updateId == null ? null : [updateId]);
+  }
 
-    updateSafely();
+  @protected
+  void finishGalleryPageFailure({required bool refresh, LoadingState? restore}) {
+    if (refresh) {
+      state.refreshState = LoadingState.error;
+      // If refresh superseded the first load, there is no other request left to finish it.
+      if (state.galleries.isEmpty && state.loadingState == LoadingState.idle) {
+        state.loadingState = LoadingState.error;
+      }
+      _updateRefreshState();
+    } else {
+      state.loadingState = restore ?? LoadingState.error;
+      updateSafely([loadingStateId]);
+    }
+  }
+
+  @protected
+  void notifyGalleryFailure(String title, Object error, {bool allowReferLink = true}) {
+    final message = switch (error) {
+      DioException() => error.errorMsg,
+      EHSiteException() => error.message,
+      _ => error.toString(),
+    };
+    log.error(title, message);
+    if (Get.context != null) {
+      final link = allowReferLink && error is EHSiteException ? error.referLink : null;
+      snack(
+        title,
+        message ?? '',
+        isShort: true,
+        onPressed: link == null ? null : () => launchUrlString(link, mode: LaunchMode.externalApplication),
+      );
+    }
   }
 
   Future<void> handleTapJumpButton() async {
@@ -522,13 +438,15 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
 
   Future<void> handleTapFilterButton([EHSearchConfigDialogType searchConfigDialogType = EHSearchConfigDialogType.filter]) async {
     await state.searchConfigInitCompleter.future;
-
+    if (isClosed) {
+      return;
+    }
     final original = state.searchConfig;
     Map<String, dynamic>? result = await Get.dialog(
       EHSearchConfigDialog(searchConfig: original, type: searchConfigDialogType, currentSearch: editsCurrentSearch),
     );
 
-    if (result == null || (supportsGallerySelection && (isClosed || !identical(original, state.searchConfig)))) {
+    if (result == null || isClosed || !identical(original, state.searchConfig)) {
       return;
     }
 
@@ -536,19 +454,16 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
   }
 
   Future<void> applySearchFilters(SearchConfig searchConfig) async {
-    state.searchConfig = searchConfig;
-
-    if (supportsGallerySelection) {
-      await Future.wait([handleClearAndRefresh(), if (useSearchConfig) saveSearchConfig(searchConfig)]);
+    if (isClosed) {
       return;
     }
-
-    /// No need to save at search page
-    if (useSearchConfig) {
-      await saveSearchConfig(searchConfig);
+    // A changed filter must supersede an outstanding page before persistence
+    // can yield. Keep coalescing identical submissions while loading.
+    if (state.loadingState == LoadingState.loading && !state.searchConfig.isSameQueryAs(searchConfig)) {
+      state.loadingState = LoadingState.idle;
     }
-
-    handleClearAndRefresh();
+    state.searchConfig = searchConfig;
+    await Future.wait([handleClearAndRefresh(), if (useSearchConfig) saveSearchConfig(searchConfig)]);
   }
 
   @protected
@@ -556,20 +471,90 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
       ? (config: state.searchConfig.copyWith(), site: gallery.galleryUrl.isEH ? SearchResumeSite.eh : SearchResumeSite.ex)
       : null;
 
-  void handleTapGalleryCard(Gallery gallery) async {
-    toRoute(
-      Routes.details,
-      arguments: DetailsPageArgument(
+  late final _addingToReadLater = <String>{};
+
+  Future<void> handleAddToReadLater(BuildContext context, Gallery row, int index) async {
+    final tab = HomeTabScope.of(context);
+    final route = ModalRoute.of(context);
+    bool active() => context.mounted && !isClosed && (tab == null || tab.value == state.route) && (route == null || isRouteVisible(route));
+
+    if (!active() || row.blockedByLocalRules || state.refreshState == LoadingState.loading || !identical(visibleGalleries.elementAtOrNull(index), row)) {
+      return;
+    }
+    final url = row.galleryUrl.url;
+    if (!_addingToReadLater.add(url)) {
+      return;
+    }
+    String feedback;
+    try {
+      await readLaterService.add(galleryUrl: url, title: row.title, gallery: row);
+      feedback = 'inReadLater';
+    } catch (_) {
+      feedback = 'readLaterUpdateFailed';
+    } finally {
+      _addingToReadLater.remove(url);
+    }
+    if (active()) {
+      toast(feedback.tr);
+    }
+  }
+
+  DetailsPageArgument _details(Gallery gallery) => DetailsPageArgument(
         galleryUrl: gallery.galleryUrl,
         gallery: gallery,
         searchSource: UIConfig.isMacOS ? detailsSearchSource(gallery) : null,
-      ),
+      );
+
+  void handleTapGalleryCard(Gallery gallery) {
+    if (UIConfig.isMacOS && !styleSetting.isInMobileLayout) {
+      MacDetailTabs.open(_details(gallery), newTab: false);
+    } else {
+      toRoute(Routes.details, arguments: _details(gallery));
+    }
+  }
+
+  // Home selection changes before the frame that removes focus from an
+  // offstage card. Recheck the source at activation time as well.
+  bool isGalleryPageVisible(BuildContext context) {
+    if (!context.mounted || isClosed) {
+      return false;
+    }
+    final tab = HomeTabScope.of(context);
+    final route = ModalRoute.of(context);
+    return (tab == null || tab.value == state.route) && (route == null || isRouteVisible(route));
+  }
+
+  void openGalleryTab(BuildContext context, Gallery gallery) {
+    if (!isGalleryPageVisible(context) || gallery.blockedByLocalRules || !visibleGalleries.contains(gallery)) {
+      return;
+    }
+    MacDetailTabs.open(_details(gallery), newTab: true);
+  }
+
+  EHContextMenuAction? newTabAction(BuildContext context, Gallery gallery) {
+    if (!UIConfig.isMacOS || styleSetting.isInMobileLayout || gallery.blockedByLocalRules) {
+      return null;
+    }
+    final generation = resultGeneration;
+    return EHContextMenuAction(
+      text: 'openInNewDetailTab'.tr,
+      icon: const Icon(Icons.tab_outlined, size: 18),
+      onTap: () {
+        if (acceptsResultGeneration(generation)) {
+          openGalleryTab(context, gallery);
+        }
+      },
     );
   }
 
   void handleLongPressCard(BuildContext context, Gallery gallery, {Offset? position}) async {}
 
-  void handleSecondaryTapCard(BuildContext context, Gallery gallery, {Offset? position}) async {}
+  void handleSecondaryTapCard(BuildContext context, Gallery gallery, {Offset? position}) {
+    final action = newTabAction(context, gallery);
+    if (action != null) {
+      showEHContextMenu(context, position: position, actions: [action]);
+    }
+  }
 
   /// A tab can be closed or switch queries while a page or its translations are in flight.
   @protected
@@ -579,25 +564,22 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
     String? prevGid,
     String? nextGid,
     bool cleanDuplicate = true,
-    Future<GalleryPageInfo> Function()? fetchPage,
+    DateTime? seek,
   }) async {
-    final generation = _resultGeneration;
-    try {
-      final page = await (fetchPage?.call() ?? getGalleryPage(prevGid: prevGid, nextGid: nextGid));
-      if (!acceptsResultGeneration(generation)) {
-        return null;
-      }
-      return (page, await postHandleNewGalleries(page.galleries, cleanDuplicate: cleanDuplicate));
-    } catch (_) {
-      if (acceptsResultGeneration(generation)) {
-        rethrow;
-      }
+    final generation = resultGeneration;
+    final page = await getGalleryPage(prevGid: prevGid, nextGid: nextGid, seek: seek);
+    if (!acceptsResultGeneration(generation)) {
       return null;
     }
+    return (page, await postHandleNewGalleries(page.galleries, cleanDuplicate: cleanDuplicate));
   }
 
   Future<GalleryPageInfo> getGalleryPage({String? prevGid, String? nextGid, DateTime? seek}) async {
+    final generation = resultGeneration;
     await state.searchConfigInitCompleter.future;
+    if (!acceptsResultGeneration(generation)) {
+      throw StateError('Gallery query was replaced');
+    }
     return getGalleryPageForConfig(state.searchConfig, prevGid: prevGid, nextGid: nextGid, seek: seek);
   }
 
@@ -641,13 +623,13 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
   }
 
   Future<List<Gallery>> postHandleNewGalleries(List<Gallery> galleries, {bool cleanDuplicate = true}) async {
-    if (cleanDuplicate) {
-      _cleanDuplicateGallery(galleries);
+    final generation = resultGeneration;
+    final rows = cleanDuplicate ? distinctPageGalleries(galleries) : galleries;
+    await translateGalleryTagsIfNeeded(rows);
+    final filteredGalleries = await _filterByBlockingRules(rows);
+    if (acceptsResultGeneration(generation)) {
+      preloadGalleryCoversIfEnabled(rows);
     }
-
-    await translateGalleryTagsIfNeeded(galleries);
-    final filteredGalleries = await _filterByBlockingRules(galleries);
-    preloadGalleryCoversIfEnabled(galleries);
     return filteredGalleries;
   }
 
@@ -660,14 +642,40 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
     }
   }
 
-  /// deal with the first and last page
-  void _cleanDuplicateGallery(List<Gallery> newGalleries) {
-    newGalleries.removeWhere((newGallery) => state.galleries.firstWhereOrNull((e) => e.galleryUrl == newGallery.galleryUrl) != null);
+  /// Only the desktop gallery search also coalesces repeats inside one response.
+  @protected
+  bool get deduplicateWithinPage => false;
+
+  /// Preserve the source page for cursor and selection bookkeeping.
+  @protected
+  List<Gallery> distinctPageGalleries(List<Gallery> incoming) {
+    final withinPage = deduplicateWithinPage;
+    final loaded = state.galleries;
+    if (incoming.isEmpty || (loaded.isEmpty && !withinPage)) {
+      return incoming;
+    }
+    final addresses = HashSet<GalleryUrl>(
+      equals: (a, b) => a.isEH == b.isEH && a.gid == b.gid && a.token == b.token,
+      hashCode: (url) => Object.hash(url.isEH, url.gid, url.token),
+    );
+    if (loaded.length <= incoming.length) {
+      addresses.addAll(loaded.map((row) => row.galleryUrl));
+      return incoming.where((row) => withinPage ? addresses.add(row.galleryUrl) : !addresses.contains(row.galleryUrl)).toList();
+    }
+
+    // Keep only the new page's candidates when the loaded range is long.
+    addresses.addAll(incoming.map((row) => row.galleryUrl));
+    for (final row in loaded) {
+      if (addresses.remove(row.galleryUrl) && addresses.isEmpty) {
+        return [];
+      }
+    }
+    return incoming.where((row) => withinPage ? addresses.remove(row.galleryUrl) : addresses.contains(row.galleryUrl)).toList();
   }
 
   Future<List<Gallery>> _filterByBlockingRules(List<Gallery> newGalleries) async {
     if (newGalleries.isEmpty) {
-      return newGalleries;
+      return [];
     }
 
     // if all galleries are filtered, we keep the first one to indicate it
@@ -680,9 +688,6 @@ abstract class BasePageLogic extends GetxController with Scroll2TopLogicMixin {
   }
 
   @protected
-  Future<void> translateGalleryTagsIfNeeded(List<Gallery> galleries) async {
-    await Future.wait(galleries.map((gallery) {
-      return tagTranslationService.translateTagsIfNeeded(gallery.tags);
-    }).toList());
-  }
+  Future<void> translateGalleryTagsIfNeeded(List<Gallery> galleries) =>
+      tagTranslationService.translateTagsInBatchIfNeeded(galleries.map((gallery) => gallery.tags));
 }

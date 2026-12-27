@@ -1,5 +1,3 @@
-import 'dart:io' as io;
-
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -10,20 +8,20 @@ import 'package:jhentai/src/extension/widget_extension.dart';
 import 'package:jhentai/src/service/local_gallery_service.dart';
 import 'package:jhentai/src/setting/download_setting.dart';
 import 'package:jhentai/src/setting/user_setting.dart';
-import 'package:jhentai/src/utils/file_util.dart';
 import 'package:jhentai/src/utils/toast_util.dart';
 import 'package:jhentai/src/widget/eh_wheel_speed_controller.dart';
 import 'package:jhentai/src/widget/loading_state_indicator.dart';
-import 'package:path/path.dart';
 
 import '../../../routes/routes.dart';
 import '../../../service/archive_download_service.dart';
+import '../../../service/gallery_download/download_directory_migration.dart';
 import '../../../service/gallery_download/gallery_download_service.dart';
 import '../../../service/gallery_download/mac_download_notification_service.dart';
 import '../../../service/log.dart';
 import '../../../utils/permission_util.dart';
 import '../../../utils/route_util.dart';
 import '../../../widget/eh_download_dialog.dart';
+import '../setting_controls.dart';
 import 'macos_download_preferences.dart';
 
 class SettingDownloadPage extends StatefulWidget {
@@ -33,7 +31,7 @@ class SettingDownloadPage extends StatefulWidget {
   State<SettingDownloadPage> createState() => _SettingDownloadPageState();
 }
 
-class _SettingDownloadPageState extends State<SettingDownloadPage> {
+class _SettingDownloadPageState extends State<SettingDownloadPage> with SafeSetStateMixin {
   LoadingState changeDownloadPathState = LoadingState.idle;
 
   final ScrollController scrollController = ScrollController();
@@ -54,32 +52,71 @@ class _SettingDownloadPageState extends State<SettingDownloadPage> {
           child: ListView(
             controller: scrollController,
             padding: const EdgeInsets.only(top: 16),
-            children: [
-              _buildDownloadPath(),
-              if (!GetPlatform.isIOS) _buildResetDownloadPath(),
-              _buildExtraGalleryScanPath(),
-              if (GetPlatform.isDesktop) _buildSingleImageSavePath(),
-              _buildDownloadOriginalImage(),
-              if (UIConfig.isMacOS) const MacGalleryGroupPreference() else _buildDefaultGalleryGroup(context),
-              _buildPrioritizeRecentGalleryGroups(),
-              _buildDefaultArchiveGroup(context),
-              _buildArchiveBotSettings(),
-              if (UIConfig.isMacOS) const MacActiveGalleryLimitPreference(),
-              _buildDownloadConcurrency(),
-              if (UIConfig.isMacOS && MacDownloadNotificationService.isSupported) const MacDownloadNotificationsPreference(),
-              _buildSpeedLimit(context),
-              _buildDownloadAllGalleriesOfSamePriority(),
-              _buildUseJH2UpdateGallery(),
-              _buildArchiveDownloadIsolateCount(),
-              _buildManageArchiveDownloadConcurrency(),
-              _buildDeleteArchiveFileAfterDownload(),
-              _buildRestore(),
-              _buildRestoreTasksAutomatically(),
-            ],
+            children: _tiles(),
           ).withListTileTheme(context),
         ),
       ),
     );
+  }
+
+  List<Widget> _tiles() {
+    final settings = downloadSetting;
+    return [
+      _buildDownloadPath(),
+      if (!GetPlatform.isIOS) _buildResetDownloadPath(),
+      _buildExtraGalleryScanPath(),
+      if (GetPlatform.isDesktop) _buildSingleImageSavePath(),
+      settingSwitch(
+        'downloadOriginalImageByDefault',
+        settings.downloadOriginalImageByDefault,
+        (value) {
+          if (!userSetting.hasLoggedIn()) {
+            toast('needLoginToOperate'.tr);
+            return;
+          }
+          settings.saveDownloadOriginalImageByDefault(value);
+        },
+        hint: UIConfig.isMacOS ? 'originalImageQuotaHint'.tr : null,
+      ),
+      if (UIConfig.isMacOS)
+        const MacGalleryGroupPreference()
+      else
+        _group('defaultGalleryGroup', settings.defaultGalleryGroup, () => galleryDownloadService.allGroups, settings.saveDefaultGalleryGroup),
+      settingSwitch('prioritizeRecentGalleryGroups', settings.prioritizeRecentGalleryGroups, settings.savePrioritizeRecentGalleryGroups,
+          hint: UIConfig.isMacOS ? 'recentGalleryGroupOrderHint'.tr : null),
+      _group('defaultArchiveGroup', settings.defaultArchiveGroup, () => archiveDownloadService.allGroups, settings.saveDefaultArchiveGroup),
+      ListTile(
+        title: Text('archiveBotSettings'.tr),
+        subtitle: Text('archiveBotSettingsHint'.tr),
+        trailing: const Icon(Icons.keyboard_arrow_right),
+        onTap: () => toRoute(Routes.archiveBotSettings),
+      ),
+      if (UIConfig.isMacOS) const MacActiveGalleryLimitPreference(),
+      settingDropdown('downloadTaskConcurrency', settings.downloadTaskConcurrency.value,
+          _choices(const [2, 4, 6, 8, 10], settings.downloadTaskConcurrency.value), settings.saveDownloadTaskConcurrency),
+      if (UIConfig.isMacOS && MacDownloadNotificationService.isSupported) const MacDownloadNotificationsPreference(),
+      _speedLimit(settings),
+      settingSwitch('downloadAllGalleriesOfSamePriority', settings.downloadAllGalleriesOfSamePriority, settings.saveDownloadAllGalleriesOfSamePriority,
+          hint: '${'downloadAllGalleriesOfSamePriorityHint'.tr} | ${'needRestart'.tr}'),
+      settingSwitch('useJH2UpdateGallery', settings.useJH2UpdateGallery, settings.saveUseJH2UpdateGallery),
+      settingDropdown(
+        'archiveDownloadIsolateCount',
+        settings.archiveDownloadIsolateCount.value,
+        [for (int i = 1; i <= DownloadSetting.maxArchiveIsolates; i++) i],
+        settings.saveArchiveDownloadIsolateCount,
+        hint: 'archiveDownloadIsolateCountHint'.tr,
+      ),
+      settingSwitch('manageArchiveDownloadConcurrency', settings.manageArchiveDownloadConcurrency, settings.saveManageArchiveDownloadConcurrency,
+          hint: 'manageArchiveDownloadConcurrencyHint'.tr),
+      settingSwitch('deleteArchiveFileAfterDownload', settings.deleteArchiveFileAfterDownload, settings.saveDeleteArchiveFileAfterDownload),
+      ListTile(
+        title: Text('restoreDownloadTasks'.tr),
+        subtitle: Text('restoreDownloadTasksHint'.tr),
+        onTap: _restore,
+      ),
+      settingSwitch('restoreTasksAutomatically', settings.restoreTasksAutomatically, settings.saveRestoreTasksAutomatically,
+          hint: 'restoreTasksAutomaticallyHint'.tr),
+    ];
   }
 
   Widget _buildDownloadPath() {
@@ -122,321 +159,115 @@ class _SettingDownloadPageState extends State<SettingDownloadPage> {
     );
   }
 
-  Widget _buildDownloadOriginalImage() {
-    return SwitchListTile(
-      title: Text('downloadOriginalImageByDefault'.tr),
-      subtitle: UIConfig.isMacOS ? Text('originalImageQuotaHint'.tr) : null,
-      value: downloadSetting.downloadOriginalImageByDefault.value,
-      onChanged: (value) {
-        if (!userSetting.hasLoggedIn()) {
-          toast('needLoginToOperate'.tr);
-          return;
-        }
-        downloadSetting.saveDownloadOriginalImageByDefault(value);
-      },
-    );
-  }
-
-  Widget _buildDefaultGalleryGroup(BuildContext context) {
-    return ListTile(
-      title: Text('defaultGalleryGroup'.tr),
-      subtitle: Text('longPress2Reset'.tr),
-      trailing: Text(downloadSetting.defaultGalleryGroup.value ?? '', style: UIConfig.settingPageListTileTrailingTextStyle(context)),
-      onTap: () async {
-        ({String group, bool downloadOriginalImage})? result = await showDialog(
-          context: context,
-          builder: (_) => EHDownloadDialog(
-            title: 'chooseGroup'.tr,
-            currentGroup: downloadSetting.defaultGalleryGroup.value,
-            candidates: galleryDownloadService.allGroups,
-          ),
-        );
-
-        if (result != null) {
-          downloadSetting.saveDefaultGalleryGroup(result.group);
-        }
-      },
-      onLongPress: () {
-        downloadSetting.saveDefaultGalleryGroup(null);
-      },
-    ).marginOnly(right: 12);
-  }
-
-  Widget _buildDefaultArchiveGroup(BuildContext context) {
-    return ListTile(
-        title: Text('defaultArchiveGroup'.tr),
+  Widget _group(String title, RxnString group, ValueGetter<List<String>> candidates, ValueChanged<String?> save) {
+    final current = group.value;
+    return LayoutBuilder(builder: (context, constraints) {
+      return ListTile(
+        title: Text(title.tr),
         subtitle: Text('longPress2Reset'.tr),
-        trailing: Text(downloadSetting.defaultArchiveGroup.value ?? '', style: UIConfig.settingPageListTileTrailingTextStyle(context)),
+        trailing: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: constraints.maxWidth * 0.4),
+          child: Text(current ?? '', style: UIConfig.settingPageListTileTrailingTextStyle(context), maxLines: 1, overflow: TextOverflow.ellipsis),
+        ),
         onTap: () async {
-          ({String group, bool downloadOriginalImage})? result = await showDialog(
+          final result = await showDialog<({String group, bool downloadOriginalImage})>(
             context: context,
-            builder: (_) => EHDownloadDialog(
-              title: 'chooseGroup'.tr,
-              currentGroup: downloadSetting.defaultArchiveGroup.value,
-              candidates: archiveDownloadService.allGroups,
-            ),
+            builder: (_) => EHDownloadDialog(title: 'chooseGroup'.tr, currentGroup: group.value, candidates: candidates()),
           );
-
           if (result != null) {
-            downloadSetting.saveDefaultArchiveGroup(result.group);
+            save(result.group);
           }
         },
-        onLongPress: () {
-          downloadSetting.saveDefaultArchiveGroup(null);
-        }).marginOnly(right: 12);
+        onLongPress: () => save(null),
+      );
+    }).marginOnly(right: 12);
   }
 
-  Widget _buildPrioritizeRecentGalleryGroups() {
-    return SwitchListTile(
-      title: Text('prioritizeRecentGalleryGroups'.tr),
-      subtitle: UIConfig.isMacOS ? Text('recentGalleryGroupOrderHint'.tr) : null,
-      value: downloadSetting.prioritizeRecentGalleryGroups.value,
-      onChanged: downloadSetting.savePrioritizeRecentGalleryGroups,
-    );
-  }
+  // Old configs can contain positive values outside the current presets.
+  List<T> _choices<T>(List<T> presets, T current) => presets.contains(current) ? presets : [...presets, current];
 
-  Widget _buildDownloadConcurrency() {
-    return ListTile(
-      title: Text('downloadTaskConcurrency'.tr),
-      trailing: DropdownButton<int>(
-        value: downloadSetting.downloadTaskConcurrency.value,
-        elevation: 4,
-        onChanged: (int? newValue) => downloadSetting.saveDownloadTaskConcurrency(newValue!),
-        items: const [
-          DropdownMenuItem(child: Text('2'), value: 2),
-          DropdownMenuItem(child: Text('4'), value: 4),
-          DropdownMenuItem(child: Text('6'), value: 6),
-          DropdownMenuItem(child: Text('8'), value: 8),
-          DropdownMenuItem(child: Text('10'), value: 10),
-        ],
-      ),
-    );
-  }
+  Widget _speedLimit(DownloadSetting settings) {
+    final maximum = settings.maximum.value;
+    final interval = settings.period.value;
+    final counts = _choices(const [1, 2, 3, 5, 10, 99], maximum);
+    final periods = _choices(const [Duration(seconds: 1), Duration(seconds: 2), Duration(seconds: 3)], interval);
+    String label(Duration value) => value.inMilliseconds % 1000 == 0 ? '${value.inSeconds}s' : '${value.inMilliseconds}ms';
+    final longValues = maximum.toString().length > 5 || label(interval).length > 6;
 
-  Widget _buildArchiveBotSettings() {
-    return ListTile(
-      title: Text('archiveBotSettings'.tr),
-      subtitle: Text('archiveBotSettingsHint'.tr),
-      trailing: const Icon(Icons.keyboard_arrow_right),
-      onTap: () => toRoute(Routes.archiveBotSettings),
-    );
-  }
-
-  Widget _buildSpeedLimit(BuildContext context) {
-    return ListTile(
-      title: Text('speedLimit'.tr),
-      subtitle: Text('speedLimitHint'.tr),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        mainAxisAlignment: MainAxisAlignment.end,
+    return settingControl(
+      'speedLimit',
+      (context, stacked) => Wrap(
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 8,
         children: [
           DropdownButton<int>(
-            value: downloadSetting.maximum.value,
+            value: maximum,
+            isExpanded: longValues,
+            itemHeight: longValues ? null : kMinInteractiveDimension,
             elevation: 4,
             alignment: AlignmentDirectional.bottomEnd,
-            onChanged: (int? newValue) {
-              downloadSetting.saveMaximum(newValue!);
+            onChanged: (next) {
+              if (next != null) {
+                settings.saveMaximum(next);
+              }
             },
-            items: const [
-              DropdownMenuItem(child: Text('1'), value: 1),
-              DropdownMenuItem(child: Text('2'), value: 2),
-              DropdownMenuItem(child: Text('3'), value: 3),
-              DropdownMenuItem(child: Text('5'), value: 5),
-              DropdownMenuItem(child: Text('10'), value: 10),
-              DropdownMenuItem(child: Text('99'), value: 99),
-            ],
+            items: [for (final count in counts) DropdownMenuItem(value: count, child: Text('$count'))],
           ),
-          Text('${'images'.tr} ${'per'.tr}', style: UIConfig.settingPageListTileTrailingTextStyle(context)).marginSymmetric(horizontal: 8),
+          Text('${'images'.tr} ${'per'.tr}', style: UIConfig.settingPageListTileTrailingTextStyle(context)),
           DropdownButton<Duration>(
-            value: downloadSetting.period.value,
+            value: interval,
+            isExpanded: longValues,
+            itemHeight: longValues ? null : kMinInteractiveDimension,
             elevation: 4,
             alignment: AlignmentDirectional.bottomEnd,
-            onChanged: (Duration? newValue) => downloadSetting.savePeriod(newValue!),
-            items: const [
-              DropdownMenuItem(child: Text('1s'), value: Duration(seconds: 1)),
-              DropdownMenuItem(child: Text('2s'), value: Duration(seconds: 2)),
-              DropdownMenuItem(child: Text('3s'), value: Duration(seconds: 3)),
-            ],
+            onChanged: (next) {
+              if (next != null) {
+                settings.savePeriod(next);
+              }
+            },
+            items: [for (final period in periods) DropdownMenuItem(value: period, child: Text(label(period)))],
           ),
         ],
       ),
+      hint: 'speedLimitHint'.tr,
+      inlineWidth: longValues ? double.infinity : 560,
     );
   }
 
-  Widget _buildDownloadAllGalleriesOfSamePriority() {
-    return SwitchListTile(
-      title: Text('downloadAllGalleriesOfSamePriority'.tr),
-      subtitle: Text('${'downloadAllGalleriesOfSamePriorityHint'.tr} | ${'needRestart'.tr}'),
-      value: downloadSetting.downloadAllGalleriesOfSamePriority.value,
-      onChanged: downloadSetting.saveDownloadAllGalleriesOfSamePriority,
-    );
-  }
-
-  Widget _buildUseJH2UpdateGallery() {
-    return SwitchListTile(
-      title: Text('useJH2UpdateGallery'.tr),
-      value: downloadSetting.useJH2UpdateGallery.value,
-      onChanged: downloadSetting.saveUseJH2UpdateGallery,
-    );
-  }
-
-  Widget _buildArchiveDownloadIsolateCount() {
-    return ListTile(
-      title: Text('archiveDownloadIsolateCount'.tr),
-      subtitle: Text('archiveDownloadIsolateCountHint'.tr),
-      trailing: DropdownButton<int>(
-        value: downloadSetting.archiveDownloadIsolateCount.value,
-        elevation: 4,
-        onChanged: (int? newValue) => downloadSetting.saveArchiveDownloadIsolateCount(newValue!),
-        items: const [
-          DropdownMenuItem(child: Text('1'), value: 1),
-          DropdownMenuItem(child: Text('2'), value: 2),
-          DropdownMenuItem(child: Text('3'), value: 3),
-          DropdownMenuItem(child: Text('4'), value: 4),
-          DropdownMenuItem(child: Text('5'), value: 5),
-          DropdownMenuItem(child: Text('6'), value: 6),
-          DropdownMenuItem(child: Text('7'), value: 7),
-          DropdownMenuItem(child: Text('8'), value: 8),
-          DropdownMenuItem(child: Text('9'), value: 9),
-          DropdownMenuItem(child: Text('10'), value: 10),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildManageArchiveDownloadConcurrency() {
-    return SwitchListTile(
-      title: Text('manageArchiveDownloadConcurrency'.tr),
-      subtitle: Text('manageArchiveDownloadConcurrencyHint'.tr),
-      value: downloadSetting.manageArchiveDownloadConcurrency.value,
-      onChanged: downloadSetting.saveManageArchiveDownloadConcurrency,
-    );
-  }
-
-  Widget _buildDeleteArchiveFileAfterDownload() {
-    return SwitchListTile(
-      title: Text('deleteArchiveFileAfterDownload'.tr),
-      value: downloadSetting.deleteArchiveFileAfterDownload.value,
-      onChanged: downloadSetting.saveDeleteArchiveFileAfterDownload,
-    );
-  }
-
-  Widget _buildRestore() {
-    return ListTile(
-      title: Text('restoreDownloadTasks'.tr),
-      subtitle: Text('restoreDownloadTasksHint'.tr),
-      onTap: _restore,
-    );
-  }
-
-  Widget _buildRestoreTasksAutomatically() {
-    return SwitchListTile(
-      title: Text('restoreTasksAutomatically'.tr),
-      subtitle: Text('restoreTasksAutomaticallyHint'.tr),
-      value: downloadSetting.restoreTasksAutomatically.value,
-      onChanged: downloadSetting.saveRestoreTasksAutomatically,
-    );
-  }
-
-  Future<void> _handleChangeDownloadPath({String? newDownloadPath}) async {
-    if (changeDownloadPathState == LoadingState.loading) {
+  Future<void> _handleChangeDownloadPath({bool reset = false}) async {
+    if (GetPlatform.isIOS || changeDownloadPathState == LoadingState.loading) {
       return;
     }
-
-    if (GetPlatform.isIOS) {
-      return;
-    }
-
-    await requestStoragePermission();
-
-    String oldDownloadPath = downloadSetting.downloadPath.value;
-
-    /// choose new download path
-    try {
-      newDownloadPath ??= await FilePicker.platform.getDirectoryPath();
-    } on Exception catch (e) {
-      log.error('Pick download path failed', e);
-    }
-
-    if (!mounted || newDownloadPath == null || newDownloadPath == oldDownloadPath) {
-      return;
-    }
-    final String selectedPath = newDownloadPath;
-
-    /// check permission
-    if (!checkPermissionForPath(newDownloadPath)) {
-      toast('invalidPath'.tr, isShort: false);
-      return;
-    }
-
+    final migration = DownloadDirectoryMigration();
     setState(() => changeDownloadPathState = LoadingState.loading);
-
     try {
-      await galleryDownloadService.runWithGalleryDownloadPathChange(() async {
-        await Future.wait([
-          galleryDownloadService.pauseAllDownloadGallery(),
-          archiveDownloadService.pauseAllDownloadArchive(),
-        ]);
-
-        try {
-          await _copyOldFiles(oldDownloadPath, selectedPath);
-        } on Exception catch (e) {
-          log.error('Copy files failed!', e);
-          log.uploadError(e, extraInfos: {'oldDownloadPath': oldDownloadPath, 'newDownloadPath': newDownloadPath});
-          toast('internalError'.tr);
-        }
-
-        await downloadSetting.saveDownloadPath(selectedPath);
-
-        /// to be compatible with the previous version, update the database.
-        await galleryDownloadService.updateImagePathAfterDownloadPathChanged();
-      });
-
+      await requestStoragePermission();
+      if (!mounted) {
+        return;
+      }
+      final selected = reset ? downloadSetting.defaultDownloadPath : await FilePicker.platform.getDirectoryPath();
+      if (!mounted || selected == null || selected == downloadSetting.downloadPath.value) {
+        return;
+      }
+      var refreshed = await migration.change(selected, reset: reset);
       try {
         await localGalleryService.refreshLocalGalleries();
-      } catch (e, stack) {
-        log.error('Failed to refresh local galleries after changing the download path', e, stack);
+      } catch (error, stack) {
+        log.error('Failed to refresh local galleries after changing the download path', error, stack);
+        refreshed = false;
+      }
+      if (!refreshed) {
         toast('refreshGalleryFailed'.tr);
       }
-    } on Exception catch (e) {
-      log.error('_handleChangeDownloadPath failed!', e);
-      log.uploadError(e);
-      toast('internalError'.tr);
+    } catch (error, stack) {
+      log.error('Could not change download directory', error, stack);
+      toast('operationFailed'.tr);
     } finally {
       setStateSafely(() => changeDownloadPathState = LoadingState.idle);
     }
   }
 
-  Future<void> _handleResetDownloadPath() {
-    return _handleChangeDownloadPath(newDownloadPath: downloadSetting.defaultDownloadPath);
-  }
-
-  Future<void> _copyOldFiles(String oldDownloadPath, String newDownloadPath) async {
-    io.Directory oldDownloadDir = io.Directory(oldDownloadPath);
-    List<io.FileSystemEntity> oldEntities = oldDownloadDir.listSync(recursive: true);
-    List<io.Directory> oldDirs = oldEntities.whereType<io.Directory>().toList();
-    List<io.File> oldFiles = oldEntities.whereType<io.File>().toList();
-
-    List<Future> futures = [];
-
-    /// copy directories first
-    for (io.Directory oldDir in oldDirs) {
-      if (FileUtil.isJHenTaiGalleryDirectory(oldDir)) {
-        io.Directory newDir = io.Directory(join(newDownloadPath, relative(oldDir.path, from: oldDownloadPath)));
-        futures.add(newDir.create(recursive: true));
-      }
-    }
-    await Future.wait(futures);
-    futures.clear();
-
-    /// then copy files
-    for (io.File oldFile in oldFiles) {
-      if (FileUtil.isJHenTaiFile(oldFile)) {
-        futures.add(oldFile.copy(join(newDownloadPath, relative(oldFile.path, from: oldDownloadPath))));
-      }
-    }
-    await Future.wait(futures);
-  }
+  Future<void> _handleResetDownloadPath() => _handleChangeDownloadPath(reset: true);
 
   Future<void> _handleChangeSingleImageSavePath() async {
     if (GetPlatform.isMacOS) {

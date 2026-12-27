@@ -4,17 +4,20 @@ import 'dart:io';
 import 'package:get/get.dart';
 import 'package:jhentai/src/extension/list_extension.dart';
 import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
+import 'package:jhentai/src/utils/darwin_file.dart';
 import 'package:jhentai/src/utils/file_util.dart';
 import 'package:path/path.dart';
 
+import '../enum/loading_state.dart';
 import '../model/gallery_image.dart';
 import '../pages/download/grid/mixin/grid_download_page_service_mixin.dart';
 import '../setting/download_setting.dart';
 import 'jh_service.dart';
 import 'path_service.dart';
 import 'log.dart';
-import '../widget/loading_state_indicator.dart';
 import 'archive_download_service.dart';
+
+part 'local_gallery_files.dart';
 
 /// Load galleries in download directory but is not downloaded by JHenTai
 LocalGalleryService localGalleryService = LocalGalleryService();
@@ -24,6 +27,7 @@ class LocalGalleryService extends GetxController with GridBasePageServiceMixin, 
 
   LoadingState loadingState = LoadingState.idle;
   Future<void>? _refreshInProgress;
+  Future<void>? _deletion;
 
   List<LocalGallery> allGalleries = [];
   Map<String, List<LocalGallery>> path2GalleryDir = {};
@@ -44,6 +48,10 @@ class LocalGalleryService extends GetxController with GridBasePageServiceMixin, 
   Future<void> doAfterBeanReady() async {}
 
   Future<void> refreshLocalGalleries() {
+    final deletion = _deletion;
+    if (deletion != null) {
+      return deletion.then((_) => refreshLocalGalleries());
+    }
     final pending = _refreshInProgress;
     if (pending != null) {
       return pending;
@@ -75,52 +83,94 @@ class LocalGalleryService extends GetxController with GridBasePageServiceMixin, 
     });
   }
 
-  List<GalleryImage> getGalleryImages(LocalGallery gallery) {
-    List<File> imageFiles = Directory(gallery.path).listSync().whereType<File>().where((image) => FileUtil.isImageExtension(image.path)).toList()
-      ..sort(FileUtil.naturalCompareFile);
-
-    return imageFiles
-        .map(
-          (file) => GalleryImage(
-            url: '',
-            path: relative(file.path, from: pathService.getVisibleDir().path),
-            downloadStatus: DownloadStatus.downloaded,
-          ),
-        )
-        .toList();
+  bool canReadGallery(LocalGallery gallery) {
+    try {
+      final source = gallery._directory;
+      if (source != null) {
+        return source.isCurrent();
+      }
+      // Standalone reader entries have no scan identity and can never authorize deletion.
+      final path = normalize(gallery.path);
+      return _validRoot(gallery.path) &&
+          dirname(path) != path &&
+          !FileUtil.hasLinkedParent(path) &&
+          _isLocalDirectory(path) &&
+          !_isDownloadStaging(path);
+    } on FileSystemException {
+      return false;
+    }
   }
 
-  void deleteGallery(LocalGallery gallery, String parentPath) {
-    log.info('Delete local gallery: ${gallery.title}');
+  List<GalleryImage> getGalleryImages(LocalGallery gallery) {
+    if (!canReadGallery(gallery)) {
+      return [];
+    }
+    try {
+      final compare = FileUtil.cachedNaturalComparator(basenameWithoutExtension);
+      final files = Directory(gallery.path).listSync(followLinks: false).whereType<File>().where((file) => FileUtil.isImageExtension(file.path)).toList()
+        ..sort((a, b) => compare(a.path, b.path));
+      return files.map(_image).toList();
+    } on FileSystemException catch (error, stack) {
+      log.error('Failed to read local gallery', error, stack);
+      return [];
+    }
+  }
 
-    Directory dir = Directory(gallery.path);
-
-    List<File> allFiles = dir.listSync().whereType<File>().toList();
-    List<File> imageFiles = dir.listSync().whereType<File>().where((image) => FileUtil.isImageExtension(image.path)).toList();
-    if (allFiles.length == imageFiles.length) {
-      dir.delete(recursive: true).catchError((e) {
-        log.error('Delete local gallery error!', e);
-        log.uploadError(e);
-      });
-    } else {
-      for (File file in imageFiles) {
-        file.delete().catchError((e) {
-          log.error('Delete local gallery error!', e);
-          log.uploadError(e);
-        });
-      }
+  Future<bool> deleteGallery(LocalGallery gallery, String parentPath) async {
+    final directory = gallery._directory;
+    final siblings = path2GalleryDir[parentPath];
+    if (loadingState != LoadingState.success || _deletion != null || directory == null || directory.parentPath != parentPath ||
+        siblings == null || !siblings.contains(gallery)) {
+      return false;
     }
 
-    allGalleries.removeWhere((g) => g.title == gallery.title);
-    path2GalleryDir[parentPath]?.removeWhere((g) => g.title == gallery.title);
+    final done = Completer<void>();
+    _deletion = done.future;
+    try {
+      await directory.deleteImages();
+      allGalleries.remove(gallery);
+      siblings.remove(gallery);
+      if (siblings.isEmpty) {
+        path2GalleryDir.remove(parentPath);
+      }
+      // Prune only the now-empty navigation groups. Never remove a directory from disk.
+      var group = parentPath;
+      while (group != rootPath && !path2GalleryDir.containsKey(group) && !path2SubDir.containsKey(group)) {
+        final parent = group == directory.root.path ? rootPath : dirname(group);
+        final groups = path2SubDir[parent];
+        if (groups == null || !groups.remove(group) || groups.isNotEmpty) {
+          break;
+        }
+        path2SubDir.remove(parent);
+        group = parent;
+      }
+      update([galleryCountChangedId]);
+      return true;
+    } catch (error, stack) {
+      log.error('Failed to delete local gallery images', error, stack);
+    } finally {
+      _deletion = null;
+      done.complete();
+    }
 
-    update([galleryCountChangedId]);
+    // A failure may have occurred after removing the cover or some pages.
+    await refreshLocalGalleries();
+    return false;
   }
 
   Future<void> _loadGalleriesFromDisk() async {
     try {
       final compareDirectoryPaths = FileUtil.cachedNaturalComparator(basenameWithoutExtension);
-      await Future.wait(downloadSetting.extraGalleryScanPath.map((path) => _parseDirectory(Directory(path), true, compareDirectoryPaths)));
+      final pending = await _scanRoots();
+      // Prefer the parent hierarchy. A child explicitly granted access can
+      // still be scanned on its own if its parent could not be enumerated.
+      while (pending.isNotEmpty) {
+        final roots = pending.values.where((root) => !pending.keys.any((other) => isWithin(other, root.resolved))).toList();
+        for (final root in roots) {
+          pending.remove(root.resolved);
+        }
+        await Future.wait(roots.map((root) => _parseDirectory(Directory(root.path), root, compareDirectoryPaths, pending)));
+      }
     } finally {
       final compareTitles = FileUtil.cachedNaturalComparator();
       int compareGalleries(LocalGallery a, LocalGallery b) => compareTitles(a.title, b.title);
@@ -132,11 +182,17 @@ class LocalGalleryService extends GetxController with GridBasePageServiceMixin, 
     }
   }
 
-  Future<LocalGalleryParseResult> _parseDirectory(Directory directory, bool isRootDir, Comparator<String> compareDirectoryPaths) async {
+  Future<LocalGalleryParseResult> _parseDirectory(
+    Directory directory,
+    _ScanRoot root,
+    Comparator<String> compareDirectoryPaths,
+    Map<String, _ScanRoot> pending,
+  ) async {
     final result = LocalGalleryParseResult();
     final children = <Future<void>>[];
     AsyncError? childFailure;
     File? cover;
+    _LocalDirectory? scanned;
     bool reportedIoError = false;
 
     void reportIoError(Object error, StackTrace stackTrace) {
@@ -149,7 +205,7 @@ class LocalGalleryService extends GetxController with GridBasePageServiceMixin, 
 
     Future<void> scanChild(Directory child) async {
       try {
-        final parsed = await _parseDirectory(child, false, compareDirectoryPaths);
+        final parsed = await _parseDirectory(child, root, compareDirectoryPaths, pending);
         if (parsed.isLegalGalleryDir || parsed.isLegalNestedGalleryDir) {
           result.isLegalNestedGalleryDir = true;
         }
@@ -160,17 +216,28 @@ class LocalGalleryService extends GetxController with GridBasePageServiceMixin, 
     }
 
     try {
-      if (!await directory.exists() ||
-          await File(join(directory.path, GalleryDownloadService.metadataFileName)).exists() ||
-          await File(join(directory.path, ArchiveDownloadService.metadataFileName)).exists()) {
+      if (_isDownloadStaging(directory.path)) {
         return result;
       }
-
-      final entries = directory.list().handleError(reportIoError, test: (error) => error is FileSystemException);
+      // This snapshot also checks the directory type without following a link.
+      scanned = _LocalDirectory(root, directory.path);
+      for (final marker in _downloadMarkers) {
+        if (await FileSystemEntity.type(join(directory.path, marker), followLinks: false) != FileSystemEntityType.notFound) {
+          if (pending.isNotEmpty) {
+            final managed = _resolvedPath(root, directory.path);
+            pending.removeWhere((path, _) => path == managed || isWithin(managed, path));
+          }
+          return result;
+        }
+      }
+      if (pending.isNotEmpty) {
+        pending.remove(scanned.resolved);
+      }
+      final entries = directory.list(followLinks: false).handleError(reportIoError, test: (error) => error is FileSystemException);
       await for (final entity in entries) {
-        if (entity is Directory) {
+        if (entity is Directory && dirname(entity.path) == directory.path) {
           children.add(scanChild(entity));
-        } else if (cover == null && entity is File && FileUtil.isImageExtension(entity.path)) {
+        } else if (cover == null && entity is File && FileUtil.isImageExtension(entity.path) && dirname(entity.path) == directory.path) {
           cover = entity;
         }
       }
@@ -185,10 +252,15 @@ class LocalGalleryService extends GetxController with GridBasePageServiceMixin, 
       Error.throwWithStackTrace(failure.error, failure.stackTrace);
     }
 
-    final parentPath = isRootDir ? rootPath : directory.parent.path;
+    if (scanned == null || _isDownloadStaging(directory.path)) {
+      return result;
+    }
+    final parentPath = scanned.parentPath;
     if (cover != null) {
       result.isLegalGalleryDir = true;
-      _initGalleryInfoInMemory(directory, cover, parentPath);
+      final gallery = LocalGallery._scanned(scanned, _image(cover));
+      allGalleries.add(gallery);
+      (path2GalleryDir[parentPath] ??= []).add(gallery);
     }
     if (result.isLegalNestedGalleryDir) {
       final subDirectories = path2SubDir[parentPath] ??= [];
@@ -199,28 +271,26 @@ class LocalGalleryService extends GetxController with GridBasePageServiceMixin, 
     return result;
   }
 
-  void _initGalleryInfoInMemory(Directory galleryDir, File coverImage, String parentPath) {
-    LocalGallery gallery = LocalGallery(
-      title: basename(galleryDir.path),
-      path: galleryDir.path,
-      cover: GalleryImage(
+  GalleryImage _image(File file) => GalleryImage(
         url: '',
-        path: relative(coverImage.path, from: pathService.getVisibleDir().path),
+        path: relative(file.path, from: pathService.getVisibleDir().path),
         downloadStatus: DownloadStatus.downloaded,
-      ),
-    );
-
-    allGalleries.add(gallery);
-    (path2GalleryDir[parentPath] ??= []).add(gallery);
-  }
+      );
 }
 
 class LocalGallery {
-  String title;
-  String path;
-  GalleryImage cover;
+  final String title;
+  final String path;
+  final GalleryImage cover;
 
-  LocalGallery({required this.title, required this.path, required this.cover});
+  final _LocalDirectory? _directory;
+
+  LocalGallery({required this.title, required this.path, required this.cover}) : _directory = null;
+
+  LocalGallery._scanned(_LocalDirectory directory, this.cover)
+      : title = basename(directory.path),
+        path = directory.path,
+        _directory = directory;
 }
 
 class LocalGalleryParseResult {

@@ -15,16 +15,42 @@ String tagMap2TagString(Map<String, List<GalleryTag>> tagMap) {
   return tagMap.values.flattened.map((galleryTag) => galleryTag.tagData).map((tagData) => '${tagData.namespace}:${tagData.key}').join(',');
 }
 
-List<TagData> tagDataString2TagDataList(String tagDataString) {
+// Bound the temporary field and matching tables even for a library of unique tags.
+const sharedDownloadTagLimit = 1024;
+
+List<TagData> tagDataString2TagDataList(String tagDataString, {Map<String, TagData>? sharedTags}) {
   if (tagDataString.isEmpty) {
     return [];
   }
+  // Different downloads often share individual fields, even when their
+  // complete tag strings differ. Keep the order and every occurrence.
+  final tags = <TagData>[];
+  for (final raw in tagDataString.split(',')) {
+    var tag = sharedTags?[raw];
+    if (tag == null) {
+      tag = _storedTag(raw);
+      if (tag == null) {
+        continue;
+      }
+      if (sharedTags != null && sharedTags.length < sharedDownloadTagLimit) {
+        sharedTags[raw] = tag;
+      }
+    }
+    tags.add(tag);
+  }
+  return tags;
+}
 
-  List<String> tagDataList = tagDataString.split(',');
-  return tagDataList.map((tagData) {
-    List<String> tagDataSplit = tagData.split(':');
-    return TagData(namespace: tagDataSplit[0], key: tagDataSplit[1].trim());
-  }).toList();
+// Only the first colon separates the namespace. History already stores
+// individual entries, so commas in a history key are literal.
+TagData? _storedTag(String raw) {
+  final separator = raw.indexOf(':');
+  if (separator <= 0) {
+    return null;
+  }
+  final namespace = raw.substring(0, separator).trim();
+  final key = raw.substring(separator + 1).trim();
+  return namespace.isEmpty || key.isEmpty ? null : TagData(namespace: namespace, key: key);
 }
 
 GalleryHistoryModel gallery2GalleryHistoryModel(Gallery gallery) {
@@ -59,16 +85,14 @@ Gallery galleryHistoryModel2Gallery(GalleryHistoryModel model) {
     ),
     pageCount: model.pageCount,
     rating: model.rating,
+    ratingFromHistory: true,
     hasRated: false,
     language: model.language.toLowerCase(),
     uploader: model.uploader,
     publishTime: model.publishTime,
     isExpunged: model.isExpunged,
-    tags: LinkedHashMap.from(
-      model.tags.map<GalleryTag>((str) {
-        List<String> tagDataSplit = str.split(':');
-        return GalleryTag(tagData: TagData(namespace: tagDataSplit[0], key: tagDataSplit[1]));
-      }).groupListsBy((tag) => tag.tagData.namespace),
+    tags: LinkedHashMap.of(
+      model.tags.map(_storedTag).whereType<TagData>().map((tag) => GalleryTag(tagData: tag)).groupListsBy((tag) => tag.tagData.namespace),
     ),
   );
 }
@@ -97,12 +121,9 @@ bool isWebtoonGalleryFromTagString(String tagString) {
   if (tagString.isEmpty) {
     return false;
   }
-  return tagString.split(',').any((tag) {
-    final parts = tag.split(':');
-    return parts.length == 2 && parts[0] == 'other' && parts[1].trim() == 'webtoon';
-  });
+  return isWebtoonGalleryFromTagDataList(tagString.split(',').map(_storedTag).whereType<TagData>());
 }
 
-bool isWebtoonGalleryFromTagDataList(List<TagData> tags) {
+bool isWebtoonGalleryFromTagDataList(Iterable<TagData> tags) {
   return tags.any((tag) => tag.namespace == 'other' && tag.key == 'webtoon');
 }

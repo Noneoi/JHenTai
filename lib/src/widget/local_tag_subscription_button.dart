@@ -15,7 +15,7 @@ class LocalTagSubscriptionButton extends StatefulWidget {
 }
 
 class _LocalTagSubscriptionButtonState extends State<LocalTagSubscriptionButton> {
-  late Future<bool> _saved = localTagSubscriptionService.contains(widget.tag);
+  Future<bool>? _saved;
   bool _writing = false;
 
   Future<void> _change(bool save) async {
@@ -30,7 +30,7 @@ class _LocalTagSubscriptionButtonState extends State<LocalTagSubscriptionButton>
         await localTagSubscriptionService.remove(widget.tag);
       }
       if (mounted) {
-        setState(() => _saved = Future.value(save));
+        _saved = Future.value(save);
       }
     } catch (_) {
       if (mounted && ModalRoute.isCurrentOf(context) == true) {
@@ -46,12 +46,12 @@ class _LocalTagSubscriptionButtonState extends State<LocalTagSubscriptionButton>
   @override
   Widget build(BuildContext context) {
     return FutureBuilder<bool>(
-      future: _saved,
+      future: _saved ??= localTagSubscriptionService.contains(widget.tag),
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           final invalid = snapshot.error is ArgumentError;
           return TextButton.icon(
-            onPressed: invalid ? null : () => setState(() => _saved = localTagSubscriptionService.contains(widget.tag)),
+            onPressed: invalid ? null : () => setState(() => _saved = null),
             icon: Icon(invalid ? Icons.info_outline : Icons.refresh),
             label: Text((invalid ? 'localTagInvalid' : 'localTagRetryLoad').tr),
           );

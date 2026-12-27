@@ -1,7 +1,6 @@
-import 'dart:math';
-
 import 'package:blur/blur.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_draggable_gridview/flutter_draggable_gridview.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/config/ui_config.dart';
 import 'package:jhentai/src/database/database.dart';
@@ -13,10 +12,8 @@ import 'package:jhentai/src/pages/download/mixin/archive/archive_download_page_s
 import 'package:jhentai/src/service/super_resolution_service.dart';
 
 import '../../../../model/gallery_image.dart';
-import '../../../../routes/routes.dart';
 import '../../../../service/archive_download_service.dart';
 import '../../../../utils/byte_util.dart';
-import '../../../../utils/route_util.dart';
 import '../../../../widget/eh_archive_cover.dart';
 import '../../mixin/basic/multi_select/multi_select_download_page_mixin.dart';
 import '../mixin/grid_download_page_mixin.dart';
@@ -53,67 +50,7 @@ class ArchiveGridDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
           isSelected: state.inEditMode,
         ),
       ),
-      PopupMenuButton(
-        itemBuilder: (context) {
-          return [
-            PopupMenuItem(
-              value: 0,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [const Icon(Icons.view_list), const SizedBox(width: 12), Text('switch2ListMode'.tr)],
-              ),
-            ),
-            PopupMenuItem(
-              value: 1,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [const Icon(Icons.done_all), const SizedBox(width: 12), Text('multiSelect'.tr)],
-              ),
-            ),
-            PopupMenuItem(
-              value: 2,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [const Icon(Icons.play_arrow), const SizedBox(width: 12), Text('resumeAllTasks'.tr)],
-              ),
-            ),
-            PopupMenuItem(
-              value: 3,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [const Icon(Icons.pause), const SizedBox(width: 12), Text('pauseAllTasks'.tr)],
-              ),
-            ),
-            PopupMenuItem(
-              value: 4,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [const Icon(Icons.search), const SizedBox(width: 12), Text('search'.tr)],
-              ),
-            ),
-          ];
-        },
-        onSelected: (value) {
-          if (value == 0) {
-            DownloadPageBodyTypeChangeNotification(bodyType: DownloadPageBodyType.list).dispatch(context);
-          }
-          if (value == 1) {
-            if (state.inEditMode) {
-              return;
-            }
-            logic.enterSelectMode();
-          }
-          if (value == 2) {
-            logic.handleResumeAllTasks();
-          }
-          if (value == 3) {
-            logic.handlePauseAllTasks();
-          }
-          if (value == 4) {
-            toRoute(Routes.downloadSearch);
-          }
-        },
-      ),
+      buildArchiveMenu(context, DownloadPageBodyType.list, canSelect: () => !state.inEditMode),
     ];
   }
 
@@ -123,16 +60,31 @@ class ArchiveGridDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
   }
 
   @override
-  GridGroup groupBuilder(BuildContext context, String groupName, bool inEditMode) {
-    List<ArchiveDownloadedData> archives = state.galleryObjectsWithGroup(groupName);
+  List<DraggableGridItem> getChildren(BuildContext context) {
+    if (!state.isAtRoot || state.allRootGroups.length < 2) {
+      return super.getChildren(context);
+    }
 
+    final groups = archiveDownloadService.groupArchives();
+    return [
+      for (final group in groups.entries)
+        DraggableGridItem(child: _buildGroup(group.key, state.inEditMode, group.value), isDraggable: state.inEditMode),
+    ];
+  }
+
+  @override
+  GridGroup groupBuilder(BuildContext context, String groupName, bool inEditMode) =>
+      _buildGroup(groupName, inEditMode, state.galleryObjectsWithGroup(groupName));
+
+  GridGroup _buildGroup(String groupName, bool inEditMode, List<ArchiveDownloadedData> archives) {
     return GridGroup(
       groupName: groupName,
       contentSize: archives.length,
       widgets: archives
-          .sublist(0, min(GridGroup.maxWidgetCount, archives.length))
+          .take(GridGroup.maxWidgetCount)
           .map(
             (archive) => GetBuilder<ArchiveDownloadService>(
+              key: ValueKey(archive.gid),
               id: '${ArchiveDownloadService.archiveStatusId}::${archive.gid}',
               builder: (_) {
                 Widget cover = EHArchiveCover(gid: archive.gid, fallback: buildGroupInnerImage(GalleryImage(url: archive.coverUrl)));
@@ -166,6 +118,7 @@ class ArchiveGridDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
     return GridGallery(
       title: archive.title,
       widget: GetBuilder<ArchiveGridDownloadPageLogic>(
+        key: ValueKey(archive.gid),
         id: '${logic.itemCardId}::${archive.gid}',
         builder: (_) {
           ArchiveDownloadInfo archiveDownloadInfo = archiveDownloadService.archiveDownloadInfos[archive.gid]!;

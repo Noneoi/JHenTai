@@ -2,6 +2,7 @@ import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
+import '../../../config/ui_config.dart';
 import '../../download/download_base_page.dart';
 import '../../download/mixin/gallery/gallery_download_selection.dart';
 import '../home_tab_scope.dart';
@@ -24,9 +25,11 @@ class DesktopHomePage extends StatelessWidget {
           children: state.icons.where((icon) => icon.shouldRender).mapIndexed((index, icon) {
             final isActive = state.selectedTabOrder == index;
             final page = icon.page();
+            final child = usesMacosDownloadSelection && page is DownloadPage ? DownloadPage(key: state.downloadTabKey, isActive: isActive) : page;
             return Offstage(
+              key: UIConfig.isMacOS ? ValueKey(icon.name) : null,
               offstage: !isActive,
-              child: usesMacosDownloadSelection && page is DownloadPage ? DownloadPage(key: state.downloadTabKey, isActive: isActive) : page,
+              child: UIConfig.isMacOS ? ExcludeFocus(excluding: !isActive, child: child) : child,
             );
           }).toList(),
         ),

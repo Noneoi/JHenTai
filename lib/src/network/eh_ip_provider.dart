@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:jhentai/src/service/log.dart';
 
 abstract interface class EHIpProvider {

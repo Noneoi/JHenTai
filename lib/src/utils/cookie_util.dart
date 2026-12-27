@@ -1,28 +1,52 @@
 import 'dart:io';
 
 import 'package:collection/collection.dart';
-import 'package:jhentai/src/utils/string_uril.dart';
 
-import '../service/log.dart';
+import '../consts/eh_consts.dart';
 
 class CookieUtil {
   static List<Cookie> parse2Cookies(String? cookiesString) {
-    return callWithParamsUploadIfErrorOccurs(
-      () {
-        if (isEmptyOrNull(cookiesString)) {
-          return <Cookie>[];
+    if (cookiesString == null || cookiesString.isEmpty) {
+      return [];
+    }
+    try {
+      final result = <Cookie>[];
+      for (final field in cookiesString.split(';')) {
+        final pair = field.trim();
+        final separator = pair.indexOf('=');
+        if (separator <= 0) {
+          return [];
         }
-        return cookiesString!.split(';').map((pair) {
-          List<String> nameAndValue = pair.trim().split('=');
-          if (nameAndValue.length < 2) {
-            log.error('parse2Cookies error: $cookiesString');
-          }
-          return Cookie(nameAndValue[0], nameAndValue[1]);
-        }).toList();
-      },
-      params: cookiesString,
-      defaultValue: [],
-    );
+        result.add(Cookie(pair.substring(0, separator), pair.substring(separator + 1)));
+      }
+      return result;
+    } on FormatException {
+      // A FormatException can include the original input. Never log it here.
+      return [];
+    }
+  }
+
+  /// A response may carry several separate Set-Cookie headers. Attributes
+  /// belong to the first pair and must never be treated as independent cookies.
+  static Future<bool> saveRefreshedIgneous(Iterable<String>? headers, Future<void> Function(List<Cookie>) save) async {
+    Cookie? result;
+    for (final header in headers ?? const <String>[]) {
+      try {
+        final cookie = Cookie.fromSetCookieValue(header);
+        if (cookie.name == EHConsts.igneousCookieName) {
+          result = cookie;
+        }
+      } on HttpException {
+        continue;
+      } on FormatException {
+        continue;
+      }
+    }
+    if (result == null || result.value.isEmpty || result.value == 'mystery') {
+      return false;
+    }
+    await save([Cookie(result.name, result.value)]);
+    return true;
   }
 
   static String parse2String(List<Cookie> cookies) {

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -9,9 +10,11 @@ import 'package:jhentai/src/service/path_service.dart';
 import 'package:jhentai/src/service/log.dart';
 import 'package:path/path.dart';
 
+import '../database/database.dart';
 import '../service/jh_service.dart';
 import '../service/local_config_service.dart';
 import '../utils/toast_util.dart';
+import 'setting_values.dart';
 
 DownloadSetting downloadSetting = DownloadSetting();
 
@@ -63,6 +66,7 @@ class DownloadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCi
   Rx<Duration> period = const Duration(seconds: 1).obs;
   RxBool downloadAllGalleriesOfSamePriority = false.obs;
   RxBool useJH2UpdateGallery = false.obs;
+  static const maxArchiveIsolates = 10;
   RxInt archiveDownloadIsolateCount = 1.obs;
   RxBool manageArchiveDownloadConcurrency = true.obs;
   RxBool deleteArchiveFileAfterDownload = true.obs;
@@ -73,7 +77,10 @@ class DownloadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCi
 
   @override
   void applyBeanConfig(String configString) {
-    Map map = jsonDecode(configString);
+    final Map<String, dynamic>? map = decodeSettings(configString);
+    if (map == null) {
+      return;
+    }
 
     if (!GetPlatform.isIOS) {
       downloadPath.value = map['downloadPath'] ?? downloadPath.value;
@@ -86,35 +93,41 @@ class DownloadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCi
       extraGalleryScanPath.addAll(map['extraGalleryScanPath'].cast<String>());
       extraGalleryScanPath.value = extraGalleryScanPath.toSet().toList();
     }
-    downloadOriginalImageByDefault.value = map['downloadOriginalImageByDefault'] ?? downloadOriginalImageByDefault.value;
-    defaultGalleryGroup.value = map['defaultGalleryGroup'];
+    downloadOriginalImageByDefault.restore(map['downloadOriginalImageByDefault']);
+    defaultGalleryGroup.restore(map['defaultGalleryGroup']);
     _useLastGalleryDownloadGroup.value = map['useLastGalleryDownloadGroup'] == true;
-    defaultArchiveGroup.value = map['defaultArchiveGroup'];
-    prioritizeRecentGalleryGroups.value = map['prioritizeRecentGalleryGroups'] ?? prioritizeRecentGalleryGroups.value;
-    if (map['recentGalleryGroups'] != null) {
-      recentGalleryGroups = map['recentGalleryGroups'].cast<String>();
+    defaultArchiveGroup.restore(map['defaultArchiveGroup']);
+    prioritizeRecentGalleryGroups.restore(map['prioritizeRecentGalleryGroups']);
+    final groups = map['recentGalleryGroups'];
+    if (groups is List) {
+      recentGalleryGroups = groups.whereType<String>().toList();
     }
-    downloadTaskConcurrency.value = map['downloadTaskConcurrency'] ?? downloadTaskConcurrency.value;
-    activeGalleryLimit.value = _validActiveGalleryLimit(map['activeGalleryLimit']);
-    maximum.value = map['maximum'] ?? maximum.value;
-    period.value = Duration(milliseconds: map['period'] ?? period.value.inMilliseconds);
-    downloadAllGalleriesOfSamePriority.value =
-        map['downloadAllGalleriesOfSamePriority'] ?? map['downloadAllGallerysOfSamePriority'] ?? downloadAllGalleriesOfSamePriority.value;
-    useJH2UpdateGallery.value = map['useJH2UpdateGallery'] ?? useJH2UpdateGallery.value;
-    archiveDownloadIsolateCount.value = map['archiveDownloadIsolateCount'] ?? archiveDownloadIsolateCount.value;
-    if (archiveDownloadIsolateCount.value > 10) {
-      archiveDownloadIsolateCount.value = 10;
-    }
-    manageArchiveDownloadConcurrency.value = map['manageArchiveDownloadConcurrency'] ?? manageArchiveDownloadConcurrency.value;
-    deleteArchiveFileAfterDownload.value = map['deleteArchiveFileAfterDownload'] ?? deleteArchiveFileAfterDownload.value;
-    restoreTasksAutomatically.value = map['restoreTasksAutomatically'] ?? restoreTasksAutomatically.value;
+    downloadTaskConcurrency.restore(_positive(map['downloadTaskConcurrency']));
+    activeGalleryLimit.value = _positive(map['activeGalleryLimit']);
+    maximum.restore(_positive(map['maximum']));
+    period.restore(_period(map['period']));
+    final samePriority = map['downloadAllGalleriesOfSamePriority'];
+    downloadAllGalleriesOfSamePriority.restore(samePriority is bool ? samePriority : map['downloadAllGallerysOfSamePriority']);
+    useJH2UpdateGallery.restore(map['useJH2UpdateGallery']);
+    archiveDownloadIsolateCount.restore(boundedSetting(map['archiveDownloadIsolateCount'], 1, maxArchiveIsolates));
+    manageArchiveDownloadConcurrency.restore(map['manageArchiveDownloadConcurrency']);
+    deleteArchiveFileAfterDownload.restore(map['deleteArchiveFileAfterDownload']);
+    restoreTasksAutomatically.restore(map['restoreTasksAutomatically']);
   }
+
+  static int? _positive(Object? value) => value is int && value > 0 ? value : null;
+
+  // EHExecutor subtracts the period from DateTime.now(). Validate before
+  // Duration multiplies a stored millisecond count by 1000.
+  static Duration? _period(Object? millis) => millis is int && millis > 0 && millis <= const Duration(days: 100000000).inMilliseconds
+      ? Duration(milliseconds: millis)
+      : null;
 
   @override
   String toConfigString() {
     return jsonEncode({
       'downloadPath': downloadPath.value,
-      'extraGalleryScanPath': extraGalleryScanPath.value,
+      'extraGalleryScanPath': extraGalleryScanPath,
       if (!Platform.isMacOS) 'singleImageSavePath': singleImageSavePath.value,
       'downloadOriginalImageByDefault': downloadOriginalImageByDefault.value,
       'defaultGalleryGroup': defaultGalleryGroup.value,
@@ -170,10 +183,56 @@ class DownloadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCi
   @override
   void doAfterBeanReady() {}
 
-  Future<void> saveDownloadPath(String downloadPath) async {
-    log.debug('saveDownloadPath:$downloadPath');
-    this.downloadPath.value = downloadPath;
-    await saveBeanConfig();
+  Completer<void>? _savingPath;
+
+  @override
+  Future<int> saveBeanConfig() async {
+    // A setting edited while the path transaction is open must serialize
+    // whichever root actually committed, even if the transaction failed.
+    if (_savingPath != null) {
+      await _savingPath!.future;
+    }
+    return super.saveBeanConfig();
+  }
+
+  /// The optional preparation and final verification run in the same SQLite
+  /// transaction as the path. Never publish a candidate to download workers.
+  Future<void> saveDownloadPath(String next, {Future<void> Function()? prepare, Future<void> Function()? validate}) async {
+    if (_savingPath != null) {
+      throw StateError('A download directory change is already in progress');
+    }
+    final previous = downloadPath.value;
+    final store = localConfigService;
+    final db = appDb;
+    final pending = _savingPath = Completer<void>();
+    try {
+      final snapshot = await store.readSnapshot(configKey: configEnum);
+      final config = jsonDecode(snapshot?.value ?? toConfigString()) as Map<String, dynamic>;
+      final stored = config['downloadPath'];
+      if (stored != null && (stored is! String || !equals(stored, previous))) {
+        throw StateError('The stored download directory changed');
+      }
+      final updated = jsonEncode(config..['downloadPath'] = next);
+      await db.transaction(() async {
+        // Pending archive retries must validate against the old root before it changes.
+        await prepare?.call();
+        if (await store.replaceSnapshot(configEnum, snapshot, updated) == null) {
+          throw StateError('Download settings changed');
+        }
+        if (await store.read(configKey: configEnum) != updated) {
+          throw StateError('Download directory change did not persist');
+        }
+        await validate?.call();
+        if (downloadPath.value != previous || !identical(store, localConfigService) || !identical(db, appDb)) {
+          throw StateError('Download settings changed during commit');
+        }
+      });
+      // Archive workers and cover lookups subscribe to this value.
+      downloadPath.value = next;
+    } finally {
+      _savingPath = null;
+      pending.complete();
+    }
   }
 
   Future<void> addExtraGalleryScanPath(String newPath) async {
@@ -201,11 +260,8 @@ class DownloadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCi
     }
   }
 
-  Future<void> saveDownloadOriginalImageByDefault(bool value) async {
-    log.debug('saveDownloadOriginalImageByDefault:$value');
-    this.downloadOriginalImageByDefault.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveDownloadOriginalImageByDefault(bool value) =>
+      downloadOriginalImageByDefault.saveFor(this, value, message: 'saveDownloadOriginalImageByDefault:$value');
 
   Future<void> saveDefaultGalleryGroup(String? group) async {
     log.debug('saveDefaultGalleryGroup:$group');
@@ -262,17 +318,10 @@ class DownloadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCi
     await Future.wait([write, saveRecentGalleryGroup(group)]);
   }
 
-  Future<void> saveDefaultArchiveGroup(String? group) async {
-    log.debug('saveDefaultArchiveGroup:$group');
-    this.defaultArchiveGroup.value = group;
-    await saveBeanConfig();
-  }
+  Future<void> saveDefaultArchiveGroup(String? group) => defaultArchiveGroup.saveFor(this, group, message: 'saveDefaultArchiveGroup:$group');
 
-  Future<void> savePrioritizeRecentGalleryGroups(bool value) async {
-    log.debug('savePrioritizeRecentGalleryGroups:$value');
-    prioritizeRecentGalleryGroups.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> savePrioritizeRecentGalleryGroups(bool value) =>
+      prioritizeRecentGalleryGroups.saveFor(this, value, message: 'savePrioritizeRecentGalleryGroups:$value');
 
   List<String> get preferredGalleryGroups => prioritizeRecentGalleryGroups.isTrue ? recentGalleryGroups : const [];
 
@@ -286,66 +335,43 @@ class DownloadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCi
     await saveBeanConfig();
   }
 
-  Future<void> saveDownloadTaskConcurrency(int downloadTaskConcurrency) async {
-    log.debug('saveDownloadTaskConcurrency:$downloadTaskConcurrency');
-    this.downloadTaskConcurrency.value = downloadTaskConcurrency;
-    await saveBeanConfig();
+  Future<void> saveDownloadTaskConcurrency(int value) async {
+    if (value > 0) {
+      await downloadTaskConcurrency.saveFor(this, value, message: 'saveDownloadTaskConcurrency:$value');
+    }
   }
 
-  Future<void> saveActiveGalleryLimit(int? limit) async {
-    activeGalleryLimit.value = _validActiveGalleryLimit(limit);
-    await saveBeanConfig();
+  Future<void> saveActiveGalleryLimit(int? limit) => activeGalleryLimit.saveFor(this, _positive(limit));
+
+  Future<void> saveMaximum(int value) async {
+    if (value > 0) {
+      await maximum.saveFor(this, value, message: 'saveMaximum:$value');
+    }
   }
 
-  static int? _validActiveGalleryLimit(Object? value) => value is int && value > 0 ? value : null;
-
-  Future<void> saveMaximum(int maximum) async {
-    log.debug('saveMaximum:$maximum');
-    this.maximum.value = maximum;
-    await saveBeanConfig();
+  Future<void> savePeriod(Duration value) async {
+    final interval = _period(value.inMilliseconds);
+    if (interval != null) {
+      await period.saveFor(this, interval, message: 'savePeriod:$value');
+    }
   }
 
-  Future<void> savePeriod(Duration period) async {
-    log.debug('savePeriod:$period');
-    this.period.value = period;
-    await saveBeanConfig();
-  }
+  Future<void> saveDownloadAllGalleriesOfSamePriority(bool value) =>
+      downloadAllGalleriesOfSamePriority.saveFor(this, value, message: 'saveDownloadAllGalleriesOfSamePriority:$value');
 
-  Future<void> saveDownloadAllGalleriesOfSamePriority(bool value) async {
-    log.debug('saveDownloadAllGalleriesOfSamePriority:$value');
-    downloadAllGalleriesOfSamePriority.value = value;
-    await saveBeanConfig();
-  }
-  
-  Future<void> saveUseJH2UpdateGallery(bool value) async {
-    log.debug('saveUseJH2UpdateGallery:$value');
-    useJH2UpdateGallery.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveUseJH2UpdateGallery(bool value) => useJH2UpdateGallery.saveFor(this, value, message: 'saveUseJH2UpdateGallery:$value');
 
-  Future<void> saveArchiveDownloadIsolateCount(int count) async {
-    log.debug('saveArchiveDownloadIsolateCount:$count');
-    archiveDownloadIsolateCount.value = count;
-    await saveBeanConfig();
-  }
+  Future<void> saveArchiveDownloadIsolateCount(int count) =>
+      archiveDownloadIsolateCount.saveFor(this, count.clamp(1, maxArchiveIsolates), message: 'saveArchiveDownloadIsolateCount:$count');
 
-  Future<void> saveManageArchiveDownloadConcurrency(bool value) async {
-    log.debug('saveManageArchiveDownloadConcurrency:$value');
-    manageArchiveDownloadConcurrency.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveManageArchiveDownloadConcurrency(bool value) =>
+      manageArchiveDownloadConcurrency.saveFor(this, value, message: 'saveManageArchiveDownloadConcurrency:$value');
 
-  Future<void> saveDeleteArchiveFileAfterDownload(bool value) async {
-    log.debug('saveDeleteArchiveFileAfterDownload:$value');
-    deleteArchiveFileAfterDownload.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveDeleteArchiveFileAfterDownload(bool value) =>
+      deleteArchiveFileAfterDownload.saveFor(this, value, message: 'saveDeleteArchiveFileAfterDownload:$value');
 
-  Future<void> saveRestoreTasksAutomatically(bool value) async {
-    log.debug('saveRestoreTasksAutomatically:$value');
-    restoreTasksAutomatically.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveRestoreTasksAutomatically(bool value) =>
+      restoreTasksAutomatically.saveFor(this, value, message: 'saveRestoreTasksAutomatically:$value');
 
   Future<void> _ensureDownloadDirExists() async {
     try {

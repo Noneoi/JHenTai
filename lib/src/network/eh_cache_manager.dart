@@ -7,6 +7,7 @@ import 'package:jhentai/src/database/dao/dio_cache_dao.dart';
 import 'package:jhentai/src/setting/network_setting.dart';
 import 'package:jhentai/src/service/log.dart';
 
+import '../config/ui_config.dart';
 import '../database/database.dart';
 
 class EHCacheManager extends Interceptor {
@@ -29,6 +30,28 @@ class EHCacheManager extends Interceptor {
   ];
 
   static const String realUriExtraKey = 'realUri';
+  static const detailSessionKey = '@jh.detailSession@';
+  static const imagePageGuardKey = '@jh.imagePageGuard@';
+  static const imagePageReadKey = '@jh.imagePageRead@';
+  static const detailGuardKey = '@jh.detailGuard@';
+  static bool acceptsDetail(RequestOptions options) => (options.extra[detailGuardKey] as bool Function()?)?.call() ?? true;
+
+  // Only image pages supply this guard. The session salt also isolates an
+  // already admitted SQLite operation if the account changes during the await.
+  static bool _current(RequestOptions options) => (options.extra[imagePageGuardKey] as bool Function()?)?.call() ?? true;
+
+  static bool isImagePage(String url) {
+    final path = Uri.tryParse(url)?.path;
+    return path != null && (path.startsWith('/s/') || path.startsWith('/mpv/'));
+  }
+
+  static bool requiresDetailSession(String url) {
+    if (!UIConfig.isMacOS) {
+      return false;
+    }
+    final uri = Uri.tryParse(url);
+    return uri != null && uri.host == 'exhentai.org' && uri.path.startsWith('/g/');
+  }
 
   EHCacheManager({required CacheOptions options})
       : assert(options.store != null),
@@ -37,61 +60,95 @@ class EHCacheManager extends Interceptor {
 
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) async {
-    CacheOptions cacheOptions = _getCacheOptions(options);
-
-    options.extra[realUriExtraKey] = _computeCachedUrl(options, cacheOptions);
-
-    if (_shouldSkipRequest(options, cacheOptions)) {
-      handler.next(options);
-      return;
-    }
-
-    CacheResponse? cacheResponse = await _getCacheStore(cacheOptions).get(CacheOptions.defaultCacheKeyBuilder(options));
-    if (cacheResponse != null && cacheResponse.url == options.uri.toString()) {
-      if (cacheResponse.expired()) {
-        await _deleteCacheResponse(cacheResponse, cacheOptions);
-        return handler.next(options);
+    final token = options.cancelToken;
+    final read = options.extra[imagePageReadKey] as ImagePageRead?;
+    Response? hit;
+    try {
+      final cacheOptions = _getCacheOptions(options);
+      options.extra[realUriExtraKey] = _computeCachedUrl(options, cacheOptions);
+      if (token?.isCancelled != true && read?.cleared != true && !_shouldSkipRequest(options, cacheOptions)) {
+        final store = _getCacheStore(cacheOptions);
+        final entry = await store.get(CacheOptions.defaultCacheKeyBuilder(options));
+        if (token?.isCancelled != true && read?.cleared != true && _current(options) && acceptsDetail(options) && entry != null && entry.data.url == options.uri.toString()) {
+          if (entry.data.expired()) {
+            await store.deleteExpired(entry);
+          } else {
+            // Decode before renewing. A failed renewal still leaves a usable hit.
+            hit = entry.data.toResponse(options);
+            log.trace('Page cache hit');
+            await store.renew(entry, DateTime.now().add(cacheOptions.expire));
+          }
+        }
       }
-
-      log.trace('cache hit: ${options.uri.toString()}');
-      cacheResponse = await _updateCacheResponse(cacheResponse, cacheOptions);
-      return handler.resolve(cacheResponse.toResponse(options), true);
+    } catch (e) {
+      if (e is DioException && CancelToken.isCancel(e)) {
+        return handler.reject(e, true);
+      }
+      log.warning('cache lookup failed: ${e.runtimeType}');
+    }
+    if (token?.cancelError case final error?) {
+      return handler.reject(error, true);
+    }
+    if (!_current(options) || !acceptsDetail(options)) {
+      return handler.reject(DioException.requestCancelled(requestOptions: options, reason: 'Page session changed'), true);
+    }
+    if (hit != null && read?.cleared != true) {
+      if (read != null) {
+        hit.extra[imagePageReadKey] = true;
+      }
+      return handler.resolve(hit, true);
     }
     handler.next(options);
   }
 
   @override
   void onResponse(Response response, ResponseInterceptorHandler handler) async {
-    CacheOptions cacheOptions = _getCacheOptions(response.requestOptions);
-
-    if (_shouldSkipResponse(response, cacheOptions)) {
-      return handler.next(response);
-    }
-
+    final token = response.requestOptions.cancelToken;
     try {
-      await _saveResponse(response, cacheOptions);
-    } on Exception catch (e) {
-      log.error('save cache failed', e);
+      final cacheOptions = _getCacheOptions(response.requestOptions);
+      // A live reply can itself change access. Keep its cookie but do not
+      // publish the previous session's page under the resulting account.
+      if (token?.isCancelled != true && _current(response.requestOptions) && !_shouldSkipResponse(response, cacheOptions) && acceptsDetail(response.requestOptions)) {
+        await _saveResponse(response, cacheOptions);
+      }
+    } catch (e) {
+      if (e is DioException && CancelToken.isCancel(e)) {
+        return handler.reject(e, true);
+      }
+      log.warning('cache save failed: ${e.runtimeType}');
     }
-
+    if (token?.cancelError case final error?) {
+      return handler.reject(error, true);
+    }
+    if (!_current(response.requestOptions)) {
+      return handler.reject(DioException.requestCancelled(requestOptions: response.requestOptions, reason: 'Image page session changed'), true);
+    }
     handler.next(response);
   }
 
-  Future<void> removeCacheByUrl(String url) {
-    String cacheKey = CacheOptions.defaultCacheKeyBuilder(RequestOptions(extra: {EHCacheManager.realUriExtraKey: url}));
-    return _store.delete(cacheKey);
+  Future<void> removeCacheByUrl(String url, {String? detailSession}) {
+    final cacheKey = CacheOptions.defaultCacheKeyBuilder(RequestOptions(extra: {realUriExtraKey: url, detailSessionKey: detailSession}));
+    return _store.delete(cacheKey, url: url);
   }
 
-  static Future<Response?> readCachedGet(String url, Map<String, dynamic> queryParameters) async {
+  static Future<Response?> readCachedGet(String url, Map<String, dynamic> queryParameters, {String? detailSession}) async {
+    if (detailSession == null && (requiresDetailSession(url) || isImagePage(url))) {
+      return null;
+    }
     final options = RequestOptions(path: url, queryParameters: queryParameters, responseType: ResponseType.json);
     final uri = options.uri.toString();
     options.extra[realUriExtraKey] = uri;
-    final key = CacheOptions.defaultCacheKeyBuilder(options);
-    final row = await DioCacheDao.selectByCacheKey(key);
-    if (row == null || row.url != uri || DateTime.now().isAfter(row.expireDate)) {
+    options.extra[detailSessionKey] = detailSession;
+    try {
+      final row = await DioCacheDao.selectByCacheKey(CacheOptions.defaultCacheKeyBuilder(options));
+      if (row == null || row.url != uri || row.expired()) {
+        return null;
+      }
+      return row.toResponse(options);
+    } catch (e) {
+      log.warning('cache read failed: ${e.runtimeType}');
       return null;
     }
-    return CacheResponse(url: uri, cacheKey: key, content: row.content, headers: row.headers, expireDate: row.expireDate).toResponse(options);
   }
 
   Future<void> removeCacheByUrlPrefix(String url) {
@@ -111,10 +168,10 @@ class EHCacheManager extends Interceptor {
   }
 
   String _computeCachedUrl(RequestOptions options, CacheOptions cacheOptions) {
-    String cachedUrl = options.uri.toString();
-    if (cacheOptions.ignoreParams) {
-      Uri raw = Uri.parse(cachedUrl);
-      Uri replaced = Uri(
+    return cacheOptions.ignoreParams ? withoutQuery(options.uri) : options.uri.toString();
+  }
+
+  static String withoutQuery(Uri raw) => Uri(
         scheme: raw.scheme,
         userInfo: raw.userInfo,
         host: raw.host,
@@ -122,27 +179,13 @@ class EHCacheManager extends Interceptor {
         path: raw.path,
         query: null,
         fragment: raw.fragment.isEmpty ? null : raw.fragment,
-      );
-      cachedUrl = replaced.toString();
-    }
+      ).toString();
 
-    return cachedUrl;
-  }
-  
-  bool _shouldSkipRequest(RequestOptions requestOptions, CacheOptions cacheOptions) {
-    if (requestOptions.method.toUpperCase() == 'POST') {
-      return true;
-    }
-
-    if (cacheOptions.policy != CachePolicy.cache) {
-      return true;
-    }
-
-    return false;
-  }
+  bool _shouldSkipRequest(RequestOptions requestOptions, CacheOptions cacheOptions) =>
+      requestOptions.method.toUpperCase() == 'POST' || cacheOptions.policy != CachePolicy.cache;
 
   bool _shouldSkipResponse(Response response, CacheOptions cacheOptions) {
-    if (response.extra[CacheResponse.extraKey] != null) {
+    if (response.extra[CacheResponse.extraKey] != null || (response.requestOptions.extra[imagePageReadKey] as ImagePageRead?)?.cleared == true) {
       return true;
     }
 
@@ -154,7 +197,7 @@ class EHCacheManager extends Interceptor {
       return true;
     }
 
-    if (!allowedStatusCodes.contains(response?.statusCode)) {
+    if (!allowedStatusCodes.contains(response.statusCode)) {
       return true;
     }
 
@@ -162,21 +205,34 @@ class EHCacheManager extends Interceptor {
   }
 
   Future<void> _saveResponse(Response response, CacheOptions cacheOptions) async {
-    CacheResponse cacheResponse = CacheResponse.fromResponse(response, cacheOptions);
+    final cacheResponse = CacheResponse.fromResponse(response, cacheOptions);
 
-    await _getCacheStore(cacheOptions).upsertCache(cacheResponse);
+    final store = _getCacheStore(cacheOptions);
+    final options = response.requestOptions;
+    if (options.extra.containsKey(detailGuardKey)) {
+      // A detail can share a URL with a replacement session. If identity
+      // changes during the insert, roll back this write instead of deleting
+      // the replacement's page by URL. Never hold the transaction over I/O
+      // outside this database.
+      void checkOwner() {
+        if (options.cancelToken?.cancelError case final cancelled?) {
+          throw cancelled;
+        }
+        if (!acceptsDetail(options)) {
+          throw DioException.requestCancelled(requestOptions: options, reason: 'Detail session changed');
+        }
+      }
+
+      await store.appDb.transaction(() async {
+        checkOwner();
+        await store.upsertCache(cacheResponse);
+        checkOwner();
+      });
+    } else {
+      await store.upsertCache(cacheResponse);
+    }
 
     response.extra[CacheResponse.extraKey] = cacheResponse.cacheKey;
-  }
-
-  Future<CacheResponse> _updateCacheResponse(CacheResponse cacheResponse, CacheOptions cacheOptions) async {
-    CacheResponse newCacheResponse = cacheResponse.copyWith(expireDate: DateTime.now().add(cacheOptions.expire));
-    await _getCacheStore(cacheOptions).upsertCache(newCacheResponse);
-    return newCacheResponse;
-  }
-
-  Future<void> _deleteCacheResponse(CacheResponse cacheResponse, CacheOptions cacheOptions) async {
-    await _getCacheStore(cacheOptions).delete(cacheResponse.cacheKey);
   }
 }
 
@@ -217,7 +273,9 @@ class CacheOptions {
   }
 
   static String defaultCacheKeyBuilder(RequestOptions request) {
-    return md5.convert(utf8.encode(request.extra[EHCacheManager.realUriExtraKey])).toString();
+    final url = request.extra[EHCacheManager.realUriExtraKey] as String;
+    final session = request.extra[EHCacheManager.detailSessionKey];
+    return md5.convert(utf8.encode(session == null ? url : '$session\x00$url')).toString();
   }
 
   Map<String, dynamic> toExtra() {
@@ -233,36 +291,63 @@ class CacheOptions {
   }
 }
 
-class CacheResponse {
-  final String url;
+typedef PageLifetime = ({DateTime fetchedAt, DateTime expiresAt});
 
-  final String cacheKey;
-
-  final Uint8List content;
-
-  final Uint8List headers;
-
-  final DateTime expireDate;
+extension CacheResponse on DioCacheData {
+  // Private metadata in the serialized header map, never an HTTP header. A
+  // sliding cache hit updates expireDate, but not the original observation.
+  static const lifetimeKey = '@jh.pageLifetime@';
 
   static const extraKey = '@cache_key@';
 
-  CacheResponse({required this.url, required this.cacheKey, required this.content, required this.headers, required this.expireDate});
+  // Credentials and challenges belong to the live exchange. Older page
+  // records can still contain these fields, so filter in both directions.
+  static const _sensitiveHeaders = {
+    'set-cookie', 'set-cookie2', 'cookie', 'cookie2',
+    'authorization', 'proxy-authorization',
+    'www-authenticate', 'proxy-authenticate',
+    'authentication-info', 'proxy-authentication-info',
+  };
 
-  static CacheResponse fromResponse(Response response, CacheOptions options) {
-    return CacheResponse(
+  static DioCacheData fromResponse(Response response, CacheOptions options) {
+    final now = DateTime.now();
+    final expiresAt = now.add(options.expire);
+    final recordTime = response.requestOptions.extra[lifetimeKey] == true;
+    if (recordTime) {
+      response.extra[lifetimeKey] = (fetchedAt: now, expiresAt: expiresAt);
+    }
+    final headers = {
+      for (final entry in response.headers.map.entries)
+        if (!_sensitiveHeaders.contains(entry.key.trim().toLowerCase())) entry.key: entry.value,
+      if (recordTime) lifetimeKey: [now.microsecondsSinceEpoch, expiresAt.microsecondsSinceEpoch],
+    };
+    return DioCacheData(
       content: _serializeContent(response.requestOptions.responseType, response.data),
-      expireDate: DateTime.now().add(options.expire),
-      headers: utf8.encode(jsonEncode(response.headers.map)),
+      expireDate: expiresAt,
+      headers: utf8.encode(jsonEncode(headers)),
       cacheKey: CacheOptions.defaultCacheKeyBuilder(response.requestOptions),
       url: response.requestOptions.extra[EHCacheManager.realUriExtraKey] ?? response.requestOptions.uri.toString(),
     );
   }
 
   Response toResponse(RequestOptions options) {
+    final stored = jsonDecode(utf8.decode(headers)) as Map<String, dynamic>;
+    final extra = <String, dynamic>{extraKey: cacheKey};
+    if (stored.remove(lifetimeKey) case [final int start, final int end] when start > 0 && end > start && end <= 8640000000000000000) {
+      extra[lifetimeKey] = (fetchedAt: DateTime.fromMicrosecondsSinceEpoch(start), expiresAt: DateTime.fromMicrosecondsSinceEpoch(end));
+    }
+    final httpHeaders = Headers();
+    stored.forEach((name, values) {
+      final key = name.trim();
+      final strings = List<String>.from(values as List);
+      if (!_sensitiveHeaders.contains(key.toLowerCase())) {
+        httpHeaders.map[key] = strings;
+      }
+    });
     return Response(
       data: _deserializeContent(options.responseType, content),
-      extra: {extraKey: cacheKey},
-      headers: _getHeaders(),
+      extra: extra,
+      headers: httpHeaders,
       statusCode: 304,
       requestOptions: options,
     );
@@ -270,12 +355,6 @@ class CacheResponse {
 
   bool expired() {
     return DateTime.now().isAfter(expireDate);
-  }
-
-  Headers _getHeaders() {
-    Headers h = Headers();
-    jsonDecode(utf8.decode(headers)).forEach((key, value) => h.set(key, value));
-    return h;
   }
 
   static Uint8List _serializeContent(ResponseType type, dynamic content) {
@@ -307,65 +386,40 @@ class CacheResponse {
         throw UnsupportedError('Response type not supported : $type.');
     }
   }
-
-  CacheResponse copyWith({String? url, String? cacheKey, Uint8List? content, Uint8List? headers, DateTime? expireDate}) {
-    return CacheResponse(
-      url: url ?? this.url,
-      cacheKey: cacheKey ?? this.cacheKey,
-      content: content ?? this.content,
-      headers: headers ?? this.headers,
-      expireDate: expireDate ?? this.expireDate,
-    );
-  }
 }
 
 class SqliteCacheStore {
   final AppDb appDb;
 
   SqliteCacheStore({required this.appDb}) {
-    try {
-      cleanExpired();
-    } catch (e) {
-      log.error('cleanExpired failed', e);
-    }
+    cleanExpired();
   }
 
-  Future<void> cleanExpired() {
-    return DioCacheDao.deleteCacheByDate(DateTime.now());
+  Future<void> cleanExpired() async {
+    try {
+      await DioCacheDao.deleteCacheByDate(DateTime.now());
+    } catch (e) {
+      log.warning('cache cleanup failed: ${e.runtimeType}');
+    }
   }
 
   Future<void> cleanAll() {
     return DioCacheDao.deleteAllCache();
   }
 
-  Future<void> delete(String key) {
-    return DioCacheDao.deleteByCacheKey(key);
+  Future<void> delete(String key, {String? url}) {
+    return DioCacheDao.deleteByCacheKey(key, url: url);
   }
 
   Future<void> deleteWithUrlPrefix(String urlPrefix) {
     return DioCacheDao.deleteCacheLikeUrl(urlPrefix + '%');
   }
 
-  Future<CacheResponse?> get(String key) {
-    Future<DioCacheData?> future = DioCacheDao.selectByCacheKey(key);
+  Future<DioCacheSnapshot?> get(String key) => DioCacheDao.readSnapshot(key);
 
-    return future.then((value) {
-      if (value == null) {
-        return null;
-      }
-      return CacheResponse(url: value.url, cacheKey: value.cacheKey, content: value.content, headers: value.headers, expireDate: value.expireDate);
-    });
-  }
+  Future<void> upsertCache(DioCacheData response) => DioCacheDao.upsertCache(response);
 
-  Future<void> upsertCache(CacheResponse response) {
-    return DioCacheDao.upsertCache(
-      DioCacheData(
-        url: response.url,
-        cacheKey: response.cacheKey,
-        content: response.content,
-        headers: response.headers,
-        expireDate: response.expireDate,
-      ),
-    );
-  }
+  Future<void> renew(DioCacheSnapshot entry, DateTime expiresAt) => DioCacheDao.renew(entry, expiresAt);
+
+  Future<void> deleteExpired(DioCacheSnapshot entry) => DioCacheDao.deleteExpired(entry);
 }

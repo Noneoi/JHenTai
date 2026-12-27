@@ -54,7 +54,11 @@ class ReaderTextPanel extends StatelessWidget {
                         IconButton(
                             autofocus: true,
                             tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
-                            onPressed: onClose,
+                            onPressed: () {
+                              if (!session.isDisposed) {
+                                onClose();
+                              }
+                            },
                             icon: const Icon(Icons.close)),
                       ]),
                     ),

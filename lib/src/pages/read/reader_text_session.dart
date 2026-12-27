@@ -22,9 +22,13 @@ class ReaderTextSession extends ChangeNotifier {
   ReaderTextStatus? status;
   ReaderTextAction? action;
   int _generation = 0;
+  bool _disposed = false;
+
+  // A gesture can end after the session closes but before the panel unmounts.
+  bool get isDisposed => _disposed;
 
   void chooseSource(ReaderTextLanguage choice) {
-    if (choice == source) {
+    if (_disposed || choice == source) {
       return;
     }
     _interrupt();
@@ -40,6 +44,9 @@ class ReaderTextSession extends ChangeNotifier {
   }
 
   void selectLine(int index, bool include) {
+    if (_disposed) {
+      return;
+    }
     _interrupt();
     if (include) {
       selected.add(index);
@@ -50,12 +57,18 @@ class ReaderTextSession extends ChangeNotifier {
   }
 
   void dismissTranslation() {
+    if (_disposed) {
+      return;
+    }
     _interrupt();
     translation = null;
     notifyListeners();
   }
 
   void stop() {
+    if (_disposed) {
+      return;
+    }
     _interrupt();
     notifyListeners();
   }
@@ -165,7 +178,10 @@ class ReaderTextSession extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _interrupt();
+    source = null;
+    _clearText();
     super.dispose();
   }
 }

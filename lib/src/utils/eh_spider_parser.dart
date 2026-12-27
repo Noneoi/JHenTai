@@ -111,7 +111,7 @@ class EHSpiderParser {
         return page;
       }
     }
-    throw EHSiteException(type: EHSiteExceptionType.ehServerError, message: 'ehServerError'.tr, shouldPauseAllDownloadTasks: false);
+    throw _invalidGalleryPage();
   }
 
   static void _rejectSearchLogin(Document document) {
@@ -153,128 +153,69 @@ class EHSpiderParser {
   }
 
   static GalleryPageInfo _galleryPageDocument2GalleryPageInfo(Document document) {
-    if (document.querySelector('.itg.gltm') != null) {
-      return _minimalGalleryPageDocument2GalleryPageInfo(document);
-    }
-    if (document.querySelector('.itg.gltc') != null) {
-      return _compactGalleryPageDocument2GalleryPageInfo(document);
-    }
-    if (document.querySelector('.itg.glte') != null) {
-      return _extendedGalleryPageDocument2GalleryListAndPageInfo(document);
-    }
-    if (document.querySelector('.itg.gld') != null) {
-      return _thumbnailGalleryPageDocument2GalleryListAndPageInfo(document);
-    }
-
-    return _compactGalleryPageDocument2GalleryPageInfo(document);
-  }
-
-  static GalleryPageInfo _minimalGalleryPageDocument2GalleryPageInfo(Document document) {
-    List<Element> galleryListElements = document.querySelectorAll('.itg.gltm > tbody > tr');
-    String? sortOrderText = document.querySelector('.searchnav > div > select > option[selected]')?.text;
-
+    final galleries = _galleryRows(document);
+    final cursors = _galleryCursors(document);
+    final sort = document.querySelector('.searchnav > div > select > option[selected]')?.text;
     return GalleryPageInfo(
-      galleries: galleryListElements
-
-          /// remove ad and table header
-          .where((element) => element.children.length != 1 && element.querySelector('th') == null)
-          .map(_parseMinimalGallery)
-          .toList(),
-      prevGid: _galleryPageDocument2Cursor(document, 'prev'),
-      nextGid: _galleryPageDocument2Cursor(document, 'next'),
-      lastGid: _galleryPageDocument2Cursor(document, 'last'),
-      favoriteSortOrder: sortOrderText == 'Published Time'
-          ? FavoriteSortOrder.publishedTime
-          : sortOrderText == 'Favorited Time'
-              ? FavoriteSortOrder.favoritedTime
-              : null,
+      galleries: galleries,
+      prevGid: cursors['prev'],
+      nextGid: cursors['next'],
+      lastGid: cursors['last'],
+      favoriteSortOrder: switch (sort) {
+        'Published Time' => FavoriteSortOrder.publishedTime,
+        'Favorited Time' => FavoriteSortOrder.favoritedTime,
+        _ => null,
+      },
       totalCount: _galleryPageDocument2TotalCount(document),
     );
   }
 
-  static GalleryPageInfo _extendedGalleryPageDocument2GalleryListAndPageInfo(Document document) {
-    List<Element> galleryListElements = document.querySelectorAll('.itg.glte > tbody > tr');
-    String? sortOrderText = document.querySelector('.searchnav > div > select > option[selected]')?.text;
+  static List<Gallery> _galleryRows(Document document) {
+    List<Gallery> table(String selector, Gallery Function(Element) parseRow, {bool hasHeader = true}) {
+      // Single-cell rows are ads. Extended rows can themselves contain a nested table.
+      return [
+        for (final row in document.querySelectorAll('$selector > tbody > tr'))
+          if (row.children.length != 1 && (!hasHeader || row.querySelector('th') == null)) parseRow(row),
+      ];
+    }
 
-    return GalleryPageInfo(
-      galleries: galleryListElements
-
-          /// remove ad
-          .where((element) => element.children.length != 1)
-          .map(_parseExtendedGallery)
-          .toList(),
-      prevGid: _galleryPageDocument2Cursor(document, 'prev'),
-      nextGid: _galleryPageDocument2Cursor(document, 'next'),
-      lastGid: _galleryPageDocument2Cursor(document, 'last'),
-      favoriteSortOrder: sortOrderText == 'Published Time'
-          ? FavoriteSortOrder.publishedTime
-          : sortOrderText == 'Favorited Time'
-              ? FavoriteSortOrder.favoritedTime
-              : null,
-      totalCount: _galleryPageDocument2TotalCount(document),
-    );
+    final lists = document.querySelectorAll('.itg');
+    if (lists.any((list) => list.classes.contains('gltm'))) {
+      return table('.itg.gltm', _parseMinimalGallery);
+    }
+    if (lists.any((list) => list.classes.contains('gltc'))) {
+      return table('.itg.gltc', _parseCompactGallery);
+    }
+    if (lists.any((list) => list.classes.contains('glte'))) {
+      return table('.itg.glte', _parseExtendedGallery, hasHeader: false);
+    }
+    return document.querySelectorAll('.itg.gld > div').map(_parseThumbnailGallery).toList();
   }
 
-  static GalleryPageInfo _compactGalleryPageDocument2GalleryPageInfo(Document document) {
-    List<Element> galleryListElements = document.querySelectorAll('.itg.gltc > tbody > tr');
-    String? sortOrderText = document.querySelector('.searchnav > div > select > option[selected]')?.text;
-
-    return GalleryPageInfo(
-      galleries: galleryListElements
-
-          /// remove ad and table header
-          .where((element) => element.children.length != 1 && element.querySelector('th') == null)
-          .map(_parseCompactGallery)
-          .toList(),
-      prevGid: _galleryPageDocument2Cursor(document, 'prev'),
-      nextGid: _galleryPageDocument2Cursor(document, 'next'),
-      lastGid: _galleryPageDocument2Cursor(document, 'last'),
-      favoriteSortOrder: sortOrderText == 'Published Time'
-          ? FavoriteSortOrder.publishedTime
-          : sortOrderText == 'Favorited Time'
-              ? FavoriteSortOrder.favoritedTime
-              : null,
-      totalCount: _galleryPageDocument2TotalCount(document),
-    );
-  }
-
-  static GalleryPageInfo _thumbnailGalleryPageDocument2GalleryListAndPageInfo(Document document) {
-    List<Element> galleryListElements = document.querySelectorAll('.itg.gld > div');
-    String? sortOrderText = document.querySelector('.searchnav > div > select > option[selected]')?.text;
-
-    return GalleryPageInfo(
-      galleries: galleryListElements.map(_parseThumbnailGallery).toList(),
-      prevGid: _galleryPageDocument2Cursor(document, 'prev'),
-      nextGid: _galleryPageDocument2Cursor(document, 'next'),
-      lastGid: _galleryPageDocument2Cursor(document, 'last'),
-      favoriteSortOrder: sortOrderText == 'Published Time'
-          ? FavoriteSortOrder.publishedTime
-          : sortOrderText == 'Favorited Time'
-              ? FavoriteSortOrder.favoritedTime
-              : null,
-      totalCount: _galleryPageDocument2TotalCount(document),
-    );
-  }
-
-  static String? _galleryPageDocument2Cursor(Document document, String direction) {
-    final parameter = direction == 'last' ? 'prev' : direction;
-    for (final link in document.querySelectorAll('a#u$direction[href], a#d$direction[href]')) {
+  static Map<String, String> _galleryCursors(Document document) {
+    final cursors = <String, String>{};
+    const directions = {'uprev': 'prev', 'dprev': 'prev', 'unext': 'next', 'dnext': 'next', 'ulast': 'last', 'dlast': 'last'};
+    for (final link in document.querySelectorAll('a[id][href]')) {
+      final direction = directions[link.id];
+      if (direction == null || cursors.containsKey(direction)) {
+        continue;
+      }
       final uri = Uri.tryParse(link.attributes['href']!.trim());
       if (uri == null || (direction == 'last' && !_isGalleryIndexLink(uri))) {
         continue;
       }
-
       try {
+        final parameter = direction == 'last' ? 'prev' : direction;
         final cursor = validGalleryPageCursor(uri.queryParametersAll[parameter]?.singleOrNull);
         if (cursor != null) {
-          return cursor;
+          cursors[direction] = cursor;
         }
       } on FormatException {
         // The other navigation bar may still contain a usable link.
         continue;
       }
     }
-    return null;
+    return cursors;
   }
 
   // A Last link supplies a cursor only. The request still uses the submitted search and its filters.
@@ -332,7 +273,7 @@ class EHSpiderParser {
     final document = parse(html);
     final table = document.querySelector('table.itg.gltc');
     if (table == null) {
-      throw _invalidRanklistPage();
+      throw _invalidGalleryPage();
     }
     final galleries = <Gallery>[];
     final ranks = includeRanks ? <Gallery, int>{} : const <Gallery, int>{};
@@ -345,13 +286,13 @@ class EHSpiderParser {
 
       final rankCell = row.children.first;
       if (rankCell.classes.contains('gl1c') || row.querySelector('.gl1c') == null) {
-        throw _invalidRanklistPage();
+        throw _invalidGalleryPage();
       }
       final Gallery gallery;
       try {
         gallery = _parseCompactGallery(row);
       } catch (_) {
-        throw _invalidRanklistPage();
+        throw _invalidGalleryPage();
       }
       galleries.add(gallery);
       if (includeRanks) {
@@ -373,7 +314,7 @@ class EHSpiderParser {
     final countLink = countCell?.querySelector('a');
     final pageCount = countLink != null || countCell?.classes.contains('ptds') == true ? int.tryParse(countCell!.text.trim()) ?? -1 : -1;
     if (pageCount >= 0 && (pageCount == 0 || (countLink != null && _ranklistPageIndex(countLink, period) != pageCount - 1))) {
-      throw _invalidRanklistPage();
+      throw _invalidGalleryPage();
     }
     final selected = pagination?.where((cell) => cell.classes.contains('ptds')).toList();
     if (selected != null && selected.isNotEmpty) {
@@ -385,7 +326,7 @@ class EHSpiderParser {
           (pageCount > 0 && index > pageCount) ||
           (link != null && _ranklistPageIndex(link, period) != index - 1) ||
           (pageIndex != null && index != pageIndex + 1)) {
-        throw _invalidRanklistPage();
+        throw _invalidGalleryPage();
       }
     }
 
@@ -400,7 +341,7 @@ class EHSpiderParser {
     if ((pageCount > 0 && [pageIndex, prev, next].nonNulls.any((index) => index >= pageCount)) ||
         (pageIndex != null && ((prev != null && prev >= pageIndex) || (next != null && next <= pageIndex))) ||
         (galleries.isEmpty && (pageCount < 0 || !confirmsEmptyPage))) {
-      throw _invalidRanklistPage();
+      throw _invalidGalleryPage();
     }
     return (
       galleries: galleries,
@@ -418,19 +359,19 @@ class EHSpiderParser {
         (uri.hasAuthority && uri.host != 'e-hentai.org') ||
         (uri.hasScheme && uri.scheme != 'https') ||
         (uri.path.isNotEmpty && uri.path != '/toplist.php' && uri.path != 'toplist.php')) {
-      throw _invalidRanklistPage();
+      throw _invalidGalleryPage();
     }
     final params = uri.queryParametersAll;
     final type = params['tl'];
     final indexes = [...?params['p'], ...?params['page']];
     final index = indexes.isEmpty && type != null ? 0 : int.tryParse(indexes.singleOrNull ?? '');
     if (index == null || index < 0 || (type != null && (type.length != 1 || (period != null && type.single != '$period')))) {
-      throw _invalidRanklistPage();
+      throw _invalidGalleryPage();
     }
     return index;
   }
 
-  static EHSiteException _invalidRanklistPage() =>
+  static EHSiteException _invalidGalleryPage() =>
       EHSiteException(type: EHSiteExceptionType.ehServerError, message: 'ehServerError'.tr, shouldPauseAllDownloadTasks: false);
 
   // In some page like favorite page or ranklist page, infos like uploader, pageCount, favorited info, rated info is
@@ -438,7 +379,12 @@ class EHSpiderParser {
   static ({GalleryDetail galleryDetails, String apikey}) detailPage2GalleryAndDetailAndApikey(Headers headers, dynamic data) {
     Document document = parse(data as String);
 
-    GalleryUrl galleryUrl = GalleryUrl.parse(document.querySelector('#gd5 > p > a')!.attributes['href']!.split('?')[0]);
+    final sidebars = document.querySelectorAll('#gd5');
+    final controls = sidebars.first.children;
+    final reportLink = document.querySelector('#gd5 > p > a')!.attributes['href']!;
+    final archive = controls.elementAtOrNull(1)?.querySelector('a');
+    final torrent = controls.elementAtOrNull(2)?.querySelector('a');
+    GalleryUrl galleryUrl = GalleryUrl.parse(reportLink.split('?')[0]);
     String rawTitle = document.querySelector('#gn')!.text;
     String japaneseTitle = document.querySelector('#gj')!.text;
     String coverStyle = document.querySelector('#gd1 > div')?.attributes['style'] ?? '';
@@ -452,7 +398,8 @@ class EHSpiderParser {
     int pageCount = int.parse((document.querySelector('#gdd > table > tbody > tr:nth-child(5) > .gdt2')?.text ?? '').split(' ')[0]);
     double rating = _parseGalleryRating(document.querySelector('#grt2')!);
     int? favoriteTagIndex = _parseFavoriteTagIndexByOffset(document);
-    String? favoriteTagName = document.querySelector('#fav > .i')?.attributes['style'] == null ? null : document.querySelector('#favoritelink')?.text;
+    final favoriteLink = document.querySelector('#favoritelink')?.text;
+    final favoriteTagName = favoriteTagIndex == null ? null : favoriteLink;
     LinkedHashMap<String, List<GalleryTag>> tags = _detailPageDocument2Tags(document);
     String language = document.querySelector('#gdd > table > tbody')?.children[3].children[1].nodes[0].text?.trim() ?? '';
     String? uploader = document.querySelector('#gdn > a')?.text;
@@ -462,6 +409,7 @@ class EHSpiderParser {
 
     GalleryDetail galleryDetail = GalleryDetail(
       galleryUrl: galleryUrl,
+      petitions: sidebars.length == 1 ? _galleryPetitions(document, sidebars.single, galleryUrl, reportLink) : const {},
       rawTitle: rawTitle,
       japaneseTitle: isEmptyOrNull(japaneseTitle) ? null : japaneseTitle,
       category: category,
@@ -472,6 +420,7 @@ class EHSpiderParser {
       hasRated: document.querySelector('#rating_image')!.attributes['class']!.split(' ').length > 1 ? true : false,
       favoriteTagIndex: favoriteTagIndex,
       favoriteTagName: favoriteTagName,
+      showsAddToFavorites: favoriteTagIndex == null && favoriteLink?.trim() == 'Add to Favorites',
       language: language,
       uploader: uploader,
       publishTime: publishTime,
@@ -480,9 +429,9 @@ class EHSpiderParser {
       ratingCount: int.parse(document.querySelector('#rating_count')?.text ?? '0'),
       size: document.querySelector('#gdd > table > tbody')?.children[4].children[1].text ?? '',
       favoriteCount: _parseGalleryDetailsFavoriteCount(document),
-      torrentCount: RegExp(r'\d+').firstMatch(document.querySelector('#gd5')?.children[2].querySelector('a')?.text ?? '')?.group(0) ?? '0',
-      torrentPageUrl: document.querySelector('#gd5')?.children[2].querySelector('a')?.attributes['onclick']?.split('\'')[1] ?? '',
-      archivePageUrl: document.querySelector('#gd5')?.children[1].querySelector('a')?.attributes['onclick']?.split('\'')[1] ?? '',
+      torrentCount: RegExp(r'\d+').firstMatch(torrent?.text ?? '')?.group(0) ?? '0',
+      torrentPageUrl: torrent?.attributes['onclick']?.split("'").elementAtOrNull(1) ?? '',
+      archivePageUrl: archive?.attributes['onclick']?.split("'").elementAtOrNull(1) ?? '',
       parentGalleryUrl: GalleryUrl.tryParse(document.querySelector('#gdd > table > tbody > tr:nth-child(1) > .gdt2 > a')?.attributes['href'] ?? ''),
       childrenGalleries: _detailPageDocument2ChildrenGalleries(document),
       comments: _parseGalleryDetailsComments(document.querySelectorAll('#cdiv > .c1')),
@@ -497,6 +446,37 @@ class EHSpiderParser {
     String apikey = RegExp(r'var apikey = "(\w+)"').firstMatch(script)?.group(1) ?? '';
 
     return (galleryDetails: galleryDetail, apikey: apikey);
+  }
+
+  // Only retain the type of a verified sidebar entry, never a URL or executable text.
+  static Set<GalleryPetition> _galleryPetitions(Document document, Element sidebar, GalleryUrl gallery, String reportLink) {
+    if (gallery.gid <= 0 || (reportLink != gallery.url && reportLink != '${gallery.url}?report=select')) {
+      return const {};
+    }
+    final links = sidebar.querySelectorAll('p > a');
+    final expunge = GalleryPetition.expunge.address(gallery).toString();
+    final rename = links.where((a) => a.id == 'renamelink').singleOrNull;
+    return {
+      if (links.any((a) => a.attributes['href'] == expunge && !a.attributes.containsKey('onclick'))) GalleryPetition.expunge,
+      if (rename != null && rename.attributes['href'] == '#' && rename.attributes['onclick'] == 'return pop_ren()' && _hasRenamePopup(document, gallery))
+        GalleryPetition.rename,
+    };
+  }
+
+  static bool _hasRenamePopup(Document document, GalleryUrl gallery) {
+    // Match the known declarations as inert text in a single inline script.
+    final base = 'var base_url = "${Uri.parse(gallery.url).origin}/";';
+    final popup = 'var popbase = base_url+"${GalleryPetition.popupPath(gallery)}";';
+    const handler = 'function pop_ren(){return popUp(popbase+"rename",675,415);}';
+    for (final script in document.querySelectorAll('script:not([src])')) {
+      final source = script.text;
+      if (!source.contains(handler)) {
+        continue;
+      }
+      final lines = const LineSplitter().convert(source).map((line) => line.trim());
+      return lines.contains(base) && lines.contains(popup) && lines.contains(handler);
+    }
+    return false;
   }
 
   static LinkedHashMap<String, List<GalleryTag>> _detailPageDocument2Tags(Document document) {
@@ -656,7 +636,7 @@ class EHSpiderParser {
     final body = data is String ? json.decode(data) : data;
     final entries = body is Map ? body['gmetadata'] : null;
     if (entries is! List || (!allowEmpty && entries.isEmpty)) {
-      throw EHParseException(type: EHParseExceptionType.getMetaDataFailed, message: 'getMetaDataFailed'.tr, shouldPauseAllDownloadTasks: false);
+      throw EHParseException(type: EHParseExceptionType.getMetaDataFailed, message: 'galleryMetadataFailed'.tr, shouldPauseAllDownloadTasks: false);
     }
     return entries;
   }
@@ -721,14 +701,12 @@ class EHSpiderParser {
   }
 
   static GalleryNote favoritePopup2GalleryNote(Headers headers, dynamic data) {
-    Document document = parse(data as String);
-
-    String note = document.querySelector('#galpop > div > div:nth-child(3) > textarea')!.text;
-
-    /// 1 / 1000 favorite note slots used. [?]
-    String usedSlotDesc = document.querySelector('#galpop > div > div:nth-child(3) > div:nth-child(6)')!.text;
-
-    return GalleryNote(note: note);
+    final document = parse(data as String);
+    final fields = document.querySelectorAll('#galpop textarea[name="favnote"]');
+    if (fields.length != 1 || fields.single.attributes.containsKey('disabled')) {
+      throw const FormatException('Invalid favorite note field');
+    }
+    return GalleryNote(note: fields.single.text);
   }
 
   static Map<String, List> favoritePage2FavoriteTagsAndCounts(Headers headers, dynamic data) {
@@ -949,7 +927,7 @@ class EHSpiderParser {
     List<Element> tagDivs = document.querySelectorAll('#usertags_outer > div');
     List<WatchedTag> tags = tagDivs.where((element) => element.id != 'usertag_0').map(
       (div) {
-        String tagId = div.id!.replaceFirst('usertag_', '');
+        String tagId = div.id.replaceFirst('usertag_', '');
         String title = div.querySelector('#tagpreview_$tagId')?.attributes['title'] ?? '';
         List<String> list = title.split(':').toList();
         String namespace = list.length == 2 && list[0].isNotEmpty ? list[0] : 'temp';
@@ -1201,366 +1179,184 @@ class EHSpiderParser {
     return (headers['Location'] as List<String>).first.split('/').last;
   }
 
-  static Gallery _parseMinimalGallery(Element tr) {
-    GalleryImage? cover = _parseMinimalGalleryCover(tr);
+  // html 0.15.1 counts text nodes for :nth-child(). Use element siblings
+  // so a line break between the cover and metadata does not change the row.
+  static Gallery _parseMinimalGallery(Element row) => _parseListedGallery(
+        row,
+        link: '.gl3m.glname > a',
+        category: '.gl1m.glcat > div',
+        cover: '.gl2m > .glthumb > div > img',
+        rating: '.gl4m > .ir',
+        favorite: '.gl2m > .glthumb + div > [id][style]',
+        uploader: '.gl5m.glhide > div > a',
+        published: '.gl2m > .glthumb + div',
+      );
 
-    Gallery gallery = Gallery(
-      galleryUrl: GalleryUrl.parse(tr.querySelector('.gl3m.glname > a')?.attributes['href'] ?? ''),
-      title: tr.querySelector('.glink')?.text ?? '',
-      category: tr.querySelector('.gl1m.glcat > div')?.text ?? '',
-      cover: cover!,
-      pageCount: null,
-      rating: _parseGalleryRating(tr),
-      hasRated: tr.querySelector('.gl4m > .ir')!.attributes['class']!.split(' ').length > 1 ? true : false,
-      favoriteTagIndex: _parseMinimalGalleryFavoriteTagIndex(tr),
-      favoriteTagName: tr.querySelector('.gl2m > div:nth-child(2) > [id][style]')?.attributes['title'],
-      tags: LinkedHashMap<String, List<GalleryTag>>(),
-      uploader: tr.querySelector('.gl5m.glhide > div > a')?.text,
-      publishTime: tr.querySelector('.gl2m > div:nth-child(2)')?.text ?? '',
-      isExpunged: tr.querySelector('.gl2m > div:nth-child(2) > s') != null,
-    );
+  static Gallery _parseCompactGallery(Element row) => _parseListedGallery(
+        row,
+        link: '.gl3c.glname > a',
+        category: '.cn',
+        cover: '.gl2c > .glthumb > div > img',
+        rating: '.gl2c > .glthumb + div > .ir',
+        favorite: '.gl2c > .glthumb + div > [id][style]',
+        uploader: '.gl4c.glhide > div > a',
+        published: '.gl2c > .glthumb + div > [id]',
+        pages: const ('.gl4c.glhide > div', 1),
+        tags: _parseGalleryTags(row, compact: true),
+      );
 
-    return gallery;
-  }
+  static Gallery _parseExtendedGallery(Element row) => _parseListedGallery(
+        row,
+        link: '.gl1e > div > a',
+        category: '.cn',
+        cover: '.gl1e > div > a > img',
+        rating: '.gl3e > .ir',
+        favorite: '.gl3e > [id][style]',
+        uploader: '.gl3e > div > a',
+        published: '.gl3e > div[id]',
+        pages: const ('.gl3e > div', 4),
+        tags: _parseGalleryTags(row, compact: false),
+      );
 
-  static Gallery _parseCompactGallery(Element tr) {
-    LinkedHashMap<String, List<GalleryTag>> tags = _parseCompactGalleryTags(tr);
-    GalleryImage? cover = _parseCompactGalleryCover(tr);
+  static Gallery _parseThumbnailGallery(Element row) => _parseListedGallery(
+        row,
+        link: 'a',
+        category: '.cs',
+        cover: '.gl3t > a > img',
+        rating: '.gl5t > div > .ir',
+        favorite: '.gl5t > div > [id][style]',
+        published: '.gl5t > div > div[id]',
+        pages: const ('.gl5t > div > div', 1),
+      );
 
-    Gallery gallery = Gallery(
-      galleryUrl: GalleryUrl.parse(tr.querySelector('.gl3c.glname > a')?.attributes['href'] ?? ''),
-      title: tr.querySelector('.glink')?.text ?? '',
-      category: tr.querySelector('.cn')?.text ?? '',
-      cover: cover!,
-      pageCount: _parseCompactGalleryPageCount(tr),
-      rating: _parseGalleryRating(tr),
-      hasRated: tr.querySelector('.gl2c > div:nth-child(2) > .ir')!.attributes['class']!.split(' ').length > 1 ? true : false,
-      favoriteTagIndex: _parseCompactGalleryFavoriteTagIndex(tr),
-      favoriteTagName: tr.querySelector('.gl2c > div:nth-child(2) > [id][style]')?.attributes['title'],
+  static Gallery _parseListedGallery(
+    Element row, {
+    required String link,
+    required String category,
+    required String cover,
+    required String rating,
+    required String favorite,
+    required String published,
+    String? uploader,
+    (String, int)? pages,
+    LinkedHashMap<String, List<GalleryTag>>? tags,
+  }) {
+    final url = GalleryUrl.tryParse(row.querySelector(link)?.attributes['href'] ?? '');
+    final image = _parseGalleryCover(row.querySelector(cover));
+    if (url == null || image == null) {
+      // A truncated response must not be mistaken for an empty or complete page.
+      throw _invalidGalleryPage();
+    }
+    final marker = row.querySelector(favorite);
+    tags ??= LinkedHashMap();
+    return Gallery(
+      galleryUrl: url,
+      title: row.querySelector('.glink')?.text ?? '',
+      category: row.querySelector(category)?.text ?? '',
+      cover: image,
+      pageCount: _parseGalleryPageCount(row, pages),
+      rating: _parseGalleryRating(row),
+      hasRated: (row.querySelector(rating)?.classes.length ?? 0) > 1,
+      favoriteTagIndex: _parseGalleryFavoriteTagIndex(marker),
+      favoriteTagName: marker?.attributes['title'],
       tags: tags,
       language: tags['language']?[0].tagData.key,
-      uploader: tr.querySelector('.gl4c.glhide > div > a')?.text,
-      publishTime: tr.querySelector('.gl2c > div:nth-child(2) > [id]')?.text ?? '',
-      isExpunged: tr.querySelector('.gl2c > div:nth-child(2) > [id] > s') != null,
+      uploader: uploader == null ? null : row.querySelector(uploader)?.text,
+      publishTime: row.querySelector(published)?.text ?? '',
+      isExpunged: row.querySelector('$published > s') != null,
     );
-
-    return gallery;
   }
 
-  static Gallery _parseExtendedGallery(Element tr) {
-    LinkedHashMap<String, List<GalleryTag>> tags = _parseExtendedGalleryTags(tr);
-    GalleryImage? cover = _parseExtendedGalleryCover(tr);
+  static final _tagColor = RegExp(r'color:#([0-9a-fA-F]{3,6});');
+  static final _tagBackground = RegExp(r'background:radial-gradient\(#.*,#([0-9a-fA-F]{3,6})\)');
 
-    Gallery gallery = Gallery(
-      galleryUrl: GalleryUrl.parse(tr.querySelector('.gl1e > div > a')?.attributes['href'] ?? ''),
-      title: tr.querySelector('.glink')?.text ?? '',
-      category: tr.querySelector('.cn')?.text ?? '',
-      cover: cover!,
-      pageCount: _parseExtendedGalleryPageCount(tr),
-      rating: _parseGalleryRating(tr),
-      hasRated: tr.querySelector('.gl3e > .ir')!.attributes['class']!.split(' ').length > 1 ? true : false,
-      favoriteTagIndex: _parseExtendedGalleryFavoriteTagIndex(tr),
-      favoriteTagName: tr.querySelector('.gl3e > [id][style]')?.attributes['title'],
-      tags: tags,
-      language: tags['language']?[0].tagData.key,
-      uploader: tr.querySelector('.gl3e > div > a')?.text,
-      publishTime: tr.querySelector('.gl3e > div[id]')?.text ?? '',
-      isExpunged: tr.querySelector('.gl3e > div[id] > s') != null,
-    );
-
-    return gallery;
-  }
-
-  static Gallery _parseThumbnailGallery(Element div) {
-    GalleryImage? cover = _parseThumbnailGalleryCover(div);
-
-    Gallery gallery = Gallery(
-      galleryUrl: GalleryUrl.parse(div.querySelector('a')?.attributes['href'] ?? ''),
-      title: div.querySelector('.glink')?.text ?? '',
-      category: div.querySelector('.cs')?.text ?? '',
-      cover: cover!,
-      pageCount: _parseThumbnailGalleryPageCount(div),
-      rating: _parseGalleryRating(div),
-      hasRated: div.querySelector('.gl5t > div > .ir')!.attributes['class']!.split(' ').length > 1 ? true : false,
-      favoriteTagIndex: _parseThumbnailGalleryFavoriteTagIndex(div),
-      favoriteTagName: div.querySelector('.gl5t > div > [id][style]')?.attributes['title'],
-      tags: LinkedHashMap(),
-      publishTime: div.querySelector('.gl5t > div > div[id]')?.text ?? '',
-      isExpunged: div.querySelector('.gl5t > div > div[id] > s') != null,
-    );
-
-    return gallery;
-  }
-
-  static LinkedHashMap<String, List<GalleryTag>> _parseExtendedGalleryTags(Element tr) {
-    LinkedHashMap<String, List<GalleryTag>> tags = LinkedHashMap();
-    List<Element> tagDivs = tr.querySelectorAll('.gl2e > div > a > div > div:nth-child(1) > table > tbody > tr > td > div').toList();
-    for (Element tagDiv in tagDivs) {
-      /// eg: language:english
-      String pair = tagDiv.attributes['title'] ?? '';
-      if (pair.isEmpty) {
+  static LinkedHashMap<String, List<GalleryTag>> _parseGalleryTags(Element row, {required bool compact}) {
+    final LinkedHashMap<String, List<GalleryTag>> tags = LinkedHashMap();
+    final selector = compact ? '.gt' : '.gl2e > div > a > div > div > table > tbody > tr > td > div';
+    for (final tag in row.querySelectorAll(selector)) {
+      final title = tag.attributes['title'] ?? '';
+      if (title.isEmpty) {
+        continue;
+      }
+      final pair = title.split(':');
+      if (pair.length < 2 || pair[1].isEmpty || (compact && pair.length != 2)) {
         continue;
       }
 
-      /// some tag doesn't has a namespace
-      List<String> list = pair.split(':').toList();
-      String namespace = list[0].isNotEmpty ? list[0] : 'temp';
-      String key = list[1];
-      TagData tagData = TagData(namespace: namespace, key: key);
-
-      String style = tagDiv.attributes['style'] ?? '';
-      String? color = RegExp(r'color:#(.*?);').firstMatch(style)?.group(1);
-      String? backgroundColor = RegExp(r'background:radial-gradient\(#.*,#(.*)\)').firstMatch(style)?.group(1);
-
+      final namespace = pair.first.isEmpty ? 'temp' : pair.first;
+      final style = tag.attributes['style'] ?? '';
+      final color = _tagColor.firstMatch(style)?.group(1);
+      final background = _tagBackground.firstMatch(style)?.group(1);
       tags.putIfAbsent(namespace, () => []).add(GalleryTag(
-            tagData: tagData,
+            tagData: TagData(namespace: namespace, key: pair[1]),
             color: color == null ? null : Color(int.parse('FF$color', radix: 16)),
-            backgroundColor: backgroundColor == null ? null : Color(int.parse('FF$backgroundColor', radix: 16)),
+            backgroundColor: background == null ? null : Color(int.parse('FF$background', radix: 16)),
           ));
     }
     return tags;
   }
 
-  static LinkedHashMap<String, List<GalleryTag>> _parseCompactGalleryTags(Element tr) {
-    LinkedHashMap<String, List<GalleryTag>> tags = LinkedHashMap();
-    List<Element> tagDivs = tr.querySelectorAll('.gt').toList();
-    for (Element tagDiv in tagDivs) {
-      /// eg: language:english
-      String pair = tagDiv.attributes['title'] ?? '';
-      if (pair.isEmpty) {
-        continue;
+  static final _coverSize = RegExp(r'\d+');
+
+  static GalleryImage? _parseGalleryCover(Element? img) {
+    final style = img?.attributes['style'];
+    final url = img?.attributes['data-src'] ?? img?.attributes['src'];
+    if (url == null || url.isEmpty || style == null) {
+      return null;
+    }
+
+    // The site lists height before width, e.g. height:296px;width:250px.
+    final sizes = _coverSize.allMatches(style).toList();
+    if (sizes.length < 2) {
+      return null;
+    }
+    return GalleryImage(
+      url: url,
+      height: double.parse(sizes[0][0]!),
+      width: double.parse(sizes[1][0]!),
+    );
+  }
+
+  static final _pageCountField = RegExp(r'^(\d+)(?:\s+pages?)?$');
+
+  static int? _parseGalleryPageCount(Element row, (String, int)? pages) {
+    if (pages == null) {
+      return null;
+    }
+    final (selector, index) = pages;
+    // Favorites can omit the count. Thumbnails may put it in a second metadata block.
+    for (final field in row.querySelectorAll(selector).skip(index)) {
+      final count = _pageCountField.firstMatch(field.text.trim())?.group(1);
+      if (count != null) {
+        return int.tryParse(count);
       }
-
-      /// some tag doesn't has a namespace
-      List<String> list = pair.split(':').toList();
-      String namespace = list[0].isNotEmpty ? list[0] : 'temp';
-      String key = list[1];
-      TagData tagData = TagData(namespace: namespace, key: key);
-
-      String style = tagDiv.attributes['style'] ?? '';
-      String? color = RegExp(r'color:#(.*?);').firstMatch(style)?.group(1);
-      String? backgroundColor = RegExp(r'background:radial-gradient\(#.*,#(.*)\)').firstMatch(style)?.group(1);
-
-      tags.putIfAbsent(namespace, () => []).add(GalleryTag(
-            tagData: tagData,
-            color: color == null ? null : Color(int.parse('FF$color', radix: 16)),
-            backgroundColor: backgroundColor == null ? null : Color(int.parse('FF$backgroundColor', radix: 16)),
-          ));
     }
-    return tags;
+    return null;
   }
 
-  static GalleryImage? _parseMinimalGalleryCover(Element tr) {
-    Element? img = tr.querySelector('.gl2m > .glthumb > div > img');
-    if (img == null) {
-      return null;
-    }
-    String coverUrl = img.attributes['data-src'] ?? img.attributes['src'] ?? '';
-
-    /// eg: height:296px;width:250px
-    String? style = img.attributes['style'];
-    if (style == null) {
-      return null;
-    }
-    RegExp sizeReg = RegExp(r'(\d+)');
-    List<RegExpMatch> sizes = sizeReg.allMatches(style).toList();
-
-    String? height = sizes[0].group(0);
-    String? width = sizes[1].group(0);
-    if (height == null || width == null) {
-      return null;
-    }
-    return GalleryImage(
-      url: coverUrl,
-      height: double.parse(height),
-      width: double.parse(width),
-    );
-  }
-
-  static GalleryImage? _parseCompactGalleryCover(Element tr) {
-    Element? img = tr.querySelector('.gl2c > .glthumb > div > img');
-    if (img == null) {
-      return null;
-    }
-    String coverUrl = img.attributes['data-src'] ?? img.attributes['src'] ?? '';
-
-    /// eg: height:296px;width:250px
-    String? style = img.attributes['style'];
-    if (style == null) {
-      return null;
-    }
-    RegExp sizeReg = RegExp(r'(\d+)');
-    List<RegExpMatch> sizes = sizeReg.allMatches(style).toList();
-
-    String? height = sizes[0].group(0);
-    String? width = sizes[1].group(0);
-    if (height == null || width == null) {
-      return null;
-    }
-    return GalleryImage(
-      url: coverUrl,
-      height: double.parse(height),
-      width: double.parse(width),
-    );
-  }
-
-  static GalleryImage? _parseExtendedGalleryCover(Element tr) {
-    Element? img = tr.querySelector('.gl1e > div > a > img');
-    if (img == null) {
-      return null;
-    }
-    String coverUrl = img.attributes['data-src'] ?? img.attributes['src'] ?? '';
-
-    /// eg: height:296px;width:250px
-    String? style = img.attributes['style'];
-    if (style == null) {
-      return null;
-    }
-    RegExp sizeReg = RegExp(r'(\d+)');
-    List<RegExpMatch> sizes = sizeReg.allMatches(style).toList();
-
-    String? height = sizes[0].group(0);
-    String? width = sizes[1].group(0);
-    if (height == null || width == null) {
-      return null;
-    }
-    return GalleryImage(
-      url: coverUrl,
-      height: double.parse(height),
-      width: double.parse(width),
-    );
-  }
-
-  static GalleryImage? _parseThumbnailGalleryCover(Element div) {
-    Element? img = div.querySelector('.gl3t > a > img');
-    if (img == null) {
-      return null;
-    }
-    String coverUrl = img.attributes['data-src'] ?? img.attributes['src'] ?? '';
-
-    /// eg: height:296px;width:250px
-    String? style = img.attributes['style'];
-    if (style == null) {
-      return null;
-    }
-    RegExp sizeReg = RegExp(r'(\d+)');
-    List<RegExpMatch> sizes = sizeReg.allMatches(style).toList();
-
-    String? height = sizes[0].group(0);
-    String? width = sizes[1].group(0);
-    if (height == null || width == null) {
-      return null;
-    }
-    return GalleryImage(
-      url: coverUrl,
-      height: double.parse(height),
-      width: double.parse(width),
-    );
-  }
-
-  static int? _parseCompactGalleryPageCount(Element tr) {
-    List<Element> divs = tr.querySelectorAll('.gl4c.glhide > div');
-
-    /// favorite page
-    if (divs.isEmpty) {
-      return null;
-    }
-
-    /// eg: '66 pages'
-    String pageCountDesc = divs[1].text;
-    return int.parse(pageCountDesc.split(' ')[0]);
-  }
-
-  static int? _parseExtendedGalleryPageCount(Element tr) {
-    List<Element> divs = tr.querySelectorAll('.gl3e > div');
-
-    /// favorite page
-    if (divs.isEmpty) {
-      return null;
-    }
-
-    /// eg: '66 pages'
-    String pageCountDesc = divs[4].text;
-    return int.parse(pageCountDesc.split(' ')[0]);
-  }
-
-  static int? _parseThumbnailGalleryPageCount(Element div) {
-    List<Element> divs = div.querySelectorAll('.gl5t > div:nth-child(1) > div');
-
-    /// favorite page
-    if (divs.isEmpty) {
-      return null;
-    }
-
-    /// eg: '66 pages'
-    String pageCountDesc = divs[1].text;
-    return int.parse(pageCountDesc.split(' ')[0]);
-  }
+  static final _ratingOffset = RegExp(r'(-?\d+)px');
 
   static double _parseGalleryRating(Element tr) {
-    /// eg: style="background-position:-16px -1px;opacity:1"
-    String style = tr.querySelector('.ir')?.attributes['style'] ?? '';
-    if (style.isEmpty) {
+    // Full stars are 16px apart. The -21px row denotes a half star.
+    final style = tr.querySelector('.ir')?.attributes['style'] ?? '';
+    final offsets = _ratingOffset.allMatches(style).take(2).toList();
+    if (offsets.length != 2) {
       return 0;
     }
-
-    RegExp offsetsReg = RegExp(r'-*(\d+)+px');
-    List<RegExpMatch> offsets = offsetsReg.allMatches(style).toList();
-
-    /// eg: '0px'  '-16px'  '-32px'
-    String? xOffset = offsets[0].group(0);
-
-    /// eg: '-1px'  '-21px'
-    String? yOffset = offsets[1].group(0);
-
-    if (xOffset == null || yOffset == null) {
-      return 0;
-    }
-
-    int xOffsetInt = int.parse(xOffset.replaceAll('px', ''));
-    int yOffsetInt = int.parse(yOffset.replaceAll('px', ''));
-
-    double initValue = 5;
-    initValue -= -xOffsetInt / 16;
-    initValue -= yOffsetInt == -21 ? 0.5 : 0;
-
-    return initValue;
+    final x = int.tryParse(offsets.first[1]!);
+    final y = int.tryParse(offsets.last[1]!);
+    return x == null || y == null ? 0 : 5 + x / 16 - (y == -21 ? 0.5 : 0);
   }
 
-  static int? _parseMinimalGalleryFavoriteTagIndex(Element tr) {
-    String? style = tr.querySelector('.gl2m > div:nth-child(2) > [id][style]')?.attributes['style'];
+  static final _favoriteBorder = RegExp(r'border-color:#(\w{3});');
+
+  static int? _parseGalleryFavoriteTagIndex(Element? marker) {
+    final style = marker?.attributes['style'];
     if (style == null) {
       return null;
     }
-    final String color = RegExp(r'border-color:#(\w{3});').firstMatch(style)?.group(1) ?? '';
-    return UIConfig.favoriteTagIndex[color]!;
-  }
-
-  static int? _parseCompactGalleryFavoriteTagIndex(Element tr) {
-    String? style = tr.querySelector('.gl2c > div:nth-child(2) > [id][style]')?.attributes['style'];
-    if (style == null) {
-      return null;
-    }
-    final String color = RegExp(r'border-color:#(\w{3});').firstMatch(style)?.group(1) ?? '';
-    return UIConfig.favoriteTagIndex[color]!;
-  }
-
-  static int? _parseExtendedGalleryFavoriteTagIndex(Element tr) {
-    String? style = tr.querySelector('.gl3e > [id][style]')?.attributes['style'];
-    if (style == null) {
-      return null;
-    }
-    final String color = RegExp(r'border-color:#(\w{3});').firstMatch(style)?.group(1) ?? '';
-    return UIConfig.favoriteTagIndex[color]!;
-  }
-
-  static int? _parseThumbnailGalleryFavoriteTagIndex(Element div) {
-    String? style = div.querySelector('.gl5t > div > [id][style]')?.attributes['style'];
-    if (style == null) {
-      return null;
-    }
-    final String color = RegExp(r'border-color:#(\w{3});').firstMatch(style)?.group(1) ?? '';
-    return UIConfig.favoriteTagIndex[color]!;
+    final color = _favoriteBorder.firstMatch(style)?.group(1)?.toLowerCase();
+    return UIConfig.favoriteTagIndex[color] ?? (throw _invalidGalleryPage());
   }
 
   static int? _parseFavoriteTagIndexByOffset(Document document) {
@@ -1578,15 +1374,21 @@ class EHSpiderParser {
     return double.parse(RegExp(r'Average: (\d+.\d+\d+)').firstMatch(raw)?.group(1) ?? '0');
   }
 
-  static int _parseGalleryDetailsFavoriteCount(Document document) {
-    String? count = document.querySelector('#favcount')?.text;
-    if (count == null || count == 'Never') {
-      return 0;
-    } else if (count == 'Once') {
-      return 1;
-    } else {
-      return int.parse(count.split(' ')[0]);
+  static final _favoriteTimes = RegExp(r'^(\d+|\d{1,3}(?:,\d{3})+)(?:\s+times?)?$', caseSensitive: false);
+
+  static int? _parseGalleryDetailsFavoriteCount(Document document) {
+    final count = document.querySelector('#favcount')?.text.trim();
+    if (count == null || count.isEmpty) {
+      return null;
     }
+    if (count == 'Never') {
+      return 0;
+    }
+    if (count == 'Once') {
+      return 1;
+    }
+    final digits = _favoriteTimes.firstMatch(count)?[1];
+    return digits == null ? null : int.tryParse(digits.replaceAll(',', ''));
   }
 
   static List<({GalleryUrl galleryUrl, String title, String updateTime})> _detailPageDocument2ChildrenGalleries(Document document) {

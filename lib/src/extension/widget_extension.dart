@@ -1,12 +1,6 @@
 import 'package:animate_do/animate_do.dart';
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:jhentai/src/config/ui_config.dart';
-import 'package:jhentai/src/widget/eh_keyboard_listener.dart';
-import 'package:jhentai/src/widget/eh_mouse_button_listener.dart';
-
-import '../utils/route_util.dart';
 
 extension WidgetExtension on Widget {
   Widget center([Key? key]) {
@@ -33,16 +27,6 @@ extension WidgetExtension on Widget {
     );
   }
 
-  Widget withEscOrFifthButton2BackRightRoute() {
-    return EHKeyboardListener(
-      keyHandlers: {LogicalKeyboardKey.escape: popRightRoute},
-      child: EHMouseButtonListener(
-        mouseHandlers: {kBackMouseButton: popRightRoute},
-        child: this,
-      ),
-    );
-  }
-
   Widget enableMouseDrag({bool withScrollBar = true}) {
     return ScrollConfiguration(
       behavior: withScrollBar ? UIConfig.scrollBehaviourWithScrollBarWithMouse : UIConfig.scrollBehaviourWithoutScrollBarWithMouse,
@@ -51,7 +35,8 @@ extension WidgetExtension on Widget {
   }
 }
 
-extension StateExtension on State {
+mixin SafeSetStateMixin<T extends StatefulWidget> on State<T> {
+  @protected
   void setStateSafely(VoidCallback fn) {
     if (mounted) {
       setState(fn);

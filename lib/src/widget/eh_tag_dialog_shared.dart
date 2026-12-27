@@ -7,7 +7,6 @@ import 'package:jhentai/src/exception/eh_parse_exception.dart';
 import 'package:jhentai/src/exception/eh_site_exception.dart';
 import 'package:jhentai/src/extension/dio_exception_extension.dart';
 import 'package:jhentai/src/extension/widget_extension.dart';
-import 'package:jhentai/src/mixin/login_required_logic_mixin.dart';
 import 'package:jhentai/src/routes/routes.dart';
 import 'package:jhentai/src/setting/my_tags_setting.dart';
 import 'package:jhentai/src/setting/preference_setting.dart';
@@ -22,6 +21,7 @@ import 'package:jhentai/src/widget/eh_wheel_speed_controller.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
 import '../database/database.dart';
+import '../enum/loading_state.dart';
 import '../model/gallery_tag.dart';
 import '../model/tag_set.dart';
 import '../network/eh_request.dart';
@@ -29,412 +29,316 @@ import '../setting/user_setting.dart';
 import '../service/log.dart';
 import '../utils/color_util.dart';
 import '../utils/snack_util.dart';
-import '../utils/string_uril.dart';
-import 'loading_state_indicator.dart';
+import 'eh_tag_dialog_actions.dart';
 
 typedef OnTagVoted = void Function(bool isVotingUp, bool isCancel);
 
-/// Shared business logic (vote / tag-set operations) for the tag dialog (desktop)
-/// and the tag bottom sheet (mobile). Host states must also mix in
-/// [LoginRequiredMixin] to satisfy [showLoginToast].
-mixin EHTagVoteLogicMixin<T extends StatefulWidget> on State<T> implements LoginRequiredMixin {
+String _tagError(Object error) => switch (error) {
+      DioException() => error.errorMsg ?? '',
+      EHSiteException() => error.message,
+      EHParseException() => error.message.tr,
+      _ => error.toString(),
+    };
+
+/// Voting and tag-set writes are independent. Each owns its loading state
+/// until its request (including any cache refresh) finishes.
+mixin EHTagVoteLogicMixin<T extends StatefulWidget> on State<T> {
+  TagData get tagData;
+  int get gid;
+  String get token;
+  String get apikey;
+  OnTagVoted? get onTagVoted;
+  EHTagVoteStatus? get voteStatus;
+
+  late LoadingState voteUpState;
+  late LoadingState voteDownState;
+  late LoadingState addWatchedTagState;
+  late LoadingState addHiddenTagState;
+  bool? currentVote;
+
+  late (int, String, String, String) _target;
+  int _revision = 0;
+
+  (int, String, String, String) get _currentTarget => (gid, token, tagData.namespace, tagData.key);
+  (EHRequest, MyTagsSetting, int?, int) get _session => (ehRequest, myTagsSetting, userSetting.ipbMemberId.value, ehRequest.favoriteSessionRevision.value);
+  bool get _current => mounted && ModalRoute.of(context)?.isCurrent == true;
+
+  void initTagVoteState() {
+    _target = _currentTarget;
+    _revision++;
+    voteUpState = voteDownState = addWatchedTagState = addHiddenTagState = LoadingState.idle;
+    currentVote = switch (voteStatus) {
+      EHTagVoteStatus.up => true,
+      EHTagVoteStatus.down => false,
+      _ => null,
+    };
+  }
+
   @override
-  bool checkLogin() {
+  void didUpdateWidget(T oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_target != _currentTarget) {
+      initTagVoteState();
+    }
+  }
+
+  bool _canAct() {
+    if (!_current) {
+      return false;
+    }
     if (!userSetting.hasLoggedIn()) {
-      showLoginToast();
+      toast('needLoginToOperate'.tr);
       return false;
     }
     return true;
   }
 
-  @override
-  void showLoginToast() {
-    toast('needLoginToOperate'.tr);
-  }
+  bool get _writingTag => addWatchedTagState == LoadingState.loading || addHiddenTagState == LoadingState.loading;
 
-  TagData get tagData;
+  WatchedTag? _tagIn(int number) => myTagsSetting.onlineTags[number]?.tags.firstWhereOrNull(
+        (tag) => tag.tagData.namespace == tagData.namespace && tag.tagData.key == tagData.key,
+      );
 
-  int get gid;
-
-  String get token;
-
-  String get apikey;
-
-  OnTagVoted? get onTagVoted;
-
-  EHTagVoteStatus? get voteStatus;
-
-  LoadingState voteUpState = LoadingState.idle;
-  LoadingState voteDownState = LoadingState.idle;
-  LoadingState addWatchedTagState = LoadingState.idle;
-  LoadingState addHiddenTagState = LoadingState.idle;
-
-  bool? currentVote;
-
-  void initTagVoteState() {
-    currentVote = voteStatus == EHTagVoteStatus.up
-        ? true
-        : voteStatus == EHTagVoteStatus.down
-            ? false
-            : null;
-  }
-
-  ({int tagSetNo, bool watched, bool hidden})? findOnlineTag() {
-    for (final entry in myTagsSetting.onlineTags.entries) {
-      for (final tag in entry.value.tags) {
-        if (tag.tagData.namespace == tagData.namespace && tag.tagData.key == tagData.key) {
-          return (tagSetNo: entry.key, watched: tag.watched == true, hidden: tag.hidden == true);
-        }
-      }
+  OnlineTagInfo? findOnlineTag() {
+    if (!mounted) {
+      return null;
     }
-    return null;
-  }
-
-  int? findOnlineWatchedTagId() {
-    for (final entry in myTagsSetting.onlineTags.entries) {
-      for (final tag in entry.value.tags) {
-        if (tag.tagData.namespace == tagData.namespace && tag.tagData.key == tagData.key) {
-          return tag.tagId;
-        }
+    for (final number in myTagsSetting.onlineTags.keys) {
+      final tag = _tagIn(number);
+      if (tag != null) {
+        return (tagSetNo: number, watched: tag.watched, hidden: tag.hidden);
       }
     }
     return null;
   }
 
   Future<void> vote({required bool isVotingUp}) async {
-    if (!userSetting.hasLoggedIn()) {
-      showLoginToast();
+    if (!_canAct() || voteUpState == LoadingState.loading || voteDownState == LoadingState.loading) {
       return;
     }
-
-    if (voteUpState == LoadingState.loading || voteDownState == LoadingState.loading) {
-      return;
+    final revision = _revision;
+    final session = _session;
+    final previous = currentVote;
+    final next = previous == null ? isVotingUp : null;
+    // EH cancels a prior vote by receiving the opposite vote, regardless of which button was pressed.
+    final direction = previous == null ? isVotingUp : !previous;
+    void showVote(bool? value, LoadingState state) {
+      setState(() {
+        currentVote = value;
+        voteUpState = isVotingUp ? state : LoadingState.idle;
+        voteDownState = isVotingUp ? LoadingState.idle : state;
+      });
     }
 
-    final bool? previousVote = currentVote;
-    final bool isCancel = currentVote != null;
-
-    // On E-Hentai, cancelling an existing vote is done by sending the opposite vote,
-    // so the API direction may differ from the button the user tapped.
-    final bool requestIsVotingUp = isCancel ? !previousVote! : isVotingUp;
-
-    setState(() {
-      voteUpState = isVotingUp ? LoadingState.loading : LoadingState.idle;
-      voteDownState = isVotingUp ? LoadingState.idle : LoadingState.loading;
-      currentVote = isCancel ? null : isVotingUp;
-    });
-
-    bool success = await doVote(requestIsVotingUp: requestIsVotingUp, clickedIsVotingUp: isVotingUp);
-    if (!success) {
-      setStateSafely(() => currentVote = previousVote);
-    } else {
-      onTagVoted?.call(isVotingUp, isCancel);
-    }
-  }
-
-  Future<bool> doVote({required bool requestIsVotingUp, required bool clickedIsVotingUp}) async {
-    log.info('Vote for tag:${tagData.key}, requestIsVotingUp: $requestIsVotingUp, clickedIsVotingUp: $clickedIsVotingUp');
-
-    String? errMsg;
+    log.info('Vote for tag:${tagData.key}, requestIsVotingUp: $direction, clickedIsVotingUp: $isVotingUp');
+    showVote(next, LoadingState.loading);
+    String? error;
     try {
-      errMsg = await ehRequest.voteTag(
+      final message = await ehRequest.voteTag(
         gid,
         token,
         userSetting.ipbMemberId.value!,
         apikey,
         '${tagData.namespace}:${tagData.key}',
-        requestIsVotingUp,
+        direction,
         parser: EHSpiderParser.voteTagResponse2ErrorMessage,
       );
-    } on DioException catch (e) {
-      log.error('voteTagFailed'.tr, e.errorMsg);
-      snack('voteTagFailed'.tr, e.errorMsg ?? '');
-      setStateSafely(() {
-        if (clickedIsVotingUp) {
-          voteUpState = LoadingState.idle;
-        } else {
-          voteDownState = LoadingState.idle;
-        }
-      });
-      return false;
-    } on EHSiteException catch (e) {
-      log.error('voteTagFailed'.tr, e.message);
-      snack('voteTagFailed'.tr, e.message);
-      setStateSafely(() {
-        if (clickedIsVotingUp) {
-          voteUpState = LoadingState.idle;
-        } else {
-          voteDownState = LoadingState.idle;
-        }
-      });
-      return false;
-    }
-
-    bool success = isEmptyOrNull(errMsg);
-    setStateSafely(() {
-      if (clickedIsVotingUp) {
-        voteUpState = success ? LoadingState.success : LoadingState.idle;
-      } else {
-        voteDownState = success ? LoadingState.success : LoadingState.idle;
+      if (message != null && message.isNotEmpty) {
+        error = message;
       }
-    });
-
-    if (success) {
-      toast('success'.tr);
-      return true;
-    } else {
-      snack('voteTagFailed'.tr, errMsg!, isShort: true);
-      return false;
+    } catch (e, stack) {
+      error = _tagError(e);
+      log.error('voteTagFailed'.tr, error, stack);
     }
+    if (!mounted || revision != _revision) {
+      return;
+    }
+    if (session != _session || ModalRoute.of(context)?.isActive != true) {
+      showVote(previous, LoadingState.idle);
+      return;
+    }
+    if (error != null) {
+      showVote(previous, LoadingState.idle);
+      if (_current) {
+        snack('voteTagFailed'.tr, error);
+      }
+      return;
+    }
+    showVote(next, LoadingState.success);
+    if (_current) {
+      toast('success'.tr);
+    }
+    onTagVoted?.call(isVotingUp, previous != null);
   }
 
   Future<void> handleAddTagToSet({required bool watch}) async {
-    if (!userSetting.hasLoggedIn()) {
-      showLoginToast();
+    if (!_canAct() || _writingTag) {
       return;
     }
-
-    if (addWatchedTagState == LoadingState.loading || addHiddenTagState == LoadingState.loading) {
-      return;
+    final previous = findOnlineTag()?.tagSetNo;
+    final previousId = previous == null ? null : _tagIn(previous)?.tagId;
+    // Only a first-time add may skip the picker. Re-selecting the old set removes the tag.
+    int? number = previous == null && preferenceSetting.enableDefaultTagSet.isTrue ? userSetting.defaultTagSetNo.value : null;
+    if (number == null) {
+      final owner = (_revision, _session);
+      final result = await Get.dialog<({int tagSetNo, bool remember})>(EHTagSetDialog(currentTagSetNo: previous));
+      if (result == null || !_current || owner != (_revision, _session) || _writingTag) {
+        return;
+      }
+      if (previous == null ? findOnlineTag() != null : _tagIn(previous)?.tagId != previousId) {
+        return;
+      }
+      number = result.tagSetNo;
+      if (result.remember) {
+        userSetting.saveDefaultTagSetNo(number);
+      }
+      if (number == previous && previousId != null) {
+        await _deleteTag(number, previousId, watch);
+        return;
+      }
     }
 
-    // Issue #405: always allow re-selecting the tag set, even if the tag is already
-    // watched / hidden. EH keeps the tag only in the most recently added set, so this
-    // effectively moves the tag to the newly chosen set.
-    final int? previousTagSetNo = findOnlineTag()?.tagSetNo;
-
-    // The default tag set shortcut only applies to first-time adds; moving an
-    // already-categorized tag should always go through the selection dialog.
-    if (previousTagSetNo == null && preferenceSetting.enableDefaultTagSet.isTrue && userSetting.defaultTagSetNo.value != null) {
-      await doAddNewTagSet(userSetting.defaultTagSetNo.value!, watch);
-      return;
-    }
-
-    ({int tagSetNo, bool remember})? result = await Get.dialog(EHTagSetDialog(currentTagSetNo: previousTagSetNo));
-    if (result == null) {
-      return;
-    }
-
-    if (result.remember == true) {
-      userSetting.saveDefaultTagSetNo(result.tagSetNo);
-    }
-
-    // Picking the set the tag already belongs to removes it (toggle behavior).
-    if (previousTagSetNo != null && result.tagSetNo == previousTagSetNo) {
-      await doDeleteWatchedTag(tagSetNo: result.tagSetNo, watch: watch);
-      return;
-    }
-
-    await doAddNewTagSet(result.tagSetNo, watch, previousTagSetNo: previousTagSetNo);
+    final destination = number;
+    log.info('Add new watched tag: ${tagData.namespace}:${tagData.key},tagSetNumber:$destination, watch:$watch');
+    await _writeTag(
+      tagSetNo: destination,
+      previousTagSetNo: previous,
+      watch: watch,
+      errorKey: 'addNewTagSetFailed',
+      successKey: watch ? 'addNewWatchedTagSetSuccess' : 'addNewHiddenTagSetSuccess',
+      completed: LoadingState.success,
+      send: () => ehRequest.requestAddWatchedTag(
+        tag: '${tagData.namespace}:${tagData.key}',
+        tagWeight: 10,
+        watch: watch,
+        hidden: !watch,
+        tagSetNo: destination,
+        parser: EHSpiderParser.addTagSetResponse2Result,
+      ),
+    );
   }
 
-  /// Follow/hide buttons open this editor instead when the tag is already in a
-  /// tag set, so users can tweak status / weight / color right from the detail page.
   void showTagEditDialog({required int tagSetNo}) {
-    ({bool enable, Color? tagSetBackGroundColor, List<WatchedTag> tags})? tagSet = myTagsSetting.onlineTags[tagSetNo];
-    if (tagSet == null) {
+    if (!_canAct() || _writingTag) {
       return;
     }
-
-    WatchedTag? onlineTag = tagSet.tags.firstWhereOrNull(
-      (t) => t.tagData.namespace == tagData.namespace && t.tagData.key == tagData.key,
-    );
-    if (onlineTag == null) {
+    final tag = _tagIn(tagSetNo);
+    if (tag == null) {
       return;
     }
-
-    bool useDialog = !styleSetting.isInMobileLayout;
-
-    Widget dialog = EHTagEditDialog(
-      tag: onlineTag,
-      tagSetBackgroundColor: tagSet.tagSetBackGroundColor,
+    final id = tag.tagId;
+    final owner = (_revision, _session);
+    bool valid() => _current && owner == (_revision, _session) && _tagIn(tagSetNo)?.tagId == id;
+    final useDialog = !styleSetting.isInMobileLayout;
+    final editor = EHTagEditDialog(
+      tag: tag,
+      tagSetBackgroundColor: myTagsSetting.onlineTags[tagSetNo]!.tagSetBackGroundColor,
       isDialog: useDialog,
-      onConfirm: (_, WatchedTag newTag) => doUpdateWatchedTag(newTag, tagSetNo: tagSetNo),
-      onDelete: (WatchedTag _) => doDeleteWatchedTag(tagSetNo: tagSetNo, watch: onlineTag.watched),
+      onConfirm: (_, updated) {
+        if (valid()) {
+          log.info('Update watched tag: ${tagData.namespace}:${tagData.key}, tagSetNo:$tagSetNo');
+          _writeTag(
+            tagSetNo: tagSetNo,
+            errorKey: 'updateTagFailed',
+            send: () => ehRequest.requestUpdateWatchedTag(
+              apiuid: userSetting.ipbMemberId.value!,
+              apikey: apikey,
+              tagId: id,
+              tagColor: color2aRGBString(updated.backgroundColor),
+              tagWeight: updated.weight,
+              watch: updated.watched,
+              hidden: updated.hidden,
+            ),
+          );
+        }
+      },
+      onDelete: (_) {
+        if (valid()) {
+          _deleteTag(tagSetNo, id, tag.watched);
+        }
+      },
     );
-
     if (useDialog) {
-      // Get.dialog doesn't provide a Material ancestor like Dialog does, and the
-      // editor content (InkWell / SegmentedButton / buttons) requires one.
-      Get.dialog(Dialog(child: dialog), barrierDismissible: true);
+      Get.dialog(Dialog(child: editor));
     } else {
       showModalBottomSheet(
         context: context,
         isScrollControlled: true,
         showDragHandle: true,
-        builder: (_) => SingleChildScrollView(child: dialog),
+        builder: (_) => SingleChildScrollView(child: editor),
       );
     }
   }
 
-  /// Update a watched tag's status / weight / color, then refresh the local cache
-  /// before flipping the button state so the UI reflects everything in one go.
-  Future<void> doUpdateWatchedTag(WatchedTag newTag, {required int tagSetNo}) async {
-    log.info('Update watched tag: ${newTag.tagData.namespace}:${newTag.tagData.key}, tagSetNo:$tagSetNo');
-
-    setStateSafely(() {
-      addWatchedTagState = LoadingState.loading;
-      addHiddenTagState = LoadingState.loading;
-    });
-
-    try {
-      await ehRequest.requestUpdateWatchedTag(
-        apiuid: userSetting.ipbMemberId.value!,
-        apikey: apikey,
-        tagId: newTag.tagId,
-        tagColor: color2aRGBString(newTag.backgroundColor),
-        tagWeight: newTag.weight,
-        watch: newTag.watched,
-        hidden: newTag.hidden,
-      );
-    } on DioException catch (e) {
-      log.error('updateTagFailed'.tr, e.errorMsg);
-      toast('${'updateTagFailed'.tr}: ${e.errorMsg}', isShort: false);
-      setStateSafely(() {
-        addWatchedTagState = LoadingState.idle;
-        addHiddenTagState = LoadingState.idle;
-      });
-      return;
-    } on EHSiteException catch (e) {
-      log.error('updateTagFailed'.tr, e.message);
-      toast('${'updateTagFailed'.tr}: ${e.message}', isShort: false);
-      setStateSafely(() {
-        addWatchedTagState = LoadingState.idle;
-        addHiddenTagState = LoadingState.idle;
-      });
-      return;
-    }
-
-    await myTagsSetting.refreshOnlineTagSets(tagSetNo);
-
-    setStateSafely(() {
-      addWatchedTagState = LoadingState.idle;
-      addHiddenTagState = LoadingState.idle;
-    });
-
-    toast('success'.tr);
+  Future<void> _deleteTag(int number, int id, bool watch) {
+    log.info('Delete watched tag: ${tagData.namespace}:${tagData.key}, tagSetNo:$number');
+    return _writeTag(
+      tagSetNo: number,
+      watch: watch,
+      errorKey: 'deleteTagFailed',
+      successKey: 'deleteTagSuccess',
+      send: () => ehRequest.requestDeleteWatchedTag(watchedTagId: id, tagSetNo: number),
+    );
   }
 
-  Future<void> doDeleteWatchedTag({required int tagSetNo, required bool watch}) async {
-    final int? tagId = findOnlineWatchedTagId();
-    if (tagId == null) {
+  Future<void> _writeTag({
+    required int tagSetNo,
+    required Future<void> Function() send,
+    required String errorKey,
+    int? previousTagSetNo,
+    bool? watch,
+    String successKey = 'success',
+    LoadingState completed = LoadingState.idle,
+  }) async {
+    if (!_canAct() || _writingTag) {
       return;
     }
+    final revision = _revision;
+    final session = _session;
+    void showState(LoadingState state) {
+      setState(() {
+        // Updating a tag can change both flags. Adding and removing only mark the chosen side.
+        addWatchedTagState = watch == false ? LoadingState.idle : state;
+        addHiddenTagState = watch == true ? LoadingState.idle : state;
+      });
+    }
 
-    log.info('Delete watched tag: ${tagData.namespace}:${tagData.key}, tagSetNo:$tagSetNo');
-
-    setStateSafely(() {
-      if (watch) {
-        addWatchedTagState = LoadingState.loading;
-      } else {
-        addHiddenTagState = LoadingState.loading;
-      }
-    });
-
+    showState(LoadingState.loading);
+    var result = LoadingState.idle;
     try {
-      await ehRequest.requestDeleteWatchedTag(watchedTagId: tagId, tagSetNo: tagSetNo);
-    } on DioException catch (e) {
-      log.error('deleteTagFailed'.tr, e.errorMsg);
-      toast('${'deleteTagFailed'.tr}: ${e.errorMsg}', isShort: false);
-      setStateSafely(() {
-        if (watch) {
-          addWatchedTagState = LoadingState.idle;
-        } else {
-          addHiddenTagState = LoadingState.idle;
-        }
-      });
-      return;
-    } on EHSiteException catch (e) {
-      log.error('deleteTagFailed'.tr, e.message);
-      toast('${'deleteTagFailed'.tr}: ${e.message}', isShort: false);
-      setStateSafely(() {
-        if (watch) {
-          addWatchedTagState = LoadingState.idle;
-        } else {
-          addHiddenTagState = LoadingState.idle;
-        }
-      });
-      return;
-    }
-
-    await myTagsSetting.refreshOnlineTagSets(tagSetNo);
-
-    setStateSafely(() {
-      addWatchedTagState = LoadingState.idle;
-      addHiddenTagState = LoadingState.idle;
-    });
-
-    toast('deleteTagSuccess'.tr);
-  }
-
-  Future<void> doAddNewTagSet(int tagSetNumber, bool watch, {int? previousTagSetNo}) async {
-    log.info('Add new watched tag: ${tagData.namespace}:${tagData.key},tagSetNumber:$tagSetNumber, watch:$watch');
-
-    setStateSafely(() {
-      if (watch) {
-        addWatchedTagState = LoadingState.loading;
-      } else {
-        addHiddenTagState = LoadingState.loading;
+      await send();
+      if (session != _session) {
+        return;
       }
-    });
-
-    try {
-      await ehRequest.requestAddWatchedTag(
-        tag: '${tagData.namespace}:${tagData.key}',
-        tagWeight: 10,
-        watch: watch,
-        hidden: !watch,
-        tagSetNo: tagSetNumber,
-        parser: EHSpiderParser.addTagSetResponse2Result,
-      );
-    } on DioException catch (e) {
-      log.error('addNewTagSetFailed'.tr, e.errorMsg);
-      toast('${'addNewTagSetFailed'.tr}: ${e.errorMsg}', isShort: false);
-      setStateSafely(() {
-        if (watch) {
-          addWatchedTagState = LoadingState.idle;
-        } else {
-          addHiddenTagState = LoadingState.idle;
+      // A completed write still belongs in this account's cache after the dialog closes.
+      await Future.wait([
+        myTagsSetting.refreshOnlineTagSets(tagSetNo),
+        if (previousTagSetNo != null && previousTagSetNo != tagSetNo) myTagsSetting.refreshOnlineTagSets(previousTagSetNo),
+      ]);
+      if (session == _session && revision == _revision) {
+        result = completed;
+        if (_current) {
+          toast(successKey.tr);
         }
-      });
-      return;
-    } on EHParseException catch (e) {
-      toast(e.message.tr, isShort: false);
-      setStateSafely(() {
-        if (watch) {
-          addWatchedTagState = LoadingState.idle;
-        } else {
-          addHiddenTagState = LoadingState.idle;
-        }
-      });
-      return;
-    }
-
-    /// Wait for the cache refresh before flipping to success, so the button
-    /// reflects the new watched/hidden status and the tag set in one go.
-    await Future.wait([
-      myTagsSetting.refreshOnlineTagSets(tagSetNumber),
-      if (previousTagSetNo != null && previousTagSetNo != tagSetNumber) myTagsSetting.refreshOnlineTagSets(previousTagSetNo),
-    ]);
-
-    setStateSafely(() {
-      if (watch) {
-        addWatchedTagState = LoadingState.success;
-      } else {
-        addHiddenTagState = LoadingState.success;
       }
-    });
-
-    toast(watch ? 'addNewWatchedTagSetSuccess'.tr : 'addNewHiddenTagSetSuccess'.tr);
+    } catch (e, stack) {
+      final message = _tagError(e);
+      log.error(errorKey.tr, message, stack);
+      if (session == _session && revision == _revision && _current) {
+        toast(e is EHParseException ? message : '${errorKey.tr}: $message', isShort: false);
+      }
+    } finally {
+      if (mounted && revision == _revision) {
+        showState(result);
+      }
+    }
   }
 
   void gotoTagSets() {
-    if (!userSetting.hasLoggedIn()) {
-      showLoginToast();
-      return;
+    if (_canAct()) {
+      backRoute();
+      toRoute(Routes.tagSets);
     }
-    backRoute();
-    toRoute(Routes.tagSets);
   }
 }
 
@@ -457,7 +361,12 @@ class EHTagDialogHeader extends StatelessWidget {
               children: [
                 GestureDetector(
                   behavior: HitTestBehavior.opaque,
-                  onTap: () => FlutterClipboard.copy('${tagData.namespace}:"${tagData.key}"').then((_) => toast('hasCopiedToClipboard'.tr)),
+                  onTap: () async {
+                    await FlutterClipboard.copy('${tagData.namespace}:"${tagData.key}"');
+                    if (context.mounted && ModalRoute.isCurrentOf(context) == true) {
+                      toast('hasCopiedToClipboard'.tr);
+                    }
+                  },
                   child: Text(
                     '${tagData.namespace}:${tagData.key}',
                     style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
@@ -474,7 +383,11 @@ class EHTagDialogHeader extends StatelessWidget {
           if (showCloseButton)
             IconButton(
               icon: const Icon(Icons.close, size: 20),
-              onPressed: backRoute,
+              onPressed: () {
+                if (context.mounted && ModalRoute.isCurrentOf(context) == true) {
+                  backRoute();
+                }
+              },
             ),
         ],
       ),

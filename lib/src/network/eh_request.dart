@@ -13,16 +13,23 @@ import 'package:j_downloader/j_downloader.dart';
 import 'package:jhentai/src/config/ui_config.dart';
 import 'package:jhentai/src/consts/eh_consts.dart';
 import 'package:jhentai/src/database/database.dart';
+import 'package:jhentai/src/database/dao/dio_cache_dao.dart';
+import 'package:jhentai/src/database/dao/image_page_scope.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
+import 'package:jhentai/src/enum/ranklist_type.dart';
+import 'package:jhentai/src/exception/eh_parse_exception.dart';
 import 'package:jhentai/src/exception/eh_site_exception.dart';
+import 'package:jhentai/src/model/gallery_detail.dart';
+import 'package:jhentai/src/model/gallery_image.dart';
+import 'package:jhentai/src/model/gallery_image_page_url.dart';
 import 'package:jhentai/src/model/gallery_page.dart';
 import 'package:jhentai/src/model/gallery_url.dart';
 import 'package:jhentai/src/model/search_config.dart';
 import 'package:jhentai/src/model/search_resume_position.dart';
 import 'package:jhentai/src/network/eh_ip_provider.dart';
 import 'package:jhentai/src/network/eh_timeout_translator.dart';
-import 'package:jhentai/src/pages/ranklist/ranklist_page_state.dart';
 import 'package:jhentai/src/service/favorite_write_service.dart';
+import 'package:jhentai/src/service/gallery_favorite_totals.dart';
 import 'package:jhentai/src/service/isolate_service.dart';
 import 'package:jhentai/src/service/path_service.dart';
 import 'package:jhentai/src/setting/eh_setting.dart';
@@ -35,6 +42,7 @@ import 'package:jhentai/src/utils/proxy_util.dart';
 import 'package:jhentai/src/utils/string_uril.dart';
 import 'package:http_parser/http_parser.dart' show MediaType;
 import 'package:path/path.dart';
+import 'package:uuid/uuid.dart';
 import 'package:webview_flutter/webview_flutter.dart' show WebViewCookieManager;
 import '../service/jh_service.dart';
 import '../service/local_config_service.dart';
@@ -46,7 +54,21 @@ import 'ranklist_cooldown_store.dart';
 import 'ranklist_http_adapter.dart';
 import 'ranklist_request_gate.dart';
 
-EHRequest ehRequest = EHRequest();
+part 'image_page_session.dart';
+part 'account_login.dart';
+
+// Only the original application client can observe a cold start. A
+// replacement cannot become that client by reusing the same settings.
+final _application = EHRequest._application();
+EHRequest _client = _application;
+EHRequest get ehRequest => _client;
+set ehRequest(EHRequest value) {
+  if (identical(_client, _application) && !identical(value, _client)) {
+    _application._startup = false;
+    _application._pages?.retire();
+  }
+  _client = value;
+}
 
 class TagSuggestionRateLimit implements Exception {
   const TagSuggestionRateLimit(this.retryAfter);
@@ -55,6 +77,12 @@ class TagSuggestionRateLimit implements Exception {
 }
 
 class EHRequest with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
+  EHRequest();
+  EHRequest._application() : _startup = Platform.isMacOS;
+
+  bool _startup = false;
+  _ImagePageSession? _pages;
+
   final _ranklistGate = RanklistRequestGate(timing: ranklistSetting.timing, cooldownStore: const RanklistCooldownStore());
   final _galleryMetadataGate = SiteRequestGate(
     defaultTiming: const (requestInterval: Duration(seconds: 1), fallbackCooldown: Duration(minutes: 5)),
@@ -83,8 +111,85 @@ class EHRequest with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
   final _searchResumeCooldownRestores = <SearchResumeSite, Future<void>>{};
   final _tagSuggestionCooldowns = <SearchResumeSite, DateTime>{};
   late final _favoriteCooldownRestore = _favoriteGate.restoreCooldown();
+  late final favoriteTotals = GalleryFavoriteTotals();
   late final favoriteWrites = FavoriteWriteService(this);
   final favoriteSessionRevision = 0.obs;
+
+  // A reader may outlive this client. Retain only a stamp, never the
+  // client, its cookies or the pass hash. A repeated login is a new session.
+  Object _imagePageOwner = Object();
+  Object get imagePageSession => (
+        _imagePageOwner,
+        userSetting.loginSession,
+        ranklistAccountRevision.value,
+        favoriteSessionRevision.value,
+        userSetting.ipbMemberId.value,
+        ehSetting.site.value,
+        ehSetting.siteRevision,
+      );
+
+  // A menu or an in-flight setting belongs to the committed selection.
+  // A failed attempt to switch sites must not retire that selection.
+  Object get siteSession => (this, userSetting, userSetting.loginSession, userSetting.ipbMemberId.value,
+      ehSetting, ehSetting.siteRevision, _accountCookies?.accessRevision);
+
+  // A local profile choice changes the input of uconfig.php without
+  // invalidating the menu that submitted it or the next queued choice.
+  int _profileRevision = 0;
+  Object get settingsReadSession => (siteSession, _profileRevision);
+
+  bool get accountInvalid => _pages != null && userSetting.hasLoggedIn() && !matchesCurrentAccount;
+
+  SessionGuard captureSession() {
+    final owner = imagePageSession;
+    final selection = ehSetting.selection;
+    return () => identical(ehRequest, this) && imagePageSession == owner && ehSetting.selection == selection;
+  }
+
+  // Image pages can contain a private original URL even on EH. Separate
+  // anonymous clients too, without putting login data into the disk key.
+  ({Object owner, String salt})? _imagePageCache;
+  String _imagePageSalt(Object owner) {
+    if (_imagePageCache?.owner != owner) {
+      _imagePageCache = (owner: owner, salt: const Uuid().v4());
+    }
+    return _imagePageCache!.salt;
+  }
+
+  // Only the salted key reaches SQLite. A new client, login or change in EX
+  // access cannot reuse older URL-only rows, even for the same member ID.
+  String? _exDetailSession;
+  String? get _verifiedDetailSession => userSetting.hasLoggedIn() && matchesCurrentAccount ? (_exDetailSession ??= const Uuid().v4()) : null;
+
+  // Only a verified EX response can vouch for a thumbnail. Keep the proof
+  // on the actual image object, never on a GID, URL, or serialized history.
+  final _exCovers = Expando<({String session, String address, String url})>();
+
+  bool ownsExCover(GalleryUrl gallery, GalleryImage cover) {
+    final source = _exCovers[cover];
+    return source != null && source.address == gallery.url && source.url == cover.url && source.session == _verifiedDetailSession;
+  }
+
+  String? _coverSession(String url) => url == EHConsts.EXIndex || url.startsWith('${EHConsts.EXIndex}/') ? _verifiedDetailSession : null;
+
+  void _identifyCovers(Object? result, Response response, String? session, {String? detailAddress}) {
+    if (session == null || session != _verifiedDetailSession || response.redirects.isNotEmpty) {
+      return;
+    }
+    // A cache hit is only attributable if its key included this session.
+    if (response.statusCode != HttpStatus.ok && response.requestOptions.extra[EHCacheManager.detailSessionKey] != session) {
+      return;
+    }
+    if (result is GalleryPageInfo) {
+      for (final gallery in result.galleries) {
+        if (!gallery.galleryUrl.isEH) {
+          _exCovers[gallery.cover] = (session: session, address: gallery.galleryUrl.url, url: gallery.cover.url);
+        }
+      }
+    } else if (result case (galleryDetails: final GalleryDetail detail, apikey: _) when detail.galleryUrl.url == detailAddress) {
+      _exCovers[detail.cover] = (session: session, address: detail.galleryUrl.url, url: detail.cover.url);
+    }
+  }
 
   static const galleryMetadataRequestLimit = 25;
 
@@ -94,20 +199,28 @@ class EHRequest with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
 
   DateTime? get ranklistCooldownUntil => RanklistSetting.isSupported ? _ranklistGate.cooldownUntil : null;
 
+  DateTime? get ranklistSiteDeadline => _ranklistGate.activeSiteDeadline;
+  bool get canRecheckRanklist => _ranklistGate.canRecheckNetwork;
+
   Future<void> finishRanklistCooldownWrites() => _ranklistGate.finishCooldownWrites();
 
   Future<void> finishFavoriteCooldownWrites() => _favoriteGate.finishCooldownWrites();
 
   late final Dio _dio;
-  late final EHCookieManager _cookieManager;
+  EHCookieManager? _accountCookies;
+  EHCookieManager get _cookieManager => _accountCookies!;
+  Object? _loginAttempt;
+  bool _publishingSite = false;
   late final EHCacheManager _cacheManager;
   late final EHIpProvider _ehIpProvider;
   late final String systemProxyAddress;
 
   List<Cookie> get cookies => List.unmodifiable(_cookieManager.cookies);
 
+  bool get matchesCurrentAccount => _cookieManager.matchesAccount(userSetting.ipbMemberId.value, userSetting.ipbPassHash.value);
+
   FavoriteSession? get favoriteSession {
-    if (!_cookieManager.matchesAccount(userSetting.ipbMemberId.value, userSetting.ipbPassHash.value)) {
+    if (!matchesCurrentAccount) {
       return null;
     }
     return (isEH: ehSetting.site.value == 'EH', revision: favoriteSessionRevision.value);
@@ -150,11 +263,18 @@ class EHRequest with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
     _initTimeOutTranslator();
 
     ever(ehSetting.site, (_) {
+      if (!identical(ehRequest, this)) {
+        return;
+      }
       _advanceFavoriteSession();
-      _cookieManager.removeCookies(['sp']);
+      if (!_publishingSite) {
+        _cookieManager.removeCookies(['sp']);
+      }
     });
-    ever(userSetting.ipbMemberId, (_) => _advanceFavoriteSession());
-    ever(userSetting.ipbPassHash, (_) => _advanceFavoriteSession());
+    everAll([userSetting.ipbMemberId, userSetting.ipbPassHash], (_) {
+      _exDetailSession = null;
+      _advanceFavoriteSession();
+    });
     ever(networkSetting.connectTimeout, (_) {
       setConnectTimeout(networkSetting.connectTimeout.value);
     });
@@ -176,16 +296,30 @@ class EHRequest with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
   }
 
   Future<void> _initCookieManager() async {
-    _cookieManager = EHCookieManager(
+    _accountCookies = EHCookieManager(
       localConfigService,
+      captureSession: captureSession,
+      accountInvalid: () => accountInvalid,
       onAccountChanged: () => ranklistAccountRevision.value++,
       onFavoriteSessionChanged: (accountChanged) {
+        _exDetailSession = null;
+        // An EX access change also matters for an EX book opened from EH.
+        _imagePageOwner = Object();
         if (accountChanged || ehSetting.site.value != 'EH') {
           _advanceFavoriteSession();
         }
       },
     );
-    await _cookieManager.initCookies();
+    if (_startup && identical(ehRequest, this)) {
+      _startup = false;
+      _pages = await _ImagePageSession.restore(this);
+    }
+    if (_pages == null) {
+      await _cookieManager.initCookies();
+    }
+    if (Platform.isMacOS && identical(this, ehRequest)) {
+      ehSetting.commitSite = _commitSite;
+    }
     _dio.interceptors.add(_cookieManager);
   }
 
@@ -290,15 +424,40 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
   }
 
   Future<void> storeEHCookies(List<Cookie> cookies) {
+    if (_pages != null && cookies.length == 1 && cookies.single.name == 'sp') {
+      return _commitProfile(cookies.single);
+    }
+    // An explicit login can reuse both values. Passive Set-Cookie handling
+    // goes directly through the interceptor and does not take this path.
+    if (cookies.any((c) => c.name == 'ipb_member_id' || c.name == 'ipb_pass_hash')) {
+      _imagePageOwner = Object();
+    }
     return _cookieManager.storeEHCookies(cookies);
   }
 
   Future<bool> removeAllCookies() {
+    _imagePageOwner = Object();
     return _cookieManager.removeAllCookies(clearImmediately: UIConfig.isMacOS);
   }
 
   Future<void> removeCacheByUrl(String url) {
-    return _cacheManager.removeCacheByUrl(url);
+    if (UIConfig.isMacOS) {
+      favoriteTotals.invalidate(url);
+    }
+    if (EHCacheManager.isImagePage(url)) {
+      // Like the image request, ignore the manual reload query parameter.
+      final address = EHCacheManager.withoutQuery(Uri.parse(url));
+      if (_pages != null && _pages!.active && _ImagePageSession.canonical(address)) {
+        // Explicit clear includes this address even before its first lookup.
+        return DioCacheDao.deleteImagePage(address);
+      }
+      final cache = _imagePageCache;
+      return Future.wait([
+        _cacheManager.removeCacheByUrl(address),
+        if (cache != null && cache.owner == imagePageSession) _cacheManager.removeCacheByUrl(address, detailSession: cache.salt),
+      ]);
+    }
+    return _cacheManager.removeCacheByUrl(url, detailSession: EHCacheManager.requiresDetailSession(url) ? _exDetailSession : null);
   }
 
   Future<void> removeCacheByGalleryUrlAndPage(String galleryUrl, int pageIndex) {
@@ -316,10 +475,16 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
   }
 
   Future<void> removeCacheByUrlPrefix(String url) {
+    if (UIConfig.isMacOS) {
+      favoriteTotals.invalidate(url);
+    }
     return _cacheManager.removeCacheByUrlPrefix(url);
   }
 
   Future<void> removeAllCache() {
+    if (UIConfig.isMacOS) {
+      favoriteTotals.clear();
+    }
     return _cacheManager.removeAllCache();
   }
 
@@ -371,9 +536,14 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
   }
 
   Future<T> requestLogin<T>(String userName, String passWord, HtmlParser<T> parser) async {
+    _imagePageOwner = Object();
+    return _postLogin(userName, passWord, parser, {EHCookieManager.loginKey: true});
+  }
+
+  Future<T> _postLogin<T>(String userName, String passWord, HtmlParser<T> parser, Map<String, dynamic> extra) async {
     Response response = await _postWithErrorHandler(
       EHConsts.EForums,
-      options: Options(contentType: Headers.formUrlEncodedContentType),
+      options: Options(contentType: Headers.formUrlEncodedContentType, extra: extra),
       queryParameters: {'act': 'Login', 'CODE': '01'},
       data: {
         'referer': 'https://forums.e-hentai.org/index.php?',
@@ -388,8 +558,12 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
   }
 
   Future<void> requestLogout() async {
-    await removeAllCookies();
-    await userSetting.clearBeanConfig();
+    if (_pages != null) {
+      await _commitLogout();
+    } else {
+      await removeAllCookies();
+      await userSetting.clearBeanConfig();
+    }
     if (GetPlatform.isWindows || GetPlatform.isLinux) {
       Directory directory = Directory(join(pathService.getVisibleDir().path, EHConsts.desktopWebviewDirectoryName));
       if (await directory.exists()) {
@@ -411,8 +585,13 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
   }
 
   Future<T> requestForum<T>(int ipbMemberId, HtmlParser<T> parser) async {
+    return _forum(ipbMemberId, parser);
+  }
+
+  Future<T> _forum<T>(int ipbMemberId, HtmlParser<T> parser, {Options? options}) async {
     Response response = await _getWithErrorHandler(
       EHConsts.EForums,
+      options: options,
       queryParameters: {
         'showuser': ipbMemberId,
       },
@@ -429,8 +608,10 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
     SearchConfig? searchConfig,
     required HtmlParser<T> parser,
   }) async {
+    final address = url ?? searchConfig!.toPath();
+    final session = _coverSession(address);
     Response response = await _getWithErrorHandler(
-      url ?? searchConfig!.toPath(),
+      address,
       queryParameters: {
         if (prevGid != null) 'prev': prevGid,
         if (nextGid != null) 'next': nextGid,
@@ -438,7 +619,9 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
         ...?searchConfig?.toQueryParameters(),
       },
     );
-    return _parseResponse(response, parser);
+    final result = await _parseResponse(response, parser);
+    _identifyCovers(result, response, session);
+    return result;
   }
 
   DateTime? searchResumeCooldownUntil(SearchResumeSite site) => _searchResumeGates[site]!.activeCooldownUntil;
@@ -450,6 +633,7 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
     required bool Function() isCurrent,
     required bool allowAfterCooldown,
   }) async {
+    final session = _coverSession(site.indexUrl);
     final gate = _searchResumeGates[site]!;
     await _searchResumeCooldownRestores.putIfAbsent(site, gate.restoreCooldown);
     final token = CancelToken();
@@ -499,13 +683,66 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
       throw EHSiteException(type: EHSiteExceptionType.ehServerError, message: 'ehServerError'.tr, shouldPauseAllDownloadTasks: false);
     }
     try {
-      return await _parseResponse(response, EHSpiderParser.resumeSearchPage2GalleryPageInfo);
+      final result = await _parseResponse(response, EHSpiderParser.resumeSearchPage2GalleryPageInfo);
+      _identifyCovers(result, response, session);
+      return result;
     } on SearchCursorExpired {
       if (positioned) {
         rethrow;
       }
       throw EHSiteException(type: EHSiteExceptionType.ehServerError, message: 'ehServerError'.tr, shouldPauseAllDownloadTasks: false);
     }
+  }
+
+  Map<String, int> _detailPageQuery(int page) => {'p': page, 'hc': preferenceSetting.showAllComments.isTrue ? 1 : 0};
+
+  /// Outside apps can only request a GET on the canonical site. Never follow
+  /// a redirect, persist the supplied address, or change the account cookies.
+  Future<T> requestExternalDetailPage<T>({
+    required GalleryUrl gallery,
+    required HtmlParser<T> parser,
+    int thumbnailsPageIndex = 0,
+    CancelToken? cancelToken,
+    bool Function()? canSend,
+  }) async {
+    // favoriteSession validates the actual cookie pair as well as the
+    // configured login. Never let an EX GET cross a session change.
+    final session = gallery.isEH ? null : favoriteSession;
+    final coverSession = _coverSession(gallery.url);
+    bool sameSession() => gallery.isEH || (session != null && session == favoriteSession);
+    void checkSession() {
+      if (!sameSession()) {
+        throw EHSiteException(type: EHSiteExceptionType.ehServerError, message: 'needLoginToOperate'.tr);
+      }
+    }
+
+    checkSession();
+    final response = await _dio.get<String>(
+      gallery.url,
+      queryParameters: _detailPageQuery(thumbnailsPageIndex),
+      cancelToken: cancelToken ?? CancelToken(),
+      options: Options(
+        followRedirects: false,
+        validateStatus: (status) => status == HttpStatus.ok,
+        extra: {
+          EHCookieManager.preserveCookieJarExtraKey: true,
+          RanklistHttpAdapter.externalDetailGuardExtraKey: () => sameSession() && (canSend?.call() ?? true),
+        },
+      ),
+    );
+    // Stamp the response before invoking the asynchronous parser. Only the
+    // controller that accepts it can publish it through favoriteTotals.opened.
+    final received = DateTime.now();
+    final expires = received.add(networkSetting.pageCacheMaxAge.value);
+    checkSession();
+    _emitEHExceptionIfFailed(response);
+    final result = await _parseResponse(response, parser);
+    checkSession();
+    if (result case (galleryDetails: final GalleryDetail detail, apikey: _) when thumbnailsPageIndex == 0) {
+      _identifyCovers(result, response, coverSession, detailAddress: gallery.url);
+      favoriteTotals.identify(detail, gallery.url, (fetchedAt: received, expiresAt: expires));
+    }
+    return result;
   }
 
   Future<T> requestDetailPage<T>({
@@ -515,28 +752,73 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
     CancelToken? cancelToken,
     required HtmlParser<T> parser,
   }) async {
-    Response response = await _getWithErrorHandler(
-      galleryUrl,
-      queryParameters: {
-        'p': thumbnailsPageIndex,
+    final Options options = useCacheIfAvailable ? CacheOptions.cacheOptions.toOptions() : CacheOptions.noCacheOptions.toOptions();
+    final current = captureSession();
+    options.extra![EHCacheManager.detailGuardKey] = current;
+    final restricted = EHCacheManager.requiresDetailSession(galleryUrl);
+    final session = restricted ? _verifiedDetailSession : null;
+    void checkSession() {
+      if (restricted && (session == null || session != _verifiedDetailSession)) {
+        throw EHSiteException(type: EHSiteExceptionType.ehServerError, message: 'needLoginToOperate'.tr);
+      }
+    }
 
-        /// show all comments
-        'hc': preferenceSetting.showAllComments.isTrue ? 1 : 0,
-      },
-      cancelToken: cancelToken,
-      options: useCacheIfAvailable ? CacheOptions.cacheOptions.toOptions() : CacheOptions.noCacheOptions.toOptions(),
-    );
-    return _parseResponse(response, parser);
+    checkSession();
+    if (session != null) {
+      options.extra![EHCacheManager.detailSessionKey] = session;
+    }
+    final coverSession = thumbnailsPageIndex == 0 ? _coverSession(galleryUrl) : null;
+    final trackAge = UIConfig.isMacOS && thumbnailsPageIndex == 0;
+    if (trackAge) {
+      options.extra![CacheResponse.lifetimeKey] = true;
+    }
+    late final Response response;
+    try {
+      response = await _getWithErrorHandler(
+        galleryUrl,
+        queryParameters: _detailPageQuery(thumbnailsPageIndex),
+        cancelToken: cancelToken,
+        options: options,
+      );
+    } on DioException {
+      if (cancelToken?.isCancelled != true && !current()) {
+        throw _sessionChanged();
+      }
+      rethrow;
+    }
+    checkSession();
+    final parsing = response.extra[EHCacheManager.detailGuardKey] as SessionGuard? ?? current;
+    if (!parsing()) {
+      throw _sessionChanged();
+    }
+    final result = await _parseResponse(response, parser);
+    if (!parsing()) {
+      throw _sessionChanged();
+    }
+    checkSession();
+    _identifyCovers(result, response, coverSession, detailAddress: galleryUrl);
+    if (result case (galleryDetails: final GalleryDetail detail, apikey: _) when trackAge) {
+      if (response.extra[CacheResponse.lifetimeKey] case final PageLifetime lifetime) {
+        favoriteTotals.identify(detail, galleryUrl, lifetime);
+      }
+    }
+    return result;
   }
 
   /// Reads page zero of a previously cached detail page without reaching the site.
   Future<T?> readCachedDetailPage<T>({required String galleryUrl, required HtmlParser<T> parser}) async {
+    final restricted = EHCacheManager.requiresDetailSession(galleryUrl);
+    final session = restricted ? _verifiedDetailSession : null;
+    if (restricted && session == null) {
+      return null;
+    }
     final first = preferenceSetting.showAllComments.isTrue ? 1 : 0;
     for (final showComments in [first, 1 - first]) {
       try {
-        final response = await EHCacheManager.readCachedGet(galleryUrl, {'p': 0, 'hc': showComments});
-        if (response != null) {
-          return await _parseResponse(response, parser);
+        final response = await EHCacheManager.readCachedGet(galleryUrl, {'p': 0, 'hc': showComments}, detailSession: session);
+        if (response != null && (!restricted || session == _verifiedDetailSession)) {
+          final result = await _parseResponse(response, parser);
+          return restricted && session != _verifiedDetailSession ? null : result;
         }
       } catch (_) {
         // Another variant may have a usable page.
@@ -600,6 +882,7 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
     required HtmlParser<T> parser,
     CancelToken? cancelToken,
     bool allowAfterCooldown = false,
+    bool recheckNetwork = false,
     void Function(bool waiting, DateTime? until)? onWaitChanged,
     bool Function()? canStart,
   }) async {
@@ -611,11 +894,22 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
 
     final token = cancelToken ?? CancelToken();
     final account = ranklistAccountRevision.value;
+    late T verified;
+    Future<void> validate(Response<String> response) async {
+      _emitEHExceptionIfFailed(response);
+      verified = await _parseResponse(response, parser);
+      final page = verified;
+      if (page is! RanklistPageInfo || page.pageCount <= 0 || page.galleries.isEmpty) {
+        throw EHSiteException(type: EHSiteExceptionType.ehServerError, message: 'ehServerError'.tr, shouldPauseAllDownloadTasks: false);
+      }
+    }
+
     final Response<String> response;
     try {
       response = await _ranklistGate.request<String>(
         cancelToken: token,
         allowAfterCooldown: allowAfterCooldown,
+        validateNetworkRecheck: recheckNetwork ? validate : null,
         onWaitChanged: onWaitChanged,
         canStart: () => account == ranklistAccountRevision.value && (canStart?.call() ?? true),
         send: () => _dio.get<String>(
@@ -638,6 +932,9 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
     }
 
     checkAccount();
+    if (recheckNetwork) {
+      return verified;
+    }
     _emitEHExceptionIfFailed(response, checkFatalError: false);
     final result = await _parseResponse(response, parser);
     checkAccount();
@@ -839,6 +1136,11 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
     }
   }
 
+  // A live download must be able to retry a session change. Only a real
+  // cancellation should silently end the attempt.
+  EHSiteException _sessionChanged() =>
+      EHSiteException(type: EHSiteExceptionType.ehServerError, message: 'favoriteSourceChanged'.tr, shouldPauseAllDownloadTasks: false);
+
   Future<T> requestImagePage<T>(
     String href, {
     String? reloadKey,
@@ -846,15 +1148,80 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
     bool useCacheIfAvailable = true,
     required HtmlParser<T> parser,
   }) async {
-    Response response = await _getWithErrorHandler(
-      href,
-      queryParameters: {
-        if (reloadKey != null) 'nl': reloadKey,
-      },
-      cancelToken: cancelToken,
-      options: useCacheIfAvailable ? CacheOptions.cacheOptionsIgnoreParams.toOptions() : CacheOptions.noCacheOptionsIgnoreParams.toOptions(),
-    );
-    return _parseResponse(response, parser);
+    final owner = imagePageSession;
+    bool current() => identical(ehRequest, this) && imagePageSession == owner;
+    void checkSession() {
+      if (cancelToken?.cancelError case final cancelled?) {
+        throw cancelled;
+      }
+      if (!current()) {
+        throw _sessionChanged();
+      }
+    }
+
+    checkSession();
+    if (accountInvalid) {
+      throw _sessionChanged();
+    }
+    final pages = _pages;
+    final trusted = parser == EHSpiderParser.imagePage2GalleryImage || parser == EHSpiderParser.imagePage2LinkTarget;
+    final tracked = pages != null && trusted && _ImagePageSession.canonical(href) && ehSetting.site.value == 'EH';
+    final read = tracked ? ImagePageRead(href) : null;
+    String? temporarySalt;
+    try {
+      if (read != null) {
+        final lease = await pages!.acquire(owner);
+        checkSession();
+        if (lease != null) {
+          return await pages.load<T>(lease, href, parser, owner, cancelToken, reloadKey, useCacheIfAvailable, read);
+        }
+      }
+      // Even a temporary page must not refill an address cleared during
+      // the claim or the network fetch.
+      final Options options = useCacheIfAvailable ? CacheOptions.cacheOptionsIgnoreParams.toOptions() : CacheOptions.noCacheOptionsIgnoreParams.toOptions();
+      temporarySalt = _imagePageSalt(owner);
+      options.extra!.addAll({
+        EHCacheManager.detailSessionKey: temporarySalt,
+        EHCacheManager.imagePageGuardKey: current,
+        if (read != null) EHCacheManager.imagePageReadKey: read,
+        EHCookieManager.sessionGuardKey: current,
+        RanklistHttpAdapter.externalDetailGuardExtraKey: current,
+      });
+      final response = await _getWithErrorHandler(
+        href,
+        queryParameters: {if (reloadKey != null) 'nl': reloadKey},
+        cancelToken: cancelToken ?? CancelToken(),
+        options: options,
+      );
+      checkSession();
+      final result = await _parseResponse(response, parser);
+      checkSession();
+      if (read?.cleared == true && response.extra[EHCacheManager.imagePageReadKey] == true) {
+        throw _sessionChanged();
+      }
+      return result;
+    } on EHParseException catch (error, stack) {
+      checkSession();
+      if (temporarySalt == null || pages == null || !_ImagePageSession.canonical(href)) {
+        rethrow;
+      }
+      // Even a temporary partition must not let a failed download remove
+      // an owned page by URL after the client has changed.
+      if (read?.cleared != true) {
+        try {
+          await _cacheManager.removeCacheByUrl(href, detailSession: temporarySalt);
+        } catch (e) {
+          log.warning('Temporary image page cleanup failed: ${e.runtimeType}');
+        }
+      }
+      checkSession();
+      Error.throwWithStackTrace(ImagePageParseException(error), stack);
+    } catch (_) {
+      checkSession();
+      rethrow;
+    } finally {
+      read?.close();
+    }
   }
 
   Future<T> requestTorrentPage<T>(int gid, String token, HtmlParser<T> parser) async {
@@ -869,8 +1236,44 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
     return _parseResponse(response, parser);
   }
 
+  Future<bool> saveSiteSettings(String value, bool Function() current) async {
+    final pages = _pages;
+    if (pages == null) {
+      if (!current()) {
+        return false;
+      }
+      await localConfigService.write(configKey: ConfigEnum.siteSetting, value: value);
+      return current();
+    }
+    final owner = imagePageSession;
+    bool valid() => pages.active && current() && owner == imagePageSession && !accountInvalid;
+    // Serialize with identity changes and first claims. Only the site
+    // preferences row is written, never the jar or a new cache ticket.
+    return pages.configs.withConfigEdit(ConfigEnum.ehCookie, () async {
+      if (!valid()) {
+        return false;
+      }
+      pages._select(owner);
+      final scope = pages._scope;
+      final lease = await pages._pending;
+      bool canSave() => valid() && !pages._lost && !scope.displaced && identical(scope, pages._scope);
+      return canSave() && await scope.saveSiteSettings(value, lease, pages._sameLogin, canSave);
+    });
+  }
+
   Future<T> requestSettingPage<T>(HtmlParser<T> parser) async {
-    Response response = await _getWithErrorHandler(EHConsts.EUconfig);
+    final session = settingsReadSession;
+    bool current() => identical(ehRequest, this) && session == settingsReadSession && !accountInvalid;
+    if (Platform.isMacOS && !current()) {
+      throw _sessionChanged();
+    }
+    final response = await _getWithErrorHandler(EHConsts.EUconfig, options: Platform.isMacOS ? Options(extra: {
+      EHCookieManager.sessionGuardKey: current,
+      RanklistHttpAdapter.externalDetailGuardExtraKey: current,
+    }) : null);
+    if (Platform.isMacOS && !current()) {
+      throw _sessionChanged();
+    }
     return _parseResponse(response, parser);
   }
 
@@ -1218,6 +1621,19 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
     throw EHSiteException(message: 'Look up response error', type: EHSiteExceptionType.internalError);
   }
 
+  // This revision follows login, logout, site and cookie changes, even
+  // when the same account signs back in. No credentials enter the snapshot.
+  Object get archiveSession => (this, favoriteSessionRevision.value, userSetting.ipbMemberId.value, ehSetting.siteRevision);
+
+  String? get archiveAccount => userSetting.hasLoggedIn() && matchesCurrentAccount ? '${ehSetting.site.value}/${userSetting.ipbMemberId.value}' : null;
+
+  Options archiveOptions({String? contentType, bool requireAccount = false}) {
+    final expected = archiveSession;
+    return Options(contentType: contentType, extra: {
+      EHCookieManager.sessionGuardKey: () => archiveSession == expected && (!requireAccount || archiveAccount != null),
+    });
+  }
+
   Future<T> requestUnlockArchive<T>({
     required String url,
     required bool isOriginal,
@@ -1230,9 +1646,7 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
         'dltype': isOriginal ? 'org' : 'res',
         'dlcheck': isOriginal ? 'Download Original Archive' : 'Download Resample Archive',
       },
-      options: Options(
-        contentType: Headers.formUrlEncodedContentType,
-      ),
+      options: archiveOptions(contentType: Headers.formUrlEncodedContentType, requireAccount: true),
       cancelToken: cancelToken,
     );
 
@@ -1244,6 +1658,7 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
       url,
       cancelToken: cancelToken,
       data: {'invalidate_sessions': 1},
+      options: archiveOptions(requireAccount: true),
     );
 
     return _parseResponse(response, parser);
@@ -1357,10 +1772,30 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
       throw _convertExceptionIfGalleryDeleted(e);
     }
 
+    final delivery = (response.extra[EHCacheManager.detailGuardKey] ?? response.requestOptions.extra[EHCacheManager.detailGuardKey]) as SessionGuard?;
+    if (delivery != null && !delivery()) {
+      throw _sessionChanged();
+    }
     try {
       _emitEHExceptionIfFailed(response);
     } on EHSiteException catch (_) {
-      removeCacheByUrl(response.requestOptions.uri.toString());
+      final extra = response.requestOptions.extra;
+      if (extra.containsKey(_ImagePageSession.guarded) || (extra[EHCacheManager.imagePageReadKey] as ImagePageRead?)?.cleared == true) {
+        // This reply hasn't been published. An older success still belongs
+        // to its own snapshot and must not be removed by this failed fetch.
+        rethrow;
+      }
+      if (extra.containsKey(EHCacheManager.imagePageGuardKey)) {
+        // Use the key admitted for this response, even after domain fronting
+        // or a session switch. Never evict the replacement session's row.
+        try {
+          await _cacheManager.removeCacheByUrl(extra[EHCacheManager.realUriExtraKey] as String, detailSession: extra[EHCacheManager.detailSessionKey] as String);
+        } catch (error) {
+          log.warning('Image page cache cleanup failed: ${error.runtimeType}');
+        }
+      } else {
+        removeCacheByUrl(response.requestOptions.uri.toString());
+      }
       rethrow;
     }
 

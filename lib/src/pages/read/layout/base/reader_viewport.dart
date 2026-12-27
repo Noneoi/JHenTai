@@ -48,6 +48,24 @@ class ReaderViewport {
     return placeholder != null && ReaderPhotoTransform.of(placeholder.context).isMagnified;
   }
 
+  // The published list positions can still describe the placeholders.
+  // Measure the current render object in the list which owns this turn.
+  double? listOffset(int index, ScrollPosition position) {
+    for (final page in _mountedPages) {
+      if (page.index != index || !page.attached || !page.hasSize || Scrollable.maybeOf(page.context)?.position != position) {
+        continue;
+      }
+      final viewport = RenderAbstractViewport.maybeOf(page);
+      if (viewport != null) {
+        final offset = viewport.getOffsetToReveal(page, 0).offset;
+        if (offset.isFinite) {
+          return offset;
+        }
+      }
+    }
+    return null;
+  }
+
   void dispose() {
     _onChanged = null;
     _mountedPages.clear();

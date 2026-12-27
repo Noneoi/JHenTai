@@ -125,7 +125,7 @@ class DesktopSearchPageTabLogic extends BasePageLogic with SearchPageLogicMixin 
   }
 
   @override
-  bool get deduplicateWithinSearchPage => true;
+  bool get deduplicateWithinPage => usesMacosSearchWorkspace && isGalleryQuery;
 
   @override
   bool get isGalleryQuery => !_imageQuery && super.isGalleryQuery;

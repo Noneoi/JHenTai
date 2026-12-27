@@ -20,9 +20,16 @@ import '../details_page_logic.dart';
 import 'thumbnails_page_state.dart';
 
 class ThumbnailsPageLogic extends GetxController with Scroll2TopLogicMixin {
-  final DetailsPageLogic detailsPageLogic = DetailsPageLogic.current!;
-  late final GalleryDetail gallery = detailsPageLogic.state.galleryDetails!;
-  late final ThumbnailsPageState state = ThumbnailsPageState(Get.arguments as int, gallery.pageCount > 0 ? gallery.thumbnailsPageCount : 0);
+  ThumbnailsPageLogic(this.detailsPageLogic, this.gallery, int index)
+      : state = ThumbnailsPageState(index, gallery.pageCount > 0 ? gallery.thumbnailsPageCount : 0);
+
+  final DetailsPageLogic detailsPageLogic;
+  final GalleryDetail gallery;
+  final ThumbnailsPageState state;
+
+  // Two navigators may render the same cached group during relayout.
+  final _sectionKeys = Expando<GlobalKey>();
+  GlobalKey sectionKey(ThumbnailGroup group) => _sectionKeys[group] ??= GlobalKey();
 
   CancelToken _window = CancelToken();
 
@@ -76,7 +83,7 @@ class ThumbnailsPageLogic extends GetxController with Scroll2TopLogicMixin {
   Future<void> loadMoreThumbnails([int? index]) => _load(previous: false, expectedIndex: index);
 
   Future<void> _load({required bool previous, int? expectedIndex}) async {
-    if (isClosed || _window.isCancelled || previous && !state.hasPrevious) {
+    if (isClosed || !detailsPageLogic.canAccess || _window.isCancelled || previous && !state.hasPrevious) {
       return;
     }
     final status = previous ? state.previousState : state.nextState;

@@ -16,6 +16,9 @@ class EHTag extends StatefulWidget {
   final bool showTagStatus;
   final bool inDeleteMode;
 
+  /// Null outside multi-select mode.
+  final bool? selected;
+
   const EHTag({
     Key? key,
     required this.tag,
@@ -25,6 +28,7 @@ class EHTag extends StatefulWidget {
     this.onLongPress,
     this.showTagStatus = false,
     this.inDeleteMode = false,
+    this.selected,
   }) : super(key: key);
 
   @override
@@ -34,6 +38,7 @@ class EHTag extends StatefulWidget {
 class _EHTagState extends State<EHTag> with AnimationMixin {
   bool inDeleteMode = false;
   bool _showKeyboardFocus = false;
+  bool _hover = false;
 
   late Animation<double> animation = Tween<double>(begin: 0, end: 1).animate(CurvedAnimation(parent: controller, curve: Curves.easeIn));
 
@@ -60,6 +65,8 @@ class _EHTagState extends State<EHTag> with AnimationMixin {
 
   @override
   Widget build(BuildContext context) {
+    final interactive = UIConfig.isMacOS && widget.onSecondaryTap != null;
+    final colors = Theme.of(context).colorScheme;
     Widget child = Text(
       (widget.tag.tagData.tagName ?? widget.tag.tagData.key) +
           (widget.tag.voteStatus == EHTagVoteStatus.up
@@ -70,8 +77,8 @@ class _EHTagState extends State<EHTag> with AnimationMixin {
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
       style: TextStyle(
-        fontSize: 12,
-        height: 1,
+        fontSize: interactive ? 13 : 12,
+        height: interactive ? 1.3 : 1,
         color: widget.tag.color ?? (widget.addNameSpaceColor ? UIConfig.tagNameSpaceTextColor : UIConfig.ehTagTextColor(context)),
       ),
     );
@@ -79,7 +86,15 @@ class _EHTagState extends State<EHTag> with AnimationMixin {
     child = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        child,
+        if (widget.selected case final selected?) ...[
+          Icon(
+            selected ? Icons.check_box_rounded : Icons.check_box_outline_blank_rounded,
+            size: 15,
+            color: widget.tag.color ?? (selected ? Theme.of(context).colorScheme.primary : UIConfig.ehTagTextColor(context)),
+          ),
+          const SizedBox(width: 4),
+        ],
+        if (UIConfig.isMacOS && widget.onTap != null) Flexible(child: child) else child,
         AnimatedSwitcher(
           duration: UIConfig.ehTagAnimationDuration,
           child: inDeleteMode
@@ -120,19 +135,28 @@ class _EHTagState extends State<EHTag> with AnimationMixin {
     }
 
     child = Container(
-      height: 24,
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+      height: interactive ? null : 24,
+      constraints: interactive ? const BoxConstraints(minHeight: 28) : null,
+      padding: EdgeInsets.symmetric(horizontal: interactive ? 9 : 6, vertical: interactive ? 5 : 3),
       decoration: BoxDecoration(
         color: widget.tag.backgroundColor ??
             (widget.addNameSpaceColor
                 ? UIConfig.zhTagNameSpaceColor[widget.tag.tagData.key] ??
                     UIConfig.tagNameSpaceColor[widget.tag.tagData.key] ??
                     UIConfig.tagNameSpaceColor['default']
-                : UIConfig.ehTagBackGroundColor(context)),
+                : !interactive
+                    ? UIConfig.ehTagBackGroundColor(context)
+                    : widget.selected == true
+                        ? colors.primaryContainer
+                        : colors.surfaceContainer),
         borderRadius: BorderRadius.circular(8),
       ),
-      foregroundDecoration: _showKeyboardFocus
-          ? BoxDecoration(border: Border.all(color: Theme.of(context).colorScheme.primary, width: 2), borderRadius: BorderRadius.circular(8))
+      foregroundDecoration: _showKeyboardFocus || _hover
+          ? BoxDecoration(
+              border: _showKeyboardFocus ? Border.all(color: colors.primary, width: 2) : null,
+              color: _hover ? colors.primary.withValues(alpha: .12) : null,
+              borderRadius: BorderRadius.circular(8),
+            )
           : null,
       child: child,
     );
@@ -154,7 +178,7 @@ class _EHTagState extends State<EHTag> with AnimationMixin {
       );
     }
 
-    if (UIConfig.isMacOS && widget.onSecondaryTap != null) {
+    if (interactive) {
       void showActions() => widget.onSecondaryTap!(widget.tag);
       child = CallbackShortcuts(
         bindings: {
@@ -163,9 +187,13 @@ class _EHTagState extends State<EHTag> with AnimationMixin {
           if (widget.onTap != null) const SingleActivator(LogicalKeyboardKey.enter): () => widget.onTap!(widget.tag),
           if (widget.onTap != null) const SingleActivator(LogicalKeyboardKey.space): () => widget.onTap!(widget.tag),
         },
-        child: FocusableActionDetector(onShowFocusHighlight: (value) => setState(() => _showKeyboardFocus = value), child: child),
+        child: FocusableActionDetector(
+          onShowFocusHighlight: (value) => setState(() => _showKeyboardFocus = value),
+          onShowHoverHighlight: (value) => setState(() => _hover = value),
+          child: child,
+        ),
       );
     }
-    return child;
+    return widget.selected == null ? child : Semantics(checked: widget.selected, child: child);
   }
 }

@@ -12,6 +12,24 @@ class FileUtil {
   static final RegExp _archivePathPattern = RegExp(r'Archive - \d+ - .*');
   static final RegExp _naturalSortPattern = RegExp(r'(\d+|\D+)');
 
+  static bool hasLinkedParent(String path) {
+    var parent = dirname(path);
+    while (true) {
+      final next = dirname(parent);
+      if (next == parent) {
+        return false;
+      }
+      // System aliases used by application containers and temporary directories.
+      if (((Platform.isMacOS || Platform.isIOS) && (parent == '/var' || parent == '/tmp')) || (Platform.isAndroid && parent == '/sdcard')) {
+        return false;
+      }
+      if (FileSystemEntity.typeSync(parent, followLinks: false) == FileSystemEntityType.link) {
+        return true;
+      }
+      parent = next;
+    }
+  }
+
   static bool isImageExtension(String path) {
     String s = path.toLowerCase();
     return s.endsWith('.jpg') || s.endsWith('.png') || s.endsWith('.gif') || s.endsWith('.jpeg') || s.endsWith('.webp');

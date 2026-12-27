@@ -4,7 +4,6 @@ import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/config/ui_config.dart';
 import 'package:jhentai/src/model/tag_set.dart';
-import 'package:jhentai/src/utils/route_util.dart';
 
 import '../utils/search_util.dart';
 
@@ -50,27 +49,9 @@ class _EHTagEditDialogState extends State<EHTagEditDialog> {
     Color(0xFF9E9E9E),
   ];
 
-  late WatchedTag tag;
   late TagSetStatus status;
   late int weight;
   late Color? color;
-
-  @override
-  void initState() {
-    super.initState();
-    tag = widget.tag;
-    status = tag.watched
-        ? TagSetStatus.watched
-        : tag.hidden
-            ? TagSetStatus.hidden
-            : TagSetStatus.nope;
-    weight = tag.weight;
-    color = tag.backgroundColor;
-  }
-
-  bool get _hasChanges {
-    return status != _originalStatus || weight != widget.tag.weight || color != widget.tag.backgroundColor;
-  }
 
   TagSetStatus get _originalStatus => widget.tag.watched
       ? TagSetStatus.watched
@@ -78,17 +59,41 @@ class _EHTagEditDialogState extends State<EHTagEditDialog> {
           ? TagSetStatus.hidden
           : TagSetStatus.nope;
 
+  bool get _hasChanges => status != _originalStatus || weight != widget.tag.weight || color != widget.tag.backgroundColor;
+
+  @override
+  void initState() {
+    super.initState();
+    _readTag();
+  }
+
+  @override
+  void didUpdateWidget(EHTagEditDialog oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final before = oldWidget.tag.tagData;
+    final after = widget.tag.tagData;
+    if (oldWidget.tag.tagId != widget.tag.tagId || before.namespace != after.namespace || before.key != after.key) {
+      _readTag();
+    }
+  }
+
+  void _readTag() {
+    status = _originalStatus;
+    weight = widget.tag.weight;
+    color = widget.tag.backgroundColor;
+  }
+
   @override
   Widget build(BuildContext context) {
-    Color defaultColor = status == TagSetStatus.hidden || weight < 0 ? UIConfig.ehHiddenTagDefaultBackGroundColor : UIConfig.ehWatchedTagDefaultBackGroundColor;
-    Color currentColor = color ?? widget.tagSetBackgroundColor ?? defaultColor;
-
-    // Dialog renders with no top inset; mobile's bottom sheet gets its
-    // spacing from the drag handle area.
+    final data = widget.tag.tagData;
+    final name = '${data.namespace}:${data.key}';
+    final translated = data.translatedNamespace;
+    final inheritedColor = widget.tagSetBackgroundColor ??
+        (status == TagSetStatus.hidden || weight < 0 ? UIConfig.ehHiddenTagDefaultBackGroundColor : UIConfig.ehWatchedTagDefaultBackGroundColor);
     return SizedBox(
       width: 400,
       child: Padding(
-        padding: widget.isDialog ? const EdgeInsets.fromLTRB(24, 20, 24, 24) : const EdgeInsets.fromLTRB(24, 0, 24, 24),
+        padding: EdgeInsets.fromLTRB(24, widget.isDialog ? 20 : 0, 24, 24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -101,14 +106,10 @@ class _EHTagEditDialogState extends State<EHTagEditDialog> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        tag.tagData.translatedNamespace == null ? '${tag.tagData.namespace}:${tag.tagData.key}' : '${tag.tagData.translatedNamespace}:${tag.tagData.tagName}',
+                        translated == null ? name : '$translated:${data.tagName}',
                         style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                       ),
-                      if (tag.tagData.translatedNamespace != null)
-                        Text(
-                          '${tag.tagData.namespace}:${tag.tagData.key}',
-                          style: TextStyle(fontSize: 12, color: Theme.of(context).hintColor),
-                        ),
+                      if (translated != null) Text(name, style: TextStyle(fontSize: 12, color: Theme.of(context).hintColor)),
                     ],
                   ),
                 ),
@@ -117,18 +118,19 @@ class _EHTagEditDialogState extends State<EHTagEditDialog> {
                     icon: const Icon(Icons.search, size: 20),
                     tooltip: 'search'.tr,
                     onPressed: () {
-                      backRoute();
-                      newSearch(keyword: '${tag.tagData.namespace}:${tag.tagData.key}');
+                      if (_close(context)) {
+                        newSearch(keyword: name);
+                      }
                     },
                   ),
               ],
             ),
             const SizedBox(height: 8),
-            _buildStatusSection(context),
+            _section('status', _statusSelector()),
             const SizedBox(height: 12),
-            _buildWeightSection(context),
+            _section('weight', _weightSelector()),
             const SizedBox(height: 12),
-            _buildColorSection(context, currentColor),
+            _section('color', _colorSelector(inheritedColor)),
             const SizedBox(height: 16),
             Row(
               children: [
@@ -136,7 +138,11 @@ class _EHTagEditDialogState extends State<EHTagEditDialog> {
                   child: OutlinedButton.icon(
                     icon: Icon(Icons.delete_outline, size: 18, color: UIConfig.alertColor(context)),
                     label: Text('delete'.tr, style: TextStyle(color: UIConfig.alertColor(context))),
-                    onPressed: _delete,
+                    onPressed: () {
+                      if (_close(context)) {
+                        widget.onDelete?.call(widget.tag);
+                      }
+                    },
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -155,104 +161,82 @@ class _EHTagEditDialogState extends State<EHTagEditDialog> {
     );
   }
 
-  Widget _buildStatusSection(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text('status'.tr, style: TextStyle(fontSize: 12, color: Theme.of(context).hintColor)),
-        const SizedBox(height: 4),
-        SegmentedButton<TagSetStatus>(
-          showSelectedIcon: false,
-          segments: [
-            ButtonSegment(value: TagSetStatus.watched, label: Text('watched'.tr), icon: const Icon(Icons.favorite, size: 16)),
-            ButtonSegment(value: TagSetStatus.hidden, label: Text('hidden'.tr), icon: const Icon(Icons.not_interested, size: 16)),
-            ButtonSegment(value: TagSetStatus.nope, label: Text('nope'.tr), icon: const Icon(Icons.question_mark, size: 16)),
-          ],
-          selected: {status},
-          onSelectionChanged: (Set<TagSetStatus> selection) => setState(() => status = selection.first),
-        ),
-      ],
-    );
-  }
+  Widget _section(String title, Widget child) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title.tr, style: TextStyle(fontSize: 12, color: Theme.of(context).hintColor)),
+          const SizedBox(height: 4),
+          child,
+        ],
+      );
 
-  Widget _buildWeightSection(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text('weight'.tr, style: TextStyle(fontSize: 12, color: Theme.of(context).hintColor)),
-        const SizedBox(height: 4),
-        Row(
-          children: [
-            IconButton(icon: const Icon(Icons.remove), onPressed: () => _updateWeight(weight - 1)),
-            Expanded(
-              child: Center(
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(8),
-                  onTap: () => _showWeightInputDialog(context),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    child: Text('$weight', style: const TextStyle(fontSize: 16)),
-                  ),
+  Widget _statusSelector() => SegmentedButton<TagSetStatus>(
+        showSelectedIcon: false,
+        segments: [
+          ButtonSegment(value: TagSetStatus.watched, label: Text('watched'.tr), icon: const Icon(Icons.favorite, size: 16)),
+          ButtonSegment(value: TagSetStatus.hidden, label: Text('hidden'.tr), icon: const Icon(Icons.not_interested, size: 16)),
+          ButtonSegment(value: TagSetStatus.nope, label: Text('nope'.tr), icon: const Icon(Icons.question_mark, size: 16)),
+        ],
+        selected: {status},
+        onSelectionChanged: (selection) => setState(() => status = selection.first),
+      );
+
+  Widget _weightSelector() => Row(
+        children: [
+          IconButton(icon: const Icon(Icons.remove), onPressed: () => _updateWeight(weight - 1)),
+          Expanded(
+            child: Center(
+              child: InkWell(
+                borderRadius: BorderRadius.circular(8),
+                onTap: () => _pick<int>(_WeightInputDialog(initialWeight: weight), _updateWeight),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  child: Text('$weight', style: const TextStyle(fontSize: 16)),
                 ),
               ),
             ),
-            IconButton(icon: const Icon(Icons.add), onPressed: () => _updateWeight(weight + 1)),
-          ],
-        ),
-      ],
-    );
+          ),
+          IconButton(icon: const Icon(Icons.add), onPressed: () => _updateWeight(weight + 1)),
+        ],
+      );
+
+  // The color picker is also used by tag sets, where 'default' has a separate meaning.
+  Future<void> _pick<T extends Object>(Widget picker, ValueChanged<T> apply) async {
+    if (!mounted || !_current(context)) {
+      return;
+    }
+    final tag = widget.tag;
+    final result = await showDialog<Object>(context: context, builder: (_) => picker);
+    if (result is T && mounted && _current(context) && identical(tag, widget.tag)) {
+      apply(result);
+    }
   }
 
-  void _showWeightInputDialog(BuildContext context) {
-    showDialog(context: context, builder: (_) => _WeightInputDialog(initialWeight: weight)).then((result) {
-      if (result is int) {
-        _updateWeight(result);
-      }
-    });
-  }
-
-  Widget _buildColorSection(BuildContext context, Color currentColor) {
+  Widget _colorSelector(Color inheritedColor) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('color'.tr, style: TextStyle(fontSize: 12, color: Theme.of(context).hintColor)),
-        const SizedBox(height: 4),
         SizedBox(
           height: 36,
           child: ListView(
             scrollDirection: Axis.horizontal,
             children: [
-              _colorChip(
-                  context,
-                  widget.tagSetBackgroundColor ??
-                      (status == TagSetStatus.hidden || weight < 0 ? UIConfig.ehHiddenTagDefaultBackGroundColor : UIConfig.ehWatchedTagDefaultBackGroundColor),
-                  null),
-              ...presetColors.map((preset) => _colorChip(context, preset, preset)),
+              _colorChip(inheritedColor, null),
+              for (final preset in presetColors) _colorChip(preset, preset),
             ],
           ),
         ),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: TextButton.icon(
-            icon: const Icon(Icons.colorize, size: 16),
-            label: Text('custom'.tr),
-            onPressed: () async {
-              dynamic result = await showDialog(
-                context: context,
-                builder: (context) => EHTagColorSettingDialog(initialColor: currentColor),
-              );
-              if (result is Color) {
-                setState(() => color = result);
-              }
-            },
-          ),
+        TextButton.icon(
+          icon: const Icon(Icons.colorize, size: 16),
+          label: Text('custom'.tr),
+          onPressed: () => _pick<Color>(EHTagColorSettingDialog(initialColor: color ?? inheritedColor), (value) => setState(() => color = value)),
         ),
       ],
     );
   }
 
-  Widget _colorChip(BuildContext context, Color chipColor, Color? value) {
-    bool selected = color == value && (value != null || color == null);
+  Widget _colorChip(Color chipColor, Color? value) {
+    final selected = color == value;
     return GestureDetector(
       onTap: () => setState(() => color = value),
       child: Container(
@@ -262,78 +246,65 @@ class _EHTagEditDialogState extends State<EHTagEditDialog> {
         decoration: BoxDecoration(
           color: chipColor,
           shape: BoxShape.circle,
-          border: Border.all(
-            color: selected ? Theme.of(context).colorScheme.primary : Colors.transparent,
-            width: 3,
-          ),
+          border: Border.all(color: selected ? Theme.of(context).colorScheme.primary : Colors.transparent, width: 3),
         ),
-        child: selected ? Icon(Icons.check, size: 18, color: ThemeData.estimateBrightnessForColor(chipColor) == Brightness.light ? Colors.black : Colors.white) : null,
+        child: selected
+            ? Icon(Icons.check, size: 18, color: ThemeData.estimateBrightnessForColor(chipColor) == Brightness.light ? Colors.black : Colors.white)
+            : null,
       ),
     );
   }
 
   void _updateWeight(int newWeight) {
-    int clamped = newWeight.clamp(-99, 99);
-    if (clamped == weight) {
+    final clamped = newWeight.clamp(-99, 99);
+    if (clamped != weight) {
+      setState(() => weight = clamped);
+    }
+  }
+
+  void _confirm() {
+    if (!mounted || !_close(context)) {
       return;
     }
-    setState(() => weight = clamped);
-  }
-
-  void _delete() {
-    backRoute();
-    widget.onDelete?.call(widget.tag);
-  }
-
-  /// Changes are staged locally; only report them on confirm.
-  void _confirm() {
-    WatchedTag newTag = widget.tag.copyWith(
+    final updated = widget.tag.copyWith(
       weight: weight,
       watched: status == TagSetStatus.watched,
       hidden: status == TagSetStatus.hidden,
     );
-    // copyWith can't clear backgroundColor to null, so assign it explicitly.
-    newTag.backgroundColor = color;
-    backRoute();
-    widget.onConfirm?.call(widget.tag, newTag);
+    // copyWith treats a null color as unchanged.
+    updated.backgroundColor = color;
+    widget.onConfirm?.call(widget.tag, updated);
   }
+}
+
+bool _current(BuildContext context) => context.mounted && ModalRoute.of(context)?.isCurrent == true;
+
+// A callback can fire again while the first pop is still animating.
+bool _close(BuildContext context, [Object? result]) {
+  if (!_current(context)) {
+    return false;
+  }
+  Navigator.of(context).pop(result);
+  return true;
 }
 
 class _WeightInputDialog extends StatefulWidget {
   final int initialWeight;
 
-  const _WeightInputDialog({Key? key, required this.initialWeight}) : super(key: key);
+  const _WeightInputDialog({required this.initialWeight});
 
   @override
   State<_WeightInputDialog> createState() => _WeightInputDialogState();
 }
 
 class _WeightInputDialogState extends State<_WeightInputDialog> {
-  late final TextEditingController controller;
-  String? errorText;
+  late int? _value = widget.initialWeight;
 
-  @override
-  void initState() {
-    super.initState();
-    controller = TextEditingController(text: '${widget.initialWeight}');
-  }
-
-  @override
-  void dispose() {
-    controller.dispose();
-    super.dispose();
-  }
-
-  bool _isValid() {
-    int? parsed = int.tryParse(controller.text);
-    return parsed != null && parsed >= -99 && parsed <= 99;
-  }
+  bool get _valid => _value != null && _value!.abs() <= 99;
 
   void _submit() {
-    if (_isValid()) {
-      Navigator.of(context).pop(int.parse(controller.text));
-    } else {
-      setState(() => errorText = 'invalid'.tr);
+    if (mounted && _valid) {
+      _close(context, _value);
     }
   }
 
@@ -341,23 +312,17 @@ class _WeightInputDialogState extends State<_WeightInputDialog> {
   Widget build(BuildContext context) {
     return AlertDialog(
       title: Text('weight'.tr),
-      content: TextField(
-        controller: controller,
+      content: TextFormField(
+        initialValue: '${widget.initialWeight}',
         autofocus: true,
         keyboardType: const TextInputType.numberWithOptions(signed: true),
         inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'^-?\d{0,3}'))],
-        decoration: InputDecoration(
-          errorText: errorText,
-          hintText: '-99 ~ 99',
-        ),
-        onChanged: (value) {
-          int? parsed = int.tryParse(value);
-          setState(() => errorText = parsed == null || parsed < -99 || parsed > 99 ? 'invalid'.tr : null);
-        },
-        onSubmitted: (_) => _submit(),
+        decoration: InputDecoration(errorText: _valid ? null : 'invalid'.tr, hintText: '-99 ~ 99'),
+        onChanged: (text) => setState(() => _value = int.tryParse(text)),
+        onFieldSubmitted: (_) => _submit(),
       ),
       actions: [
-        TextButton(child: Text('cancel'.tr), onPressed: () => Navigator.of(context).pop()),
+        TextButton(child: Text('cancel'.tr), onPressed: () => _close(context)),
         TextButton(child: Text('OK'.tr), onPressed: _submit),
       ],
     );
@@ -374,13 +339,7 @@ class EHTagColorSettingDialog extends StatefulWidget {
 }
 
 class _EHTagColorSettingDialogState extends State<EHTagColorSettingDialog> {
-  late Color selectedColor;
-
-  @override
-  void initState() {
-    selectedColor = widget.initialColor;
-    super.initState();
-  }
+  late Color selectedColor = widget.initialColor;
 
   @override
   Widget build(BuildContext context) {
@@ -417,19 +376,9 @@ class _EHTagColorSettingDialogState extends State<EHTagColorSettingDialog> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
           children: [
-            TextButton(child: Text('cancel'.tr), onPressed: backRoute),
-            TextButton(
-              child: Text('reset'.tr),
-              onPressed: () {
-                backRoute(result: 'default');
-              },
-            ),
-            TextButton(
-              child: Text('OK'.tr),
-              onPressed: () {
-                backRoute(result: selectedColor);
-              },
-            ),
+            TextButton(child: Text('cancel'.tr), onPressed: () => _close(context)),
+            TextButton(child: Text('reset'.tr), onPressed: () => _close(context, 'default')),
+            TextButton(child: Text('OK'.tr), onPressed: () => _close(context, selectedColor)),
           ],
         ),
       ],

@@ -28,7 +28,7 @@ class EHTagDialog extends StatefulWidget {
   }) : super(key: key);
 
   @override
-  _EHTagDialogState createState() => _EHTagDialogState();
+  State<EHTagDialog> createState() => _EHTagDialogState();
 }
 
 class _EHTagDialogState extends State<EHTagDialog> with EHTagVoteLogicMixin<EHTagDialog> {
@@ -80,11 +80,15 @@ class _EHTagDialogState extends State<EHTagDialog> with EHTagVoteLogicMixin<EHTa
             if (UIConfig.isMacOS)
               Flexible(
                 child: SingleChildScrollView(
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                    TagTranslationActions(key: ValueKey((tagData.namespace, tagData.key)), tag: tagData),
-                    LocalTagSubscriptionButton(tag: tagData),
-                    _buildSiteActions(),
-                  ]),
+                  child: Column(
+                    key: ValueKey((tagData.namespace, tagData.key)),
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      TagTranslationActions(tag: tagData),
+                      LocalTagSubscriptionButton(tag: tagData),
+                      _buildSiteActions(),
+                    ],
+                  ),
                 ),
               )
             else
@@ -104,22 +108,17 @@ class _EHTagDialogState extends State<EHTagDialog> with EHTagVoteLogicMixin<EHTa
         tagInfo: findOnlineTag(),
         onVoteUp: () => vote(isVotingUp: true),
         onVoteDown: () => vote(isVotingUp: false),
-        onFollow: () {
-          ({int tagSetNo, bool watched, bool hidden})? info = findOnlineTag();
-          if (info != null) {
-            showTagEditDialog(tagSetNo: info.tagSetNo);
-          } else {
-            handleAddTagToSet(watch: true);
-          }
-        },
-        onHide: () {
-          ({int tagSetNo, bool watched, bool hidden})? info = findOnlineTag();
-          if (info != null) {
-            showTagEditDialog(tagSetNo: info.tagSetNo);
-          } else {
-            handleAddTagToSet(watch: false);
-          }
-        },
+        onFollow: () => _editOrAdd(watch: true),
+        onHide: () => _editOrAdd(watch: false),
         onGotoTagSets: gotoTagSets,
       );
+
+  void _editOrAdd({required bool watch}) {
+    final info = findOnlineTag();
+    if (info == null) {
+      handleAddTagToSet(watch: watch);
+    } else {
+      showTagEditDialog(tagSetNo: info.tagSetNo);
+    }
+  }
 }
