@@ -14,7 +14,7 @@ class EHConfigTypeSelectDialog extends StatefulWidget {
   State<EHConfigTypeSelectDialog> createState() => _EHConfigTypeSelectDialogState();
 }
 
-class _EHConfigTypeSelectDialogState extends State<EHConfigTypeSelectDialog> {
+class _EHConfigTypeSelectDialogState extends State<EHConfigTypeSelectDialog> with SafeSetStateMixin {
   List<CloudConfigTypeEnum> selected = [...CloudConfigTypeEnum.values];
 
   @override

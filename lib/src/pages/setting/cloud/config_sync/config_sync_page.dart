@@ -32,7 +32,7 @@ class ConfigSyncPage extends StatefulWidget {
   State<ConfigSyncPage> createState() => _ConfigSyncPageState();
 }
 
-class _ConfigSyncPageState extends State<ConfigSyncPage> {
+class _ConfigSyncPageState extends State<ConfigSyncPage> with SafeSetStateMixin {
   LoadingState _loadingState = LoadingState.idle;
   List<CloudConfig> configs = [];
 

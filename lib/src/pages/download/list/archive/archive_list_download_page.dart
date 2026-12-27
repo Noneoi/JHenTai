@@ -12,7 +12,6 @@ import 'package:jhentai/src/widget/grouped_list.dart';
 import '../../../../model/gallery_image.dart';
 import '../../../../routes/routes.dart';
 import '../../../../service/archive_download_service.dart';
-import '../../../../service/super_resolution_service.dart' as srs;
 import '../../../../service/super_resolution_service.dart';
 import '../../../../setting/performance_setting.dart';
 import '../../../../setting/preference_setting.dart';
@@ -25,6 +24,7 @@ import '../../../../widget/eh_gallery_category_tag.dart';
 import '../../../../widget/eh_image.dart';
 import '../../../details/details_page_logic.dart';
 import '../../../layout/mobile_v2/notification/tap_menu_button_notification.dart';
+import '../../download_badges.dart';
 import '../../download_base_page.dart';
 import '../../mixin/archive/archive_download_page_mixin.dart';
 import '../../mixin/basic/multi_select/multi_select_download_page_mixin.dart';
@@ -70,66 +70,7 @@ class ArchiveListDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
           : null,
       titleSpacing: 0,
       title: const DownloadPageSegmentControl(galleryType: DownloadPageGalleryType.archive),
-      actions: [
-        PopupMenuButton(
-          itemBuilder: (context) {
-            return [
-              PopupMenuItem(
-                value: 0,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [const Icon(Icons.grid_view), const SizedBox(width: 12), Text('switch2GridMode'.tr)],
-                ),
-              ),
-              PopupMenuItem(
-                value: 1,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [const Icon(Icons.done_all), const SizedBox(width: 12), Text('multiSelect'.tr)],
-                ),
-              ),
-              PopupMenuItem(
-                value: 2,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [const Icon(Icons.play_arrow), const SizedBox(width: 12), Text('resumeAllTasks'.tr)],
-                ),
-              ),
-              PopupMenuItem(
-                value: 3,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [const Icon(Icons.pause), const SizedBox(width: 12), Text('pauseAllTasks'.tr)],
-                ),
-              ),
-              PopupMenuItem(
-                value: 4,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [const Icon(Icons.search), const SizedBox(width: 12), Text('search'.tr)],
-                ),
-              ),
-            ];
-          },
-          onSelected: (value) {
-            if (value == 0) {
-              DownloadPageBodyTypeChangeNotification(bodyType: DownloadPageBodyType.grid).dispatch(context);
-            }
-            if (value == 1) {
-              logic.enterSelectMode();
-            }
-            if (value == 2) {
-              archiveDownloadService.resumeAllDownloadArchive();
-            }
-            if (value == 3) {
-              archiveDownloadService.pauseAllDownloadArchive();
-            }
-            if (value == 4) {
-              toRoute(Routes.downloadSearch);
-            }
-          },
-        ),
-      ],
+      actions: [buildArchiveMenu(context, DownloadPageBodyType.grid)],
     );
   }
 
@@ -142,27 +83,42 @@ class ArchiveListDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
           onNotification: logic.onUserScroll,
           child: FutureBuilder(
             future: state.displayGroupsCompleter.future,
-            builder: (_, __) => !state.displayGroupsCompleter.isCompleted
-                ? const Center()
-                : GroupedList<String, ArchiveDownloadedData>(
-                    maxGalleryNum4Animation: performanceSetting.maxGalleryNum4Animation.value,
-                    scrollController: state.scrollController,
-                    controller: state.groupedListController,
-                    groups: Map.fromEntries(archiveDownloadService.allGroups.map((e) => MapEntry(e, state.displayGroups.contains(e)))),
-                    elements: archiveDownloadService.archives,
-                    elementGroup: (ArchiveDownloadedData archive) => archiveDownloadService.archiveDownloadInfos[archive.gid]!.group,
-                    groupBuilder: (context, groupName, isOpen) => _groupBuilder(context, groupName, isOpen).marginAll(5),
-                    elementBuilder: (BuildContext context, String group, ArchiveDownloadedData archive, isOpen) => _itemBuilder(context, archive),
-                    groupUniqueKey: (String group) => group,
-                    elementUniqueKey: (ArchiveDownloadedData archive) => archive.gid.toString(),
-                  ),
+            builder: (_, __) {
+              if (!state.displayGroupsCompleter.isCompleted) {
+                return const Center();
+              }
+              final groups = {for (final name in archiveDownloadService.allGroups) name: state.displayGroups.contains(name)};
+              final counts = <String, int>{};
+              final membership = <int, String>{};
+              final elements = <ArchiveDownloadedData>[];
+              for (final archive in archiveDownloadService.archives) {
+                final group = archiveDownloadService.archiveDownloadInfos[archive.gid]?.group;
+                if (group != null && groups.containsKey(group)) {
+                  counts[group] = (counts[group] ?? 0) + 1;
+                  membership[archive.gid] = group;
+                  elements.add(archive);
+                }
+              }
+              return GroupedList<String, ArchiveDownloadedData>(
+                maxGalleryNum4Animation: performanceSetting.maxGalleryNum4Animation.value,
+                scrollController: state.scrollController,
+                controller: state.groupedListController,
+                groups: groups,
+                elements: elements,
+                elementGroup: (archive) => membership[archive.gid]!,
+                groupBuilder: (context, group, isOpen) => _groupBuilder(context, group, isOpen, counts[group] ?? 0).marginAll(5),
+                elementBuilder: (context, group, archive, isOpen) => _itemBuilder(context, archive),
+                groupUniqueKey: (group) => group,
+                elementUniqueKey: (archive) => archive.gid.toString(),
+              );
+            },
           ),
         ),
       ),
     );
   }
 
-  Widget _groupBuilder(BuildContext context, String groupName, bool isOpen) {
+  Widget _groupBuilder(BuildContext context, String groupName, bool isOpen, int count) {
     return GestureDetector(
       onTap: () => logic.toggleDisplayGroups(groupName),
       onLongPress: () => logic.handleLongPressGroup(groupName),
@@ -177,12 +133,7 @@ class ArchiveListDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
         child: Row(
           children: [
             const SizedBox(width: UIConfig.downloadPageGroupHeaderWidth, child: Center(child: Icon(Icons.folder_open))),
-            Text(
-              '$groupName${'(' + archiveDownloadService.archivesWithGroup(groupName).length.toString() + ')'}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            const Expanded(child: SizedBox()),
+            Expanded(child: Text('$groupName($count)', maxLines: 1, overflow: TextOverflow.ellipsis)),
             GroupOpenIndicator(isOpen: isOpen).marginOnly(right: 8),
           ],
         ),
@@ -329,8 +280,7 @@ class ArchiveListDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
         const Expanded(child: SizedBox()),
         _buildReUnlockButton(context, archive),
         _buildParseFromBot(context, archive),
-        _buildIsOriginal(context, archive),
-        _buildSuperResolutionLabel(context, archive),
+        ...downloadBadges(context, gid: archive.gid, type: SuperResolutionType.archive, isOriginal: archive.isOriginal),
         _buildButton(context, archive),
       ],
     );
@@ -376,61 +326,6 @@ class ArchiveListDownloadPage extends StatelessWidget with Scroll2TopPageMixin, 
             Icons.smart_toy_outlined,
             size: UIConfig.downloadPageBotIconSize,
             color: UIConfig.resumePauseButtonColor(context),
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _buildIsOriginal(BuildContext context, ArchiveDownloadedData archive) {
-    bool isOriginal = archive.isOriginal;
-    if (!isOriginal) {
-      return const SizedBox();
-    }
-
-    return Container(
-      margin: const EdgeInsets.only(right: 8),
-      padding: const EdgeInsets.symmetric(horizontal: 2),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(4),
-        border: Border.all(color: UIConfig.resumePauseButtonColor(context)),
-      ),
-      child: Text(
-        'original'.tr,
-        style: TextStyle(color: UIConfig.resumePauseButtonColor(context), fontWeight: FontWeight.bold, fontSize: 9),
-      ),
-    );
-  }
-
-  Widget _buildSuperResolutionLabel(BuildContext context, ArchiveDownloadedData archive) {
-    return GetBuilder<srs.SuperResolutionService>(
-      id: '${srs.SuperResolutionService.superResolutionId}::${archive.gid}',
-      builder: (_) {
-        srs.SuperResolutionInfo? superResolutionInfo = superResolutionService.get(archive.gid, srs.SuperResolutionType.archive);
-
-        if (superResolutionInfo == null) {
-          return const SizedBox();
-        }
-
-        return Container(
-          margin: const EdgeInsets.symmetric(horizontal: 6),
-          padding: const EdgeInsets.symmetric(horizontal: 4),
-          decoration: BoxDecoration(
-            borderRadius: superResolutionInfo.status == srs.SuperResolutionStatus.success ? null : BorderRadius.circular(4),
-            border: Border.all(color: UIConfig.resumePauseButtonColor(context)),
-            shape: superResolutionInfo.status == srs.SuperResolutionStatus.success ? BoxShape.circle : BoxShape.rectangle,
-          ),
-          child: Text(
-            superResolutionInfo.status == srs.SuperResolutionStatus.paused
-                ? 'AI'
-                : superResolutionInfo.status == srs.SuperResolutionStatus.success
-                    ? 'AI'
-                    : 'AI(${superResolutionInfo.imageStatuses.fold<int>(0, (previousValue, element) => previousValue + (element == srs.SuperResolutionStatus.success ? 1 : 0))}/${superResolutionInfo.imageStatuses.length})',
-            style: TextStyle(
-              fontSize: 9,
-              color: UIConfig.resumePauseButtonColor(context),
-              decoration: superResolutionInfo.status == srs.SuperResolutionStatus.paused ? TextDecoration.lineThrough : null,
-            ),
           ),
         );
       },

@@ -1,28 +1,20 @@
-import 'dart:math';
-
-import 'package:dio/dio.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:get/get.dart';
-import 'package:jhentai/src/extension/dio_exception_extension.dart';
 import 'package:jhentai/src/extension/get_logic_extension.dart';
 import 'package:jhentai/src/pages/base/base_page_logic.dart';
-import '../../exception/eh_site_exception.dart';
-import '../../mixin/scroll_to_top_state_mixin.dart';
+
 import '../../model/gallery.dart';
-import '../../service/log.dart';
-import '../../utils/snack_util.dart';
 import '../../utils/uuid_util.dart';
 import '../../widget/jump_page_dialog.dart';
 import '../../widget/loading_state_indicator.dart';
 import 'old_base_page_state.dart';
 
-/// load pages by page index, not by nextGid or prevGid, to deal with EHentai's old search rule
+enum _IndexedLoad { refresh, before, more, jump }
+
+/// History and the legacy ranklist use page numbers instead of gallery cursors.
 abstract class OldBasePageLogic extends BasePageLogic {
   @override
   OldBasePageState get state;
-
-  @override
-  Scroll2TopStateMixin get scroll2TopState => state;
 
   @protected
   bool get canRequestIndexedPage => acceptsGalleryPage;
@@ -30,226 +22,190 @@ abstract class OldBasePageLogic extends BasePageLogic {
   @protected
   void onIndexedResultsChanged() {}
 
-  /// pull-down
+  /// History can revisit a partial page without changing the displayed page number.
+  @protected
+  int? get nextIndexedPage => state.nextPageIndexToLoad;
+
+  @protected
+  set nextIndexedPage(int? index) => state.nextPageIndexToLoad = index;
+
+  /// Only local history can continue across empty pages using the same count.
+  @protected
+  Future<List<Gallery>> Function(int)? get localPageReader => null;
+
   @override
-  Future<void> handlePullDown() async {
-    if (state.prevPageIndexToLoad == null) {
-      return handleRefresh();
-    }
+  Future<void> handlePullDown() => state.prevPageIndexToLoad == null ? handleRefresh() : loadBefore();
 
-    return loadBefore();
-  }
-
-  /// clear current data first, then refresh
   @override
   Future<void> handleClearAndRefresh() async {
-    if (!canRequestIndexedPage || state.loadingState == LoadingState.loading) {
+    if (!canRequestIndexedPage) {
       return;
     }
-
-    state.loadingState = LoadingState.loading;
-
-    state.galleries.clear();
-    state.prevPageIndexToLoad = null;
-    state.nextPageIndexToLoad = 0;
     state.pageCount = -1;
-    onIndexedResultsChanged();
-
-    jump2Top();
-
-    updateSafely();
-
+    _resetToPage(0);
     return loadMore(checkLoadingState: false);
   }
 
-  /// not clear current data before refresh
-  /// updateId is for subclass to override
   @override
   Future<void> handleRefresh({String? updateId}) async {
     if (!canRequestIndexedPage || state.refreshState == LoadingState.loading) {
       return;
     }
-
-    state.refreshState = LoadingState.loading;
-    updateSafely([refreshStateId]);
-
-    List<dynamic> galleriesAndPageInfo;
-    List<Gallery> galleries;
-    try {
-      final result = await _fetchIndexedPage(0, cleanDuplicate: false);
-      if (result == null || !acceptsGalleryPage) {
-        return;
-      }
-      (galleriesAndPageInfo, galleries) = result;
-    } catch (error) {
-      notifyIndexedFailure('refreshGalleryFailed'.tr, error);
-      state.refreshState = LoadingState.error;
-      updateSafely([refreshStateId]);
-      return;
-    }
-
-    state.galleries = galleries;
-    state.pageCount = galleriesAndPageInfo[1];
-    state.prevPageIndexToLoad = galleriesAndPageInfo[2];
-    state.nextPageIndexToLoad = galleriesAndPageInfo[3];
-    state.galleryCollectionKey = Key(newUUID());
-    onIndexedResultsChanged();
-
-    state.refreshState = LoadingState.idle;
-    if (state.pageCount == 0) {
-      state.loadingState = LoadingState.noData;
-      state.nextPageIndexToLoad = 0;
-    } else if (state.nextPageIndexToLoad == null) {
-      state.loadingState = LoadingState.noMore;
-    } else {
-      state.loadingState = LoadingState.idle;
-    }
-
-    if (updateId != null) {
-      updateSafely([updateId]);
-    } else {
-      updateSafely();
-    }
+    invalidateIndexedRequests();
+    return _loadIndexedPage(0, _IndexedLoad.refresh, updateId: updateId);
   }
 
-  /// pull-down to load page before(after jumping to a certain page), after load, we must restore [state.downloadState]
-  /// to [prevState] in case of [prevState] is [noMore]
   @override
   Future<void> loadBefore() async {
-    final pageIndex = state.prevPageIndexToLoad;
-    if (!canRequestIndexedPage || pageIndex == null || state.loadingState == LoadingState.loading) {
+    final index = state.prevPageIndexToLoad;
+    if (!canRequestIndexedPage || index == null || state.loadingState == LoadingState.loading || state.refreshState == LoadingState.loading) {
       return;
     }
-
-    LoadingState prevState = state.loadingState;
-    state.loadingState = LoadingState.loading;
-    updateSafely([loadingStateId]);
-
-    List<dynamic> galleriesAndPageInfo;
-    List<Gallery> galleries;
-    try {
-      final result = await _fetchIndexedPage(pageIndex);
-      if (result == null || !acceptsGalleryPage) {
-        return;
-      }
-      (galleriesAndPageInfo, galleries) = result;
-    } catch (error) {
-      notifyIndexedFailure('getGalleriesFailed'.tr, error);
-      state.loadingState = prevState;
-      updateSafely([loadingStateId]);
-      return;
-    }
-
-    state.galleries.insertAll(0, galleries);
-    state.pageCount = galleriesAndPageInfo[1];
-    state.prevPageIndexToLoad = galleriesAndPageInfo[2];
-    onIndexedResultsChanged();
-
-    state.loadingState = prevState;
-    updateSafely();
+    return _loadIndexedPage(index, _IndexedLoad.before);
   }
 
-  /// has scrolled to bottom, so need to load more data.
+  @override
+  VoidCallback get autoLoadNextPage => loadMore;
+
   @override
   Future<void> loadMore({bool checkLoadingState = true}) async {
-    final pageIndex = state.nextPageIndexToLoad;
-    if (!canRequestIndexedPage || pageIndex == null || (checkLoadingState && state.loadingState == LoadingState.loading)) {
+    final index = nextIndexedPage;
+    if (!canRequestIndexedPage ||
+        index == null ||
+        state.refreshState == LoadingState.loading ||
+        (checkLoadingState && state.loadingState == LoadingState.loading)) {
       return;
     }
-
-    state.loadingState = LoadingState.loading;
-    final wasEmpty = state.galleries.isEmpty;
-
-    if (wasEmpty) {
-      /// for [CenterStatusIndicator]
-      updateSafely([bodyId]);
-    } else {
-      /// for [LoadMoreIndicator]
-      updateSafely([loadingStateId]);
-    }
-
-    List<dynamic> galleriesAndPageInfo;
-    List<Gallery> galleries;
-    try {
-      final result = await _fetchIndexedPage(pageIndex);
-      if (result == null || !acceptsGalleryPage) {
-        return;
-      }
-      (galleriesAndPageInfo, galleries) = result;
-    } catch (error) {
-      notifyIndexedFailure('getGalleriesFailed'.tr, error);
-      state.loadingState = LoadingState.error;
-      updateSafely([loadingStateId]);
-      return;
-    }
-
-    state.galleries.addAll(galleries);
-    state.pageCount = galleriesAndPageInfo[1];
-    if (wasEmpty) {
-      state.prevPageIndexToLoad = galleriesAndPageInfo[2];
-    }
-    state.nextPageIndexToLoad = galleriesAndPageInfo[3];
-    onIndexedResultsChanged();
-
-    if (state.pageCount == 0) {
-      state.loadingState = LoadingState.noData;
-      state.nextPageIndexToLoad = 0;
-    } else if (state.nextPageIndexToLoad == null) {
-      state.loadingState = LoadingState.noMore;
-    } else {
-      state.loadingState = LoadingState.idle;
-    }
-
-    updateSafely();
+    return _loadIndexedPage(index, _IndexedLoad.more);
   }
 
   Future<void> jumpPageByIndex(int pageIndex) async {
     if (!canRequestIndexedPage || state.pageCount <= 0 || state.loadingState == LoadingState.loading) {
       return;
     }
+    final index = pageIndex.clamp(0, state.pageCount - 1);
+    _resetToPage(index);
+    return _loadIndexedPage(index, _IndexedLoad.jump);
+  }
 
-    pageIndex = max(pageIndex, 0);
-    pageIndex = min(pageIndex, state.pageCount - 1);
+  /// A superseded page cannot finish the loading indicator itself.
+  @protected
+  void invalidateIndexedRequests() {
+    replaceGalleryResultSource();
+    if (state.loadingState == LoadingState.loading) {
+      state.loadingState = state.nextPageIndexToLoad == null ? LoadingState.noMore : LoadingState.idle;
+    }
+  }
 
-    state.galleries.clear();
+  void _resetToPage(int index) {
+    replaceGalleryResultSource();
     state.loadingState = LoadingState.loading;
+    state.galleries.clear();
     state.prevPageIndexToLoad = null;
-    state.nextPageIndexToLoad = pageIndex;
+    nextIndexedPage = index;
     onIndexedResultsChanged();
     jump2Top();
     updateSafely();
+  }
 
-    List<dynamic> galleriesAndPageInfo;
+  Future<void> _loadIndexedPage(int index, _IndexedLoad action, {String? updateId}) async {
+    final generation = resultGeneration;
+    final previous = state.loadingState;
+    final wasEmpty = state.galleries.isEmpty;
+    final readLocalPage = localPageReader;
+    final refresh = action == _IndexedLoad.refresh;
+    final before = action == _IndexedLoad.before;
+    if (refresh) {
+      state.refreshState = LoadingState.loading;
+      updateSafely([refreshStateId]);
+    } else if (action != _IndexedLoad.jump) {
+      state.loadingState = LoadingState.loading;
+      updateSafely([wasEmpty && !before ? bodyId : loadingStateId]);
+    }
+
     List<Gallery> galleries;
+    final int count;
+    int? prev;
+    int? next;
     try {
-      final result = await _fetchIndexedPage(pageIndex);
-      if (result == null || !acceptsGalleryPage) {
+      final page = await getGalleriesAndPageInfoByPage(index);
+      if (!acceptsResultGeneration(generation)) {
         return;
       }
-      (galleriesAndPageInfo, galleries) = result;
+      count = page[1];
+      prev = page[2];
+      next = page[3];
+      galleries = await postHandleNewGalleries(page[0], cleanDuplicate: !refresh);
+
+      // Empty results have no last card to request another page. Keep the
+      // opposite boundary fixed and commit the whole range only on success.
+      Gallery? blocked;
+      var backwards = before;
+      while (readLocalPage != null && (galleries.isEmpty || (galleries.length == 1 && galleries.first.blockedByLocalRules))) {
+        // A jump can land on an unreadable tail with no card to pull down on.
+        if (wasEmpty && next == null && blocked == null && galleries.isEmpty) {
+          backwards = true;
+        }
+        final adjacent = backwards ? prev : next;
+        if (adjacent == null || !acceptsResultGeneration(generation)) {
+          break;
+        }
+        blocked ??= galleries.firstOrNull;
+        final rows = await readLocalPage(adjacent);
+        if (!acceptsResultGeneration(generation)) {
+          return;
+        }
+        galleries = await postHandleNewGalleries(rows, cleanDuplicate: !refresh);
+        if (backwards) {
+          prev = adjacent > 0 ? adjacent - 1 : null;
+        } else {
+          next = adjacent + 1 < count ? adjacent + 1 : null;
+        }
+      }
+      if (blocked != null && (galleries.isEmpty || !galleries.first.blockedByLocalRules)) {
+        galleries = backwards ? [...galleries, blocked] : [blocked, ...galleries];
+      }
     } catch (error) {
-      notifyIndexedFailure('refreshGalleryFailed'.tr, error);
-      state.loadingState = LoadingState.error;
-      updateSafely([loadingStateId]);
+      if (!acceptsResultGeneration(generation)) {
+        return;
+      }
+      notifyIndexedFailure(refresh || action == _IndexedLoad.jump ? 'refreshGalleryFailed'.tr : 'getGalleriesFailed'.tr, error);
+      finishGalleryPageFailure(refresh: refresh, restore: before ? previous : null);
+      return;
+    }
+    if (!acceptsResultGeneration(generation)) {
       return;
     }
 
-    state.galleries.addAll(galleries);
-    state.pageCount = galleriesAndPageInfo[1];
-    state.prevPageIndexToLoad = galleriesAndPageInfo[2];
-    state.nextPageIndexToLoad = galleriesAndPageInfo[3];
+    if (refresh) {
+      state.galleries = galleries;
+      state.galleryCollectionKey = Key(newUUID());
+    } else if (before) {
+      state.galleries.insertAll(0, galleries);
+    } else {
+      state.galleries.addAll(galleries);
+    }
+    state.pageCount = count;
+    if (refresh || before || wasEmpty) {
+      state.prevPageIndexToLoad = prev;
+    }
+    if (!before) {
+      nextIndexedPage = next;
+    }
     onIndexedResultsChanged();
 
-    if (state.pageCount == 0) {
-      state.loadingState = LoadingState.noData;
-      state.nextPageIndexToLoad = 0;
-    } else if (state.nextPageIndexToLoad == null) {
-      state.loadingState = LoadingState.noMore;
-    } else {
-      state.loadingState = LoadingState.idle;
+    if (refresh) {
+      state.refreshState = LoadingState.idle;
     }
-
-    updateSafely();
+    if (before) {
+      state.loadingState = previous;
+    } else if (count == 0 || (readLocalPage != null && state.galleries.isEmpty && prev == null && next == null)) {
+      state.loadingState = LoadingState.noData;
+      nextIndexedPage = 0;
+    } else {
+      state.loadingState = state.nextPageIndexToLoad == null ? LoadingState.noMore : LoadingState.idle;
+    }
+    updateSafely(updateId == null ? null : [updateId]);
   }
 
   @override
@@ -266,28 +222,10 @@ abstract class OldBasePageLogic extends BasePageLogic {
     }
   }
 
-  Future<(List<dynamic>, List<Gallery>)?> _fetchIndexedPage(int pageIndex, {bool cleanDuplicate = true}) async {
-    final page = await getGalleriesAndPageInfoByPage(pageIndex);
-    if (!acceptsGalleryPage) {
-      return null;
-    }
-    final galleries = await postHandleNewGalleries(page[0], cleanDuplicate: cleanDuplicate);
-    return (page, galleries);
-  }
-
   @protected
   void notifyIndexedFailure(String title, Object error) {
-    if (!acceptsGalleryPage) {
-      return;
-    }
-    final message = switch (error) {
-      DioException() => error.errorMsg ?? '',
-      EHSiteException() => error.message,
-      _ => error.toString(),
-    };
-    log.error(title, message);
-    if (Get.context != null) {
-      snack(title, message, isShort: true);
+    if (acceptsGalleryPage) {
+      notifyGalleryFailure(title, error, allowReferLink: false);
     }
   }
 

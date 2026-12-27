@@ -3,20 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
 import '../config/ui_config.dart';
+import '../enum/loading_state.dart';
 
-enum LoadingState {
-  /// didn't load or success
-  idle,
-  loading,
-  error,
-
-  /// loaded and there isn't any data
-  noData,
-
-  /// loaded several pages and there isn't no more data
-  noMore,
-  success,
-}
+export '../enum/loading_state.dart' show LoadingState;
 
 typedef ErrorTapCallback = void Function();
 typedef NoDataTapCallback = void Function();

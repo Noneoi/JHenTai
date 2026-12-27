@@ -7,6 +7,31 @@ import '../../../routes/routes.dart';
 import '../../../utils/route_util.dart';
 import '../../../network/eh_request.dart';
 import '../../../widget/eh_alert_dialog.dart';
+import '../../../service/local_config_service.dart';
+import '../../../service/log.dart';
+import '../../../utils/toast_util.dart';
+
+Future<void> confirmLogout() async {
+  final client = ehRequest;
+  final current = client.captureSession();
+  if (await Get.dialog<bool>(EHDialog(title: '${'logout'.tr} ?')) != true) {
+    return;
+  }
+  if (!UIConfig.isMacOS) {
+    return ehRequest.requestLogout();
+  }
+  if (!current()) {
+    return;
+  }
+  try {
+    await client.requestLogout();
+  } catch (error) {
+    log.warning('Logout failed: ${error.runtimeType}');
+    if (current() && Get.context?.mounted == true) {
+      toast((error == PreferenceSaveFailure.sessionChanged ? 'favoriteSourceChanged' : 'saveFailed').tr);
+    }
+  }
+}
 
 class SettingAccountPage extends StatelessWidget {
   const SettingAccountPage({Key? key}) : super(key: key);
@@ -41,21 +66,11 @@ class SettingAccountPage extends StatelessWidget {
   Widget _buildLogout(BuildContext context) {
     return ListTile(
       title: Text('${'youHaveLoggedInAs'.tr}${userSetting.nickName.value ?? userSetting.userName.value!}'),
-      onTap: () async {
-        bool? result = await Get.dialog(EHDialog(title: '${'logout'.tr} ?'));
-        if (result == true) {
-          await ehRequest.requestLogout();
-        }
-      },
+      onTap: confirmLogout,
       trailing: IconButton(
         icon: const Icon(Icons.logout),
         color: UIConfig.alertColor(context),
-        onPressed: () async {
-          bool? result = await Get.dialog(EHDialog(title: '${'logout'.tr} ?'));
-          if (result == true) {
-            await ehRequest.requestLogout();
-          }
-        },
+        onPressed: confirmLogout,
       ),
     );
   }

@@ -217,6 +217,18 @@ JHenTai.exe -g "https://e-hentai.org/s/abcdef1234/123456-0"
 - MacOS 下需要直接执行 app bundle 内的可执行文件来传参，例如
   `/Applications/JHenTai.app/Contents/MacOS/JHenTai -g <url>`（Finder 双击启动不会传递参数）。
 
+### 在已运行的 macOS 窗口打开画廊
+
+在 `jhentai://open?url=` 后放入一个经百分号编码的 HTTPS 画廊地址，仅支持 `e-hentai.org` 和 `exhentai.org`。
+下例使用虚构地址，请替换为目标画廊的编号和令牌。访问 EX 需先登录。
+
+```sh
+open 'jhentai://open?url=https%3A%2F%2Fe-hentai.org%2Fg%2F1234567%2Fabcdef1234%2F'
+```
+
+应用未运行时，macOS 会启动它。锁屏、阅读、编辑文字或显示弹窗时，链接会等到操作结束后再打开。
+相同画廊会复用已有详情标签。内存中最多保留最近 8 个不同的待打开地址。外部链接打开的标签已有 8 个时，关闭其中一个即可继续。
+
 ## 主要dart依赖
 
 - [get](https://pub.flutter-io.cn/packages/get): 依赖管理、状态管理、国际化、NoSQL

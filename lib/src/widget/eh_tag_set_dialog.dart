@@ -26,7 +26,7 @@ class EHTagSetDialog extends StatefulWidget {
   State<EHTagSetDialog> createState() => _EHTagSetDialogState();
 }
 
-class _EHTagSetDialogState extends State<EHTagSetDialog> {
+class _EHTagSetDialogState extends State<EHTagSetDialog> with SafeSetStateMixin {
   LoadingState _loadingState = LoadingState.idle;
   List<({int number, String name})> _tagSets = [];
 

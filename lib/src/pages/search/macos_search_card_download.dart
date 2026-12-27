@@ -3,30 +3,30 @@ import 'package:get/get.dart';
 
 import '../../model/gallery.dart';
 import '../../service/gallery_download/gallery_download_service.dart';
+import '../../widget/eh_image.dart';
 
 Widget buildMacosSearchCardCover(Gallery gallery, Widget cover) {
   if (gallery.blockedByLocalRules) {
     return cover;
   }
 
-  return Stack(
-    alignment: AlignmentDirectional.topStart,
-    children: [
-      cover,
-      Padding(
-        padding: const EdgeInsets.all(4),
-        child: GetBuilder<GalleryDownloadService>(
-          key: ValueKey(gallery.gid),
-          global: false,
-          init: galleryDownloadService,
-          autoRemove: false,
-          id: galleryDownloadService.galleryCountChangedId,
-          filter: (service) => service.containGallery(gallery.gid),
-          builder: (service) => _DownloadButton(gallery: gallery, inDownloads: service.containGallery(gallery.gid)),
-        ),
-      ),
-    ],
+  final button = Padding(
+    padding: const EdgeInsets.all(4),
+    child: GetBuilder<GalleryDownloadService>(
+      key: ValueKey(gallery.gid),
+      global: false,
+      init: galleryDownloadService,
+      autoRemove: false,
+      id: galleryDownloadService.galleryCountChangedId,
+      filter: (service) => service.containGallery(gallery.gid),
+      builder: (service) => _DownloadButton(gallery: gallery, inDownloads: service.containGallery(gallery.gid)),
+    ),
   );
+  // In dense waterfall grids the bottom badges can cover the download target.
+  if (cover is EHImage && (cover.containerHeight ?? double.infinity) < 88) {
+    return Column(children: [button, cover]);
+  }
+  return Stack(alignment: AlignmentDirectional.topStart, children: [cover, button]);
 }
 
 class _DownloadButton extends StatefulWidget {
@@ -55,7 +55,13 @@ class _DownloadButtonState extends State<_DownloadButton> {
       key: ValueKey('macos-search-download-${gallery.gid}'),
       tooltip: '${label.tr}\n${gallery.title}',
       iconSize: 20,
-      style: IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+      style: IconButton.styleFrom(
+        backgroundColor: Theme.of(context).colorScheme.surface.withValues(alpha: .94),
+        foregroundColor: Theme.of(context).colorScheme.onSurface,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        minimumSize: const Size.square(36),
+        visualDensity: VisualDensity.standard,
+      ),
       icon: _pending
           ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
           : Icon(inDownloads ? Icons.playlist_add_check : Icons.file_download_outlined),

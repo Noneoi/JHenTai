@@ -150,9 +150,10 @@ class DashboardPageLogic extends BasePageLogic with WidgetsBindingObserver {
     } on RanklistCooldown catch (e) {
       if (!request.isCancelled && _canLoadRanklist) {
         state.ranklistLoadingState = LoadingState.error;
-        final remaining = e.until.difference(DateTime.now()).inMilliseconds;
+        final site = ehRequest.ranklistSiteDeadline;
+        final remaining = (site ?? e.until).difference(DateTime.now()).inMilliseconds;
         if (remaining > 0 && Get.context != null) {
-          snack('getRanklistFailed'.tr, 'rankCooldown'.trParams({'seconds': '${(remaining + 999) ~/ 1000}'}));
+          snack('getRanklistFailed'.tr, (site == null ? 'rankSavedCooldown' : 'rankCooldown').trParams({'seconds': '${(remaining + 999) ~/ 1000}'}));
         }
       }
     } on EHSiteException catch (e) {

@@ -53,6 +53,7 @@ class RanklistPage extends BasePage<RanklistPageLogic, RanklistPageState> {
   AppBar? buildAppBar(BuildContext context) {
     if (_macFilters) {
       return AppBar(
+        toolbarHeight: 46,
         leading: showMenuButton ? buildAppBarMenuButton(context) : null,
         centerTitle: true,
         title: PopupMenuButton<RanklistType>(
@@ -66,7 +67,8 @@ class RanklistPage extends BasePage<RanklistPageLogic, RanklistPageState> {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Flexible(child: Text(_periodLabel(state.ranklistType), maxLines: 1, overflow: TextOverflow.ellipsis)),
+              Flexible(
+                  child: Text(_periodLabel(state.ranklistType), style: Theme.of(context).textTheme.titleMedium, maxLines: 1, overflow: TextOverflow.ellipsis)),
               const Icon(Icons.arrow_drop_down),
             ],
           ),
@@ -225,11 +227,14 @@ class _MacRanklistState extends State<_MacRanklist> {
     final revision = state.filterRevision;
     final firstPagePending = state.galleries.isEmpty && state.scannedPageCount == 0;
     final results = state.visibleGalleries;
-    final gallerySliver = filtering && results.isEmpty
+    final emptyMessage = filtering
+        ? (state.filterStatus == RanklistFilterStatus.complete ? 'rankNoMatchesComplete' : 'rankNoMatches')
+        : (state.galleries.isEmpty ? 'noData' : 'rankAllHidden');
+    final gallerySliver = results.isEmpty
         ? SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(12, 20, 12, 8),
-              child: Text((state.filterStatus == RanklistFilterStatus.complete ? 'rankNoMatchesComplete' : 'rankNoMatches').tr, textAlign: TextAlign.center),
+              child: Text(emptyMessage.tr, textAlign: TextAlign.center),
             ),
           )
         : Obx(
@@ -251,7 +256,10 @@ class _MacRanklistState extends State<_MacRanklist> {
           SliverFillRemaining(hasScrollBody: false, child: page.buildCenterStatusIndicator())
         else ...[
           if (filtering) _measureResults(gallerySliver, revision) else gallerySliver,
-          if (filtering || state.galleries.isEmpty) _buildPageButtons() else page.buildLoadMoreIndicator(),
+          if (filtering || results.isEmpty || (logic.automaticLoadPaused && state.loadingState == LoadingState.idle))
+            _buildPageButtons()
+          else
+            page.buildLoadMoreIndicator(),
         ],
       ]),
     );

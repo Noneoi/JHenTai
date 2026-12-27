@@ -66,13 +66,16 @@ class MobileLayoutPageV2Logic extends GetxController with DoubleTapToRefreshLogi
 
     state.icons[index].shouldRender = true;
 
-    int prevIndex = state.selectedDrawerTabIndex;
+    final prevIndex = state.selectedDrawerTabIndex;
+    final pinned = state.pinnedIndex;
+    if (index == pinned && prevIndex != index) {
+      state.previousHomeIndex = prevIndex;
+    }
     state.selectedDrawerTabIndex = index;
-
-    if (prevIndex != index) {
+    if (prevIndex != index || pinned != null) {
       _cancelHiddenDashboardRanklist();
       MobileLayoutPageV2State.scaffoldKey.currentState?.closeDrawer();
-      update([bodyId]);
+      update([bodyId, if (pinned != null) ...[bottomNavigationBarId, tabBarId]]);
     }
   }
 
@@ -86,6 +89,22 @@ class MobileLayoutPageV2Logic extends GetxController with DoubleTapToRefreshLogi
   }
 
   void handleTapNavigationBarButton(int index) {
+    final pinned = state.pinnedIndex;
+    if (index == 3) {
+      if (pinned == null) {
+        return;
+      }
+      if (state.selectedDestination != 3) {
+        handleTapTabBarButton(pinned);
+        return;
+      }
+      handleTap2Scroll2Top(state.icons[pinned].scrollController?.call());
+      return;
+    }
+    if (index == 0 && state.selectedDrawerTabIndex == pinned) {
+      handleTapTabBarButton(state.previousHomeIndex == pinned ? 0 : state.previousHomeIndex);
+      return;
+    }
     if (index != state.selectedNavigationIndex) {
       state.selectedNavigationIndex = index;
       _cancelHiddenDashboardRanklist();

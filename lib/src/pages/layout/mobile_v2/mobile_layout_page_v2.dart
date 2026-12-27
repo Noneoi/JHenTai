@@ -16,9 +16,8 @@ import 'package:jhentai/src/utils/route_util.dart';
 import 'package:jhentai/src/widget/horizontal_safe_area.dart';
 import 'package:jhentai/src/widget/will_pop_interceptor.dart';
 
-import '../../../network/eh_request.dart';
+import '../../setting/account/setting_account_page.dart' show confirmLogout;
 import '../../../setting/preference_setting.dart';
-import '../../../widget/eh_alert_dialog.dart';
 import '../home_tab_scope.dart';
 import 'notification/tap_tab_bat_button_notification.dart';
 
@@ -92,17 +91,20 @@ class MobileLayoutPageV2 extends StatelessWidget {
   }
 
   Widget buildBottomNavigationBar(BuildContext context) {
+    final index = state.pinnedIndex;
+    final pinned = index == null ? null : state.icons[index];
     return GetBuilder<MobileLayoutPageV2Logic>(
       id: logic.bottomNavigationBarId,
       builder: (_) => Theme(
         data: Theme.of(context).copyWith(splashColor: Colors.transparent),
         child: NavigationBar(
-          selectedIndex: state.selectedNavigationIndex,
+          selectedIndex: state.selectedDestination,
           onDestinationSelected: logic.handleTapNavigationBarButton,
           destinations: [
             NavigationDestination(icon: const Icon(Icons.home), label: 'home'.tr),
             NavigationDestination(icon: const Icon(Icons.download), label: 'download'.tr),
             NavigationDestination(icon: const Icon(Icons.settings), label: 'setting'.tr),
+            if (pinned != null) NavigationDestination(icon: pinned.unselectedIcon, selectedIcon: pinned.selectedIcon, label: pinned.name.name.tr),
           ],
         ),
       ),
@@ -143,7 +145,13 @@ class MobileLayoutPageV2 extends StatelessWidget {
       selectedRoute: state.selectedHomeRoute,
       child: Stack(
         children: state.icons.where((icon) => icon.shouldRender).mapIndexed(
-          (index, icon) => Offstage(offstage: state.selectedDrawerTabOrder != index, child: icon.page()),
+          (index, icon) => Offstage(
+            key: UIConfig.isMacOS ? ValueKey(icon.name) : null,
+            offstage: state.selectedDrawerTabOrder != index,
+            child: UIConfig.isMacOS
+                ? ExcludeFocus(excluding: state.selectedNavigationIndex != 0 || state.selectedDrawerTabOrder != index, child: icon.page())
+                : icon.page(),
+          ),
         ).toList(),
       ),
     );
@@ -175,10 +183,7 @@ class EHUserAvatar extends StatelessWidget {
               toRoute(Routes.login);
               return;
             }
-            bool? result = await Get.dialog( EHDialog(title: '${'logout'.tr} ?'));
-            if (result == true) {
-              await ehRequest.requestLogout();
-            }
+            await confirmLogout();
           },
         ),
       ),

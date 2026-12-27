@@ -9,18 +9,21 @@ void initToast(BuildContext context) {
   _fToast.init(context);
 }
 
-void toast(String msg, {bool isCenter = true, bool isShort = true}) {
+void toast(String msg, {bool isCenter = true, bool isShort = true, String? detail}) {
   if (_fToast.context == null) {
     return;
   }
 
+  final style = TextStyle(color: UIConfig.toastTextColor(Get.context!));
   Widget toast = Container(
     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
     decoration: BoxDecoration(
       borderRadius: BorderRadius.circular(25.0),
       color: UIConfig.toastBackGroundColor(Get.context!),
     ),
-    child: Text(msg, style: TextStyle(color: UIConfig.toastTextColor(Get.context!))),
+    child: detail == null
+        ? Text(msg, style: style)
+        : Column(mainAxisSize: MainAxisSize.min, children: [Text(msg, style: style), Text(detail, style: style, textAlign: TextAlign.center)]),
   );
 
   _fToast.removeCustomToast();

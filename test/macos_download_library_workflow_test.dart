@@ -6,6 +6,7 @@ import 'package:dio/dio.dart';
 import 'package:drift/drift.dart' show Value, driftRuntimeOptions;
 import 'package:executor/executor.dart';
 import 'package:extended_image/extended_image.dart' show ExtendedRawImage;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
@@ -18,6 +19,7 @@ import 'package:jhentai/src/database/dao/gallery_group_dao.dart';
 import 'package:jhentai/src/database/dao/gallery_image_dao.dart';
 import 'package:jhentai/src/database/database.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
+import 'package:jhentai/src/extension/string_extension.dart';
 import 'package:jhentai/src/model/gallery_read_progress.dart';
 import 'package:jhentai/src/model/jh_layout.dart';
 import 'package:jhentai/src/model/read_page_info.dart';
@@ -26,6 +28,7 @@ import 'package:jhentai/src/network/eh_request.dart';
 import 'package:jhentai/src/l18n/locale_text.dart';
 import 'package:jhentai/src/pages/download/download_base_page.dart';
 import 'package:jhentai/src/pages/download/grid/mixin/grid_download_page_mixin.dart' show GridGallery, GridGroup;
+import 'package:jhentai/src/pages/download/mixin/gallery/gallery_download_page_mixin.dart';
 import 'package:jhentai/src/service/gallery_download/download_path_resolver.dart';
 import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
 import 'package:jhentai/src/service/local_config_service.dart';
@@ -34,9 +37,11 @@ import 'package:jhentai/src/service/path_service.dart';
 import 'package:jhentai/src/service/read_progress_service.dart';
 import 'package:jhentai/src/service/super_resolution_service.dart';
 import 'package:jhentai/src/setting/download_setting.dart';
+import 'package:jhentai/src/setting/preference_setting.dart';
 import 'package:jhentai/src/utils/eh_executor.dart';
 import 'package:jhentai/src/utils/eh_spider_parser.dart';
 import 'package:jhentai/src/setting/style_setting.dart';
+import 'package:jhentai/src/widget/eh_image.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart' show sqlite3;
 
@@ -224,7 +229,187 @@ void main() {
     }
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
 
+  testWidgets('a list priority update only marks its own card, leaving default and unknown priorities blank', (tester) async {
+    final ui = _Library(tester);
+    try {
+      await ui.open(DownloadPageBodyType.list);
+      final logic = ui.page.galleryDownloadPageLogic;
+      final card = ui.tile(DownloadPageBodyType.list, 11);
+      final marker = find.textContaining(RegExp('[①-⑤]'));
+      for (final (priority, label) in [(1, '①'), (2, '②'), (3, '③'), (4, null), (5, '⑤'), (6, null)]) {
+        service.galleryDownloadInfos[11]!.priority = priority;
+        logic.update(['${logic.itemCardId}::11']);
+        await tester.pump();
+        expect(marker, label == null ? findsNothing : findsOneWidget);
+        if (label != null) {
+          final text = tester.widget<Text>(find.descendant(of: card, matching: marker));
+          expect(text.data, label);
+          expect(text.style!.fontWeight, FontWeight.bold);
+        }
+      }
+    } finally {
+      await closeFixture(tester);
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
   for (final layout in DownloadPageBodyType.values) {
+    testWidgets('$layout menu keeps platform labels, queue actions and the grid edit guard when switching views', (tester) async {
+      final ui = _Library(tester);
+      final grid = layout == DownloadPageBodyType.grid;
+      final mac = defaultTargetPlatform == TargetPlatform.macOS;
+      final switchView = grid ? 'switch2ListMode' : 'switch2GridMode';
+      final resume = mac ? 'resumeAllDownloadGroups' : 'resumeAllTasks';
+      final pause = mac ? 'pauseAllDownloadGroups' : 'pauseAllTasks';
+      try {
+        await ui.open(layout);
+        final state = ui.page.galleryDownloadPageState;
+        if (grid) {
+          await ui.tap(find.byIcon(Icons.sort));
+          await ui.menu('multiSelect');
+          expect(state.inMultiSelectMode, isFalse);
+          await ui.tap(find.byIcon(Icons.save));
+        }
+        await ui.tap(ui.menuButton);
+        final entries = find.byWidgetPredicate((w) => w is PopupMenuItem);
+        final labels = find.descendant(of: entries, matching: find.byType(Text));
+        expect(tester.widgetList<Text>(labels).map((text) => text.data), [switchView.tr, 'multiSelect'.tr, resume.tr, pause.tr, 'search'.tr]);
+        expect(tester.widgetList<Icon>(find.descendant(of: entries, matching: find.byType(Icon))).map((icon) => icon.icon),
+            [grid ? Icons.view_list : Icons.grid_view, Icons.done_all, Icons.play_arrow, Icons.pause, Icons.search]);
+        expect(find.descendant(of: entries, matching: find.byType(Flexible)), findsNWidgets(5));
+        await ui.tap(find.text(pause.tr));
+        await ui.until(() => service.galleryDownloadInfos[21]!.downloadProgress.downloadStatus == DownloadStatus.paused);
+        await ui.menu(resume);
+        await ui.until(() => [11, 21, 22].every((gid) => service.galleryDownloadInfos[gid]!.downloadProgress.downloadStatus == DownloadStatus.downloading));
+        expect((await ui.rows())[12], DownloadStatus.downloaded);
+        expect(tester.takeException(), isNull);
+        if (grid) {
+          await ui.openFolder(_first, 2);
+        }
+        if (!mac) {
+          final book = service.galleryDownloadInfos[11]!;
+          final tile = ui.tile(layout, 11);
+          await ui.tap(find.descendant(of: tile, matching: grid ? find.text(book.speedComputer.speed) : find.byIcon(Icons.pause)));
+          await ui.until(() => book.downloadProgress.downloadStatus == DownloadStatus.paused);
+          await ui.tap(find.descendant(of: tile, matching: find.byIcon(Icons.play_arrow)));
+          await ui.until(() => book.downloadProgress.downloadStatus == DownloadStatus.downloading);
+        }
+        await ui.menu('multiSelect');
+        expect(state.inMultiSelectMode, isTrue);
+        if (!mac) {
+          final buttons = find.descendant(of: find.byType(BottomAppBar), matching: find.byType(IconButton)).hitTestable();
+          expect(buttons, findsNWidgets(7));
+          final top = tester.getCenter(buttons.first).dy;
+          final bottom = tester.getCenter(buttons.last).dy;
+          expect(bottom, grid ? greaterThan(top) : equals(top));
+          expect(tester.takeException(), isNull);
+          if (grid) {
+            tester.view.physicalSize = const Size(420, 890);
+            await tester.pumpAndSettle();
+            expect(buttons, findsNWidgets(7));
+            expect(tester.getCenter(buttons.first).dy, tester.getCenter(buttons.last).dy);
+            expect(state.inMultiSelectMode, isTrue);
+          }
+        }
+        final card = ui.card(layout, 12);
+        if (grid) {
+          await ui.tap(find.text('Book 12'.breakWord));
+          expect(state.selectedGids, {12});
+          final mouse = await tester.startGesture(tester.getCenter(card), kind: PointerDeviceKind.mouse, buttons: kMiddleMouseButton);
+          await mouse.up();
+          await tester.pump();
+          expect(state.selectedGids, isEmpty);
+        }
+        await ui.tap(!grid && mac ? find.descendant(of: ui.tile(layout, 12), matching: find.byType(EHImage)) : card);
+        expect(state.selectedGids, {12});
+        await ui.menu(switchView);
+        await ui.until(() => (grid ? find.text('Book 11') : find.byType(GridGroup)).evaluate().isNotEmpty);
+        expect(ui.page.galleryDownloadPageState, isNot(same(state)));
+      } finally {
+        await closeFixture(tester);
+      }
+    }, variant: const TargetPlatformVariant({TargetPlatform.macOS, TargetPlatform.android}));
+
+    testWidgets('$layout move and rename dialogs start in the correct group and leave unchanged names alone', (tester) async {
+      final ui = _Library(tester);
+      try {
+        await ui.open(layout);
+        if (layout == DownloadPageBodyType.grid) {
+          await ui.openFolder(_first, 2);
+        }
+        await ui.tap(find.byTooltip('galleryItemActions'.trParams({'title': 'Book 12'})));
+        await ui.tap(find.text('changeGroup'.tr));
+        expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, _first);
+        await ui.tap(find.text(_second));
+        await ui.tap(find.widgetWithText(TextButton, 'OK'.tr));
+        await ui.until(() => service.galleryDownloadInfos[12]!.group == _second);
+        if (layout == DownloadPageBodyType.grid) {
+          await ui.tap(find.byIcon(Icons.keyboard_return));
+        }
+        await ui.until(() => find.text('$_second(3)').evaluate().isNotEmpty);
+        await tester.longPress(find.text('$_second(3)'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 320));
+        expect(find.text('renameGroup'.tr), findsOneWidget);
+        expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, _second);
+        await ui.tap(find.widgetWithText(TextButton, 'OK'.tr));
+        expect(service.allGroups, [_first, _second]);
+        expect(find.text('$_second(3)'), findsOneWidget);
+      } finally {
+        await closeFixture(tester);
+      }
+    }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+    testWidgets('$layout individual deletion rechecks scope after the update warning and can keep the original files', (tester) async {
+      final ui = _Library(tester);
+      final previous = preferenceSetting.confirmDestructiveActions.value;
+      addTearDown(() => preferenceSetting.confirmDestructiveActions.value = previous);
+      preferenceSetting.confirmDestructiveActions.value = true;
+      final ok = find.widgetWithText(TextButton, 'OK'.tr);
+      final file = File(p.join(root.path, 'download', '12 - Book 12', '0.png'));
+      Future<void> request(String action) async {
+        await ui.tap(find.byTooltip('galleryItemActions'.trParams({'title': 'Book 12'})));
+        await ui.tap(find.text(action.tr));
+        if (preferenceSetting.confirmDestructiveActions.value) {
+          expect(find.text('${action.tr}?'), findsOneWidget);
+          await ui.tap(ok);
+        }
+        expect(find.text('deleteUpdatingDependentHint'.tr), findsOneWidget);
+      }
+
+      try {
+        await pumpOperation(
+            tester,
+            appDb.customStatement(
+              'UPDATE gallery_downloaded_v2 SET old_version_gallery_url = (SELECT gallery_url FROM gallery_downloaded_v2 WHERE gid = 12) WHERE gid = 11',
+            ));
+        await ui.open(layout);
+        if (layout == DownloadPageBodyType.grid) {
+          await ui.openFolder(_first, 2);
+        }
+        await request('deleteTaskAndImages');
+        await ui.tap(find.widgetWithText(TextButton, 'cancel'.tr));
+        expect((await ui.rows())[12], DownloadStatus.downloaded);
+
+        await request('deleteTaskAndImages');
+        ui.page.galleryDownloadPageLogic.setStatusFilter(DownloadStatus.downloaded);
+        await ui.tap(ok);
+        expect((await ui.rows())[12], DownloadStatus.downloaded);
+        expect(file.readAsBytesSync(), _png);
+        ui.page.galleryDownloadPageLogic.setStatusFilter(null);
+        await tester.pump();
+
+        preferenceSetting.confirmDestructiveActions.value = false;
+        await request('deleteTask');
+        await ui.tap(ok);
+        await ui.until(() => !service.galleryDownloadInfos.containsKey(12));
+        expect((await ui.rows()).keys, unorderedEquals([11, 21, 22]));
+        expect(file.readAsBytesSync(), _png);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await closeFixture(tester);
+      }
+    }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
     testWidgets('$layout transfer controls accept edge, speed and keyboard activation while the adjacent card opens its reader', (tester) async {
       final ui = _Library(tester);
       final grid = layout == DownloadPageBodyType.grid;
@@ -284,7 +469,7 @@ void main() {
           await ui.tap(find.byIcon(Icons.keyboard_return));
           await ui.openFolder(_first, 2);
         }
-        final completed = grid ? ui.card(layout, 12) : find.ancestor(of: ui.card(layout, 12), matching: find.byType(Slidable));
+        final completed = ui.tile(layout, 12);
         expect(find.descendant(of: completed, matching: ui.button('gallery-transfer-12')), findsNothing);
         final done = find.descendant(of: completed, matching: find.byIcon(Icons.done));
         await ui.tap(done);
@@ -298,10 +483,7 @@ void main() {
 
     testWidgets('the $layout reading filter shows original pages and protects files when a second window starts reading', (tester) async {
       final ui = _Library(tester);
-      Finder tile(int gid) {
-        final card = ui.card(layout, gid);
-        return layout == DownloadPageBodyType.list ? find.ancestor(of: card, matching: find.byType(Slidable)) : card;
-      }
+      Finder tile(int gid) => ui.tile(layout, gid);
 
       try {
         await pumpOperation(tester, () async {
@@ -711,13 +893,18 @@ class _Library {
       home: const DownloadPage(),
       getPages: [GetPage(name: Routes.read, page: () => Scaffold(body: Text('Reader ${(Get.arguments as ReadPageInfo).gid}')))],
     ));
-    await until(() => button('download-status-filter').evaluate().isNotEmpty);
+    await until(() => (defaultTargetPlatform == TargetPlatform.macOS ? button('download-status-filter') : find.text('$_first(2)')).evaluate().isNotEmpty);
   }
 
   Future<int> changeCount() => pumpOperation(tester, appDb.customSelect('SELECT total_changes() AS n').getSingle().then((row) => row.read<int>('n')));
   Future<Map<int, DownloadStatus>> rows() => pumpOperation(tester, _rows());
   Finder card(DownloadPageBodyType layout, int gid) =>
       layout == DownloadPageBodyType.list ? find.text('Book $gid') : find.byWidgetPredicate((w) => w is GridGallery && w.gid == gid);
+  Finder tile(DownloadPageBodyType layout, int gid) {
+    final target = card(layout, gid);
+    return layout == DownloadPageBodyType.list ? find.ancestor(of: target, matching: find.byType(Slidable)) : target;
+  }
+
   Finder button(String key) => find.byKey(ValueKey(key));
   Future<void> press(String key) => tap(button(key));
   Future<void> openFolder(String group, int count) => tap(find.text('$group($count)'));
@@ -736,8 +923,11 @@ class _Library {
     await tap(find.descendant(of: find.byType(DropdownMenuItem<GalleryReadStatus>), matching: find.text(label.tr)).hitTestable().last);
   }
 
+  GalleryDownloadPageMixin get page => tester.widget<GalleryDownloadPageMixin>(find.byWidgetPredicate((w) => w is GalleryDownloadPageMixin));
+  Finder get menuButton => find.descendant(of: find.byType(AppBar), matching: find.byWidgetPredicate((w) => w is PopupMenuButton));
+
   Future<void> menu(String item) async {
-    await tap(find.descendant(of: find.byType(AppBar), matching: find.byWidgetPredicate((w) => w is PopupMenuButton)));
+    await tap(menuButton);
     await tap(find.text(item.tr));
   }
 

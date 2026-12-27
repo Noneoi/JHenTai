@@ -10,7 +10,7 @@ import 'package:jhentai/src/utils/search_util.dart';
 import '../../../config/ui_config.dart';
 import '../../home_page.dart' show fullScreen, right, rightV2;
 import '../search_resume_controls.dart';
-import 'quick_search_group_actions.dart';
+import 'quick_search_actions.dart';
 
 class QuickSearchPage extends StatefulWidget {
   const QuickSearchPage({super.key, this.automaticallyImplyLeading = false, this.inDrawer = false});
@@ -288,7 +288,7 @@ class _QuickSearchPageState extends State<QuickSearchPage> {
       TargetPlatform.macOS || TargetPlatform.windows || TargetPlatform.linux => true,
       _ => false,
     };
-    void edit() => quickSearchService.handleUpdateQuickSearch(entry);
+    void edit() => editQuickSearch(entry);
     void move() => chooseQuickSearchGroup(context, entry);
     final title = Text(entry.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 16));
     final tile = ListTile(

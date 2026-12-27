@@ -46,6 +46,7 @@ import 'package:jhentai/src/service/gallery_download/gallery_download_service.da
 import 'package:jhentai/src/service/gallery_download/mac_download_notification_service.dart';
 import 'package:jhentai/src/service/local_config_service.dart';
 import 'package:jhentai/src/service/log.dart';
+import 'package:jhentai/src/service/mac_gallery_links.dart';
 import 'package:jhentai/src/service/path_service.dart';
 import 'package:jhentai/src/service/quick_search_service.dart';
 import 'package:jhentai/src/service/read_progress_service.dart';
@@ -67,6 +68,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:wakelock_plus_platform_interface/wakelock_plus_platform_interface.dart';
 
 import 'fixtures/linked_gallery_pages.dart';
+import 'fixtures/mac_gallery_links.dart';
 import 'fixtures/pump_io.dart';
 
 void main() {
@@ -299,7 +301,7 @@ void main() {
       expect(notifications.hasBufferedOpenRequest, isFalse);
       expect(tester.widget<DownloadPageSegmentControl>(find.byType(DownloadPageSegmentControl)).galleryType, DownloadPageGalleryType.download);
       expect(find.byKey(const PageStorageKey('GalleryListDownloadBody')).hitTestable(), findsOneWidget);
-      expect(find.text('history'.tr).hitTestable(), findsNothing);
+      expect(find.byType(HistoryPage).hitTestable(), findsNothing);
       expect(preferenceSetting.defaultTab.value, TabBarIconNameEnum.history);
       expect(preferenceSetting.defaultDownloadTab.value, DownloadPageGalleryType.archive);
 
@@ -529,7 +531,7 @@ void main() {
 
         await tester.tap(find.descendant(of: list, matching: find.byWidgetPredicate((w) => w is PopupMenuButton)).hitTestable());
         await _frames(tester);
-        await tester.tap(find.text('search'.tr).hitTestable());
+        await tester.tap(find.descendant(of: find.byWidgetPredicate((w) => w is PopupMenuItem), matching: find.text('search'.tr)).hitTestable());
         await _frames(tester);
         final chosenSearch = tester.element(search);
         if (width < 600) {
@@ -1226,12 +1228,19 @@ void main() {
 
   testWidgets('a desktop launch argument opens the requested last page above the real detail', (tester) async {
     final previous = launchArguments;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await installGalleryLinks();
     launchArguments = ['--gallery', imageLink(5).url];
     addTearDown(() => launchArguments = previous);
     await _mount(tester, desktop: true, homePage: true);
     _expectReader(tester, 5, ReadMode.online);
-    expect(site.detailGroups, [0]);
+    expect(await sendGalleryLinks([systemGalleryLink(42)]), isTrue);
+    await _frames(tester);
+    _expectReader(tester, 5, ReadMode.online);
+    expect(macGalleryLinks.hasPending, isTrue);
     await _back(tester, Routes.read);
+    expect(macGalleryLinks.hasPending, isFalse);
+    expect(site.detailGroups, [0]);
     expect(DetailsPageLogic.current!.mainTitleText, 'Study 42');
     await _back(tester, Routes.details);
     expect(rightRouting.current, Routes.blank);

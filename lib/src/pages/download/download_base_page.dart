@@ -11,6 +11,7 @@ import 'package:jhentai/src/setting/preference_setting.dart';
 import 'package:simple_animations/animation_controller_extension/animation_controller_extension.dart';
 import 'package:simple_animations/animation_mixin/animation_mixin.dart';
 import '../../config/ui_config.dart';
+import '../../enum/download_page_gallery_type.dart';
 import 'grid/archive/archive_grid_download_page.dart';
 import 'grid/gallery/gallery_grid_download_page.dart';
 import 'list/archive/archive_list_download_page.dart';
@@ -19,6 +20,8 @@ import 'list/local/local_gallery_list_page.dart';
 import 'mixin/gallery/gallery_download_page_logic_mixin.dart';
 import 'mixin/gallery/gallery_download_page_mixin.dart';
 import 'mixin/gallery/gallery_download_selection.dart';
+
+export '../../enum/download_page_gallery_type.dart' show DownloadPageGalleryType;
 
 class DownloadPage extends StatefulWidget {
   const DownloadPage({super.key, this.isActive = true});
@@ -156,8 +159,6 @@ class DownloadPageState extends State<DownloadPage> {
     ).enableMouseDrag();
   }
 }
-
-enum DownloadPageGalleryType { download, archive, local }
 
 class DownloadTabMounted extends Notification {
   const DownloadTabMounted();

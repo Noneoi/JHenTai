@@ -32,11 +32,6 @@ class LocalGalleryGridPageLogic extends GetxController with Scroll2TopLogicMixin
   }
 
   @override
-  Future<void> doRemoveItem(LocalGallery gallery) async {
-    localGalleryService.deleteGallery(gallery, currentPath);
-  }
-
-  @override
   Future<void> saveGalleryOrderAfterDrag(int beforeIndex, int afterIndex) async {}
 
   @override

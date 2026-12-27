@@ -15,6 +15,9 @@ class Gallery {
 
   double rating;
 
+  /// History stores the displayed stars without saying whose rating they are.
+  final bool ratingFromHistory;
+
   /// unavailable when in ranklist page
   bool hasRated;
 
@@ -47,6 +50,7 @@ class Gallery {
     required this.cover,
     this.pageCount,
     required this.rating,
+    this.ratingFromHistory = false,
     required this.hasRated,
     this.favoriteTagIndex,
     this.favoriteTagName,
@@ -135,6 +139,7 @@ class Gallery {
       cover: cover ?? this.cover,
       pageCount: pageCount ?? this.pageCount,
       rating: rating ?? this.rating,
+      ratingFromHistory: ratingFromHistory,
       hasRated: hasRated ?? this.hasRated,
       favoriteTagIndex: favoriteTagIndex ?? this.favoriteTagIndex,
       favoriteTagName: favoriteTagName ?? this.favoriteTagName,

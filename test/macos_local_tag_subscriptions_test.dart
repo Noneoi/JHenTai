@@ -228,7 +228,16 @@ void main() {
       final search = find.byType(FilledButton);
       Future<void> openList() async {
         if (wide) {
-          await click(find.byTooltip('localTagSubscriptions'.tr));
+          final icon = find.widgetWithIcon(IconButton, Icons.local_offer_outlined);
+          final pointer = await tester.createGesture(kind: PointerDeviceKind.mouse);
+          await pointer.moveTo(tester.getCenter(icon));
+          await tester.pump(const Duration(seconds: 1));
+          expect(find.text('localTagSubscriptions'.tr), findsOneWidget);
+          expect(find.byTooltip('localTagSubscriptions'.tr), findsNothing);
+          await click(icon);
+          expect(find.widgetWithIcon(IconButton, Icons.local_offer), findsOneWidget);
+          expect(isRouteAtTop(Routes.localTagSubscriptions), isTrue);
+          expect(Navigator.of(tester.element(find.byType(LocalTagSubscriptionsPage))), same(Get.nestedKey(left)!.currentState));
         } else {
           await click(find.widgetWithIcon(IconButton, Icons.menu));
           await click(find.widgetWithText(ListTile, 'localTagSubscriptions'.tr));
@@ -284,6 +293,21 @@ void main() {
         await change('localTagRemove', 'localTagSubscribe');
         await change('localTagSubscribe', 'localTagRemove');
         await closeDialog();
+        expect(find.text('localTagUpdateFailed'.tr), findsNothing);
+        final originalDetail = DetailsPageLogic.current;
+        if (wide) {
+          await openList();
+          expect(rightRouting.current, Routes.details);
+          expect(DetailsPageLogic.current, same(originalDetail));
+          await click(checkbox(_artist));
+          expect(row(_group), findsNothing);
+          // Lazily inserting the preceding tab must keep this list's selection.
+          await click(find.widgetWithIcon(IconButton, Icons.bookmarks_outlined));
+          expect(isRouteAtTop(Routes.readLater), isTrue);
+          expect(DetailsPageLogic.current, same(originalDetail));
+          await openList();
+          expect(tester.widget<CheckboxListTile>(checkbox(_artist)).value, isTrue);
+        }
         await openTag(_group.key, byKeyboard: true);
         expect(find.text('tagActionHide'.tr), findsOneWidget);
         expect(site.requests, baseline);
@@ -296,6 +320,11 @@ void main() {
         site.offline = true;
         await change('localTagSubscribe', 'localTagRemove');
         await closeDialog();
+        if (wide) {
+          await pumpUntil(tester, () => row(_group).evaluate().isNotEmpty);
+          expect(tester.widget<CheckboxListTile>(checkbox(_artist)).value, isTrue);
+          expect(DetailsPageLogic.current, same(originalDetail));
+        }
         await openTag('bad+key');
         await pumpUntil(tester, () => find.text('localTagInvalid'.tr).evaluate().isNotEmpty);
         expect(button('localTagSubscribe'), findsNothing);
@@ -344,6 +373,8 @@ void main() {
         expect(initialSearch.state.searchConfig.computeFullKeywords(), _combined);
         if (wide) {
           expect(find.byType(LocalTagSubscriptionsPage), findsNothing);
+          expect(leftRouting.current, Routes.desktopHome);
+          expect(rightRouting.current, Routes.blank);
         } else {
           // A previously opened search may still be waiting below a new route.
           toRoute(Routes.localTagSubscriptions);
@@ -367,6 +398,8 @@ void main() {
 
         if (wide) {
           await openList();
+          expect(tester.widget<CheckboxListTile>(checkbox(_artist)).value, isTrue);
+          expect(tester.widget<CheckboxListTile>(checkbox(_group)).value, isTrue);
         } else {
           await click(find.widgetWithIcon(IconButton, Icons.arrow_back));
           expect(find.byType(LocalTagSubscriptionsPage), findsOneWidget);

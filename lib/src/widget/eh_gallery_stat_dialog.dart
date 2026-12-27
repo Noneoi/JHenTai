@@ -28,7 +28,7 @@ class EHGalleryStatDialog extends StatefulWidget {
   State<EHGalleryStatDialog> createState() => _EHGalleryStatDialogState();
 }
 
-class _EHGalleryStatDialogState extends State<EHGalleryStatDialog> {
+class _EHGalleryStatDialogState extends State<EHGalleryStatDialog> with SafeSetStateMixin {
   late GalleryStats galleryStats;
   LoadingState loadingState = LoadingState.idle;
 

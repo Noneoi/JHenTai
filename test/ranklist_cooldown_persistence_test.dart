@@ -58,6 +58,187 @@ void main() {
     });
   });
 
+  test('a network change can recover a legacy deadline with one verified page after restart', () async {
+    final until = DateTime.now().toUtc().add(const Duration(seconds: 62660));
+    await localConfigService.write(configKey: ConfigEnum.ranklistCooldown, value: until.microsecondsSinceEpoch.toString());
+    await _reopenDatabase();
+    addTearDown(await _prepareApp());
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final pages = <int>[];
+    server.listen((request) async {
+      pages.add(int.parse(request.uri.queryParameters['p']!));
+      request.response.write(fixtureRanklistHtml(RanklistType.day, 0, 3, [(1, 'Atlas Map', 'english')]));
+      await request.response.close();
+    });
+    final proxy = _RanklistLoopback(server.port);
+    addTearDown(proxy.close);
+    await HttpOverrides.runWithHttpOverrides(() async {
+      final ranking = RanklistPageLogic();
+      final owner = Object();
+      await ranking.onInit();
+      try {
+        ranking.setRanklistVisibility(owner, visible: true);
+        await _waitFor(() => ranking.state.filterStatus == RanklistFilterStatus.cooldown);
+        expect(ranking.ranklistCooldownUntil, until);
+        await DashboardPageLogic().loadRanklist();
+        expect(pages, isEmpty);
+        await ranking.handleRefresh();
+        expect(pages, isEmpty);
+        expect(ranking.canRecheckRanklist, isTrue);
+        ranking.addFilter('Missing');
+        ranking.reportRanklistViewport(owner, minimumMatches: 10, revision: ranking.state.filterRevision);
+        await Future.wait([ranking.recheckRanklist(owner), ranking.recheckRanklist(owner)]);
+        expect(pages, [0]);
+        expect(ranking.state.scannedPageCount, 1);
+        expect(ranking.ranklistCooldownUntil, isNull);
+        expect(await RanklistCooldownStore(appDb).read(), isNull);
+      } finally {
+        ranking.onClose();
+      }
+    }, proxy);
+  });
+
+  for (final scenario in ['invalid HTML', 'wrong period', 'IP warning', '429', 'Retry-After', 'network error', 'cancelled']) {
+    test('one rejected network recheck preserves the legacy wait after $scenario', () async {
+      final until = DateTime.now().toUtc().add(const Duration(seconds: 62660));
+      final store = RanklistCooldownStore(appDb);
+      await store.extend(until);
+      addTearDown(await _prepareApp());
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final pending = Completer<void>();
+      addTearDown(() {
+        if (!pending.isCompleted) {
+          pending.complete();
+        }
+      });
+      var requests = 0;
+      server.listen((request) async {
+        requests++;
+        final response = request.response;
+        if (scenario == 'network error') {
+          (await response.detachSocket(writeHeaders: false)).destroy();
+          return;
+        }
+        if (scenario == 'cancelled') {
+          await pending.future;
+        }
+        if (scenario == '429') {
+          response.statusCode = 429;
+        }
+        if (scenario == 'Retry-After') {
+          response.headers.set(HttpHeaders.retryAfterHeader, '300');
+        }
+        response.write(switch (scenario) {
+          'invalid HTML' => '<title>Sign in</title>',
+          'IP warning' => 'Your IP address is temporarily banned. Try again in 1 hour.',
+          'wrong period' => fixtureRanklistHtml(RanklistType.month, 0, 2, [(1, 'Atlas', '')]),
+          _ => fixtureRanklistHtml(RanklistType.day, 0, 2, [(1, 'Atlas', '')]),
+        });
+        await response.close();
+      });
+      final proxy = _RanklistLoopback(server.port);
+      addTearDown(proxy.close);
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final ranking = RanklistPageLogic();
+        final owner = Object();
+        await ranking.onInit();
+        try {
+          ranking.setRanklistVisibility(owner, visible: true);
+          await _waitFor(() => ranking.state.filterStatus == RanklistFilterStatus.cooldown);
+          final check = ranking.recheckRanklist(owner);
+          if (scenario == 'cancelled') {
+            await _waitFor(() => requests == 1);
+            await DashboardPageLogic().loadRanklist();
+            ranking.setRanklistVisibility(owner, visible: false);
+            pending.complete();
+          }
+          await check;
+          expect(ranking.canRecheckRanklist, isFalse);
+          await ranking.recheckRanklist(owner);
+          expect(requests, 1);
+          expect(ranking.state.scannedPageCount, 0);
+          expect(ranking.ranklistCooldownUntil, until);
+          expect(await store.read(), until);
+          final reopened = RanklistRequestGate(cooldownStore: store);
+          await reopened.restoreCooldown();
+          final siteLimit = scenario == '429' || scenario == 'Retry-After';
+          expect(reopened.canRecheckNetwork, !siteLimit);
+          expect(reopened.activeSiteDeadline != null, siteLimit);
+          if (siteLimit) {
+            await expectLater(
+              reopened.request<String>(
+                cancelToken: CancelToken(),
+                validateNetworkRecheck: (_) async {},
+                send: () async => fail('site limit bypassed'),
+              ),
+              throwsA(_cooldownAt(until)),
+            );
+          }
+        } finally {
+          ranking.onClose();
+        }
+      }, proxy);
+    });
+  }
+
+  test('a shorter site wait blocks a legacy recheck until expiry, including after restart', () async {
+    final store = RanklistCooldownStore(appDb);
+    var elapsed = Duration.zero;
+    final gate = RanklistRequestGate(cooldownStore: store, now: () => _epoch.add(elapsed), elapsed: () => elapsed);
+    final until = _epoch.add(const Duration(seconds: 62660));
+    await store.extend(until);
+    await gate.restoreCooldown();
+    final site = _epoch.add(const Duration(minutes: 1));
+    await store.extend(site, siteLimit: true);
+    var sends = 0;
+    Future<void> check() => gate.request<String>(
+          cancelToken: CancelToken(),
+          send: () async {
+            sends++;
+            return Response(requestOptions: RequestOptions(path: '/toplist.php'), statusCode: 200);
+          },
+          validateNetworkRecheck: (_) async {},
+        );
+
+    await expectLater(check(), throwsA(_cooldownAt(until)));
+    expect(sends, 0);
+    expect(gate.activeSiteDeadline, site);
+    expect(gate.canRecheckNetwork, isFalse);
+    elapsed = const Duration(minutes: 1);
+    expect(gate.canRecheckNetwork, isTrue);
+    await check();
+    expect(sends, 1);
+    await _reopenDatabase();
+    expect(await RanklistCooldownStore(appDb).read(), isNull);
+  });
+
+  for (final site in [true, false]) {
+    test('an independent shorter ${site ? "site" : "IP"} deadline survives a verified recheck', () async {
+      final store = RanklistCooldownStore(appDb);
+      final otherDb = AppDb();
+      addTearDown(otherDb.close);
+      final other = RanklistCooldownStore(otherDb);
+      final until = _epoch.add(const Duration(hours: 1));
+      final shorter = _epoch.add(const Duration(minutes: 1));
+      await store.extend(until);
+      final gate = RanklistRequestGate(cooldownStore: store, now: () => _epoch);
+      await gate.restoreCooldown();
+      await expectLater(
+        gate.request<String>(
+          cancelToken: CancelToken(),
+          send: () async => Response(requestOptions: RequestOptions(path: '/toplist.php'), statusCode: 200),
+          validateNetworkRecheck: (_) => other.extend(shorter, siteLimit: site),
+        ),
+        throwsStateError,
+      );
+      expect(await store.read(), until);
+      expect(gate.cooldownUntil, until);
+      expect(gate.activeSiteDeadline, site ? shorter : null);
+    });
+  }
+
   for (final (label, status, retry, body, delay) in [
     ('the later of two Retry-After values', 429, ['2', HttpDate.format(_epoch.add(const Duration(seconds: 871)))], '', const Duration(seconds: 871)),
     ('a 503 shorter than the configured fallback', 503, ['3'], '', const Duration(seconds: 3)),
@@ -171,6 +352,7 @@ void main() {
       );
       await reopened.restoreCooldown();
       expect(reopened.cooldownUntil, deadline);
+      expect(reopened.canRecheckNetwork, status != 429 && retry.isEmpty && body.startsWith('Your IP'));
       final reopenedDio = _localDio(reopened);
       addTearDown(() => reopenedDio.close(force: true));
       elapsed = delay - const Duration(milliseconds: 1);
@@ -478,6 +660,7 @@ void main() {
           reopened.setRanklistVisibility(Object(), visible: true);
           await _waitFor(() => reopened.state.filterStatus == RanklistFilterStatus.cooldown);
           expect(reopened.ranklistCooldownUntil, until);
+          expect(reopened.canRecheckRanklist, isFalse);
           expect(reopened.state.scannedPageCount, 0);
           expect(pages, [0, 1]);
         } finally {

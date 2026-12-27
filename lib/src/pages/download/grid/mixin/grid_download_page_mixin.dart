@@ -15,6 +15,7 @@ import '../../../../mixin/scroll_to_top_state_mixin.dart';
 import '../../../../routes/routes.dart';
 import '../../../../setting/style_setting.dart';
 import '../../../layout/mobile_v2/notification/tap_menu_button_notification.dart';
+import '../../download_badges.dart';
 import '../../download_base_page.dart';
 import 'grid_download_page_logic_mixin.dart';
 import 'grid_download_page_service_mixin.dart';
@@ -297,47 +298,7 @@ class GridGallery extends StatelessWidget {
               ),
               child: const Icon(Icons.smart_toy_outlined, size: UIConfig.downloadPageBotIconSize),
             ),
-          if (gid != null && superResolutionType != null)
-            GetBuilder<SuperResolutionService>(
-              id: '${SuperResolutionService.superResolutionId}::$gid',
-              builder: (_) {
-                SuperResolutionInfo? superResolutionInfo = superResolutionService.get(gid!, superResolutionType!);
-                return superResolutionInfo == null
-                    ? const SizedBox()
-                    : Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 2),
-                        margin: const EdgeInsets.only(right: 4),
-                        decoration: BoxDecoration(
-                          color: UIConfig.backGroundColor(context),
-                          borderRadius: superResolutionInfo.status == SuperResolutionStatus.success ? null : BorderRadius.circular(4),
-                          border: Border.all(color: UIConfig.onBackGroundColor(context)),
-                          shape: superResolutionInfo.status == SuperResolutionStatus.success ? BoxShape.circle : BoxShape.rectangle,
-                        ),
-                        child: Text(
-                          superResolutionInfo.status == SuperResolutionStatus.paused
-                              ? 'AI'
-                              : superResolutionInfo.status == SuperResolutionStatus.success
-                                  ? 'AI'
-                                  : 'AI(${superResolutionInfo.imageStatuses.fold<int>(0, (previousValue, element) => previousValue + (element == SuperResolutionStatus.success ? 1 : 0))}/${superResolutionInfo.imageStatuses.length})',
-                          style: TextStyle(
-                            fontSize: 9,
-                            color: UIConfig.onBackGroundColor(context),
-                            decoration: superResolutionInfo.status == SuperResolutionStatus.paused ? TextDecoration.lineThrough : null,
-                          ),
-                        ),
-                      );
-              },
-            ),
-          if (isOriginal)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 2),
-              decoration: BoxDecoration(
-                color: UIConfig.backGroundColor(context),
-                borderRadius: BorderRadius.circular(4),
-                border: Border.all(color: UIConfig.onBackGroundColor(context)),
-              ),
-              child: Text('original'.tr, style: TextStyle(fontSize: 9, color: UIConfig.onBackGroundColor(context))),
-            ),
+          ...downloadBadges(context, gid: gid, type: superResolutionType, isOriginal: isOriginal, grid: true),
         ],
       ),
     );

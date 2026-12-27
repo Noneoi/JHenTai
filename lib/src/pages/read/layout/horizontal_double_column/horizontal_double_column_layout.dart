@@ -25,7 +25,7 @@ class HorizontalDoubleColumnLayout extends BaseLayout {
       child: FutureBuilder(
         future: logic.initCompleter.future,
         builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.done) {
+          if (snapshot.connectionState == ConnectionState.done && !logic.isClosed) {
             return PhotoViewGallery.builder(
               backgroundDecoration: const BoxDecoration(),
               scrollPhysics: const ClampingScrollPhysics(),
@@ -34,7 +34,7 @@ class HorizontalDoubleColumnLayout extends BaseLayout {
                   ? (readSetting.preloadPageCount.value.toDouble() + 1) / 2
                   : (readSetting.preloadPageCountLocal.value.toDouble() + 1) / 2,
               reverse: logic.readPageLogic.isInRight2LeftDirection,
-              itemCount: state.pageCount,
+              itemCount: logic.computePageCount(),
               builder: (context, index) => zoomPage(
                 child: _buildDoubleColumnItem(context, index),
               ),
@@ -73,8 +73,12 @@ class HorizontalDoubleColumnLayout extends BaseLayout {
 
   @override
   void onImageSized(int index, Size imageSize) {
-    if (imageSize.width > imageSize.height && !state.isSpreadPage[index]) {
-      logic.updateSpreadPage(index);
+    if (logic.isClosed || readPageLogic.isClosed || index < 0 || index >= state.isSpreadPage.length) {
+      return;
+    }
+    final wide = imageSize.width > imageSize.height;
+    if (wide != state.isSpreadPage[index]) {
+      logic.updateSpreadPage(index, isSpread: wide);
     } else {
       super.onImageSized(index, imageSize);
     }

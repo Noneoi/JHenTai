@@ -1,5 +1,6 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/pages/layout/mobile_v2/notification/tap_menu_button_notification.dart';
 import 'package:jhentai/src/setting/style_setting.dart';
@@ -50,7 +51,19 @@ abstract class BasePage<L extends BasePageLogic, S extends BasePageState> extend
 
   GalleryViewportController? get galleryViewport => null;
 
-  VoidCallback? get autoLoadMore => logic.loadMore;
+  Widget? buildMacGalleryTools(BuildContext context) => null;
+
+  bool get hasAppBar => showFilterButton || showJumpButton || showMenuButton || showTitle;
+
+  VoidCallback? get autoLoadMore {
+    final source = logic;
+    final load = source.autoLoadNextPage;
+    if (load != null && source.state.galleries.isEmpty && source.state.nextGid != null) {
+      // There is no last card to request the next page.
+      WidgetsBinding.instance.addPostFrameCallback((_) => load());
+    }
+    return load;
+  }
 
   @override
   Scroll2TopLogicMixin get scroll2TopLogic => logic;
@@ -65,7 +78,7 @@ abstract class BasePage<L extends BasePageLogic, S extends BasePageState> extend
       init: logic,
       builder: (_) => Scaffold(
         backgroundColor: UIConfig.backGroundColor(context),
-        appBar: showFilterButton || showJumpButton || showMenuButton || showTitle ? buildAppBar(context) : null,
+        appBar: hasAppBar ? buildAppBar(context) : null,
         body: SafeArea(child: buildBody(context)),
         floatingActionButton: showScroll2TopButton ? buildFloatingActionButton() : null,
       ),
@@ -107,7 +120,7 @@ abstract class BasePage<L extends BasePageLogic, S extends BasePageState> extend
       init: logic,
       builder: (_) {
         Widget results(GalleryCardBuilder? decorateCard) => buildGalleryResults(context, decorateCard: decorateCard);
-        return logic.supportsGallerySelection ? MacGallerySelectionPicker(logic: logic, results: results) : results(null);
+        return logic.supportsGallerySelection ? MacGallerySelectionPicker(logic: logic, tools: buildMacGalleryTools(context), results: results) : results(null);
       },
     );
   }
@@ -188,6 +201,9 @@ abstract class BasePage<L extends BasePageLogic, S extends BasePageState> extend
 
   Widget buildGallerySliver(BuildContext context, List<Gallery> galleries, VoidCallback? handleLoadMore, {int? Function(Gallery)? rankOf, GalleryCardBuilder? decorateCard}) {
     final source = logic;
+    final showCardAction = UIConfig.isMacOS && decorateCard == null && state.route != Routes.history;
+    final allowTabs = UIConfig.isMacOS && decorateCard == null && !styleSetting.isInMobileLayout;
+    final decorate = decorateCard ?? decorateGalleryCard;
     return EHGalleryCollection(
       key: state.galleryCollectionKey,
       context: context,
@@ -195,19 +211,34 @@ abstract class BasePage<L extends BasePageLogic, S extends BasePageState> extend
       listMode: styleSetting.pageListMode[state.route] ?? styleSetting.listMode.value,
       loadingState: state.loadingState,
       rankOf: rankOf,
-      handleTapCard: source.handleTapGalleryCard,
+      handleTapCard: (row) {
+        if (allowTabs && HardwareKeyboard.instance.isMetaPressed) {
+          source.openGalleryTab(context, row);
+        } else if (!UIConfig.isMacOS || source.isGalleryPageVisible(context)) {
+          source.handleTapGalleryCard(row);
+        }
+      },
       decorateCover: decorateCard == null ? decorateGalleryCover : null,
-      decorateCard: decorateCard ?? decorateGalleryCard,
+      decorateCard: !allowTabs
+          ? decorate
+          : (row, index, card) => GestureDetector(
+                onTertiaryTapUp: (_) => source.openGalleryTab(context, row),
+                child: decorate?.call(row, index, card) ?? card,
+              ),
       viewport: galleryViewport,
-      chooseFavorite: UIConfig.isMacOS && decorateCard == null && state.route != Routes.history
-          ? (row, index) {
+      addToReadLater: showCardAction && state.route != Routes.favorite ? (row, index) => source.handleAddToReadLater(context, row, index) : null,
+      chooseFavorite: showCardAction && state.route == Routes.favorite
+          ? (row, index, {required remove}) {
               final position = source.supportsGallerySelection ? source.gallerySelectionPosition(row, index) : null;
               if (source.supportsGallerySelection && position == null) {
                 return;
               }
-              showGalleryFavorites(context, logic: source, singleCard: true, selection: [
-                (row: row, address: row.galleryUrl, title: row.title, position: position),
-              ]);
+              showGalleryFavorites(
+                context,
+                logic: source,
+                initialAction: remove ? GalleryFavoriteAction.remove : GalleryFavoriteAction.setCategory,
+                selection: [(row: row, address: row.galleryUrl, title: row.title, position: position)],
+              );
             }
           : null,
       handleLongPressCard: (gallery, position) => source.handleLongPressCard(context, gallery, position: position),

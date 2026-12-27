@@ -21,15 +21,17 @@ import 'package:jhentai/src/widget/tap_zone_guide_overlay.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../../config/ui_config.dart';
+import '../../service/gallery_download/download_path_resolver.dart';
 import '../../service/gallery_download/gallery_download_service.dart';
 import '../../service/macos_reader_super_resolution.dart';
+import '../../setting/advanced_setting.dart';
 import '../../setting/read_setting.dart';
 import '../../utils/route_util.dart';
-import '../../utils/screen_size_util.dart';
 import '../../utils/toast_util.dart';
 import '../../widget/eh_image.dart';
 import 'reader_canvas.dart';
 import 'reader_copy_pages_dialog.dart';
+import 'reader_file_previews.dart';
 import 'reader_shortcuts.dart';
 import 'reader_text_panel.dart';
 import '../../widget/eh_read_page_stack.dart';
@@ -88,6 +90,7 @@ class _ReadPageBody extends StatefulWidget {
 class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener, WindowListener, WindowWidgetMixin {
   late final ReadPageLogic logic;
   late final ReadPageState state;
+  ReaderFilePreviews? _filePreviews;
 
   @override
   void initState() {
@@ -106,6 +109,7 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
 
   @override
   void dispose() {
+    _filePreviews?.dispose();
     logic.closeOnlineReader();
 
     /// Normally [ReadPageLogic] is deleted by GetX when the route is disposed. But the route is kept when switching gallery, delete
@@ -253,6 +257,7 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
     Widget child = GetBuilder<ReadPageLogic>(
       id: logic.layoutId,
       builder: (_) {
+        checkScrollLayout();
         return LayoutBuilder(
           builder: (context, constraints) {
             // A covering route also rebuilds the reader. Dropping fitted sizes
@@ -489,6 +494,80 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
     );
   }
 
+  bool get _showResolutionProgress =>
+      GetPlatform.isDesktop &&
+      state.readPageInfo.gid != null &&
+      (state.readPageInfo.mode == ReadMode.downloaded || state.readPageInfo.mode == ReadMode.archive) &&
+      state.readPageInfo.useSuperResolution;
+
+  // Leave room for the back button, title spacing and the reader actions.
+  bool _compactMenus(BuildContext context) {
+    if (!GetPlatform.isMacOS) {
+      return false;
+    }
+    final media = MediaQuery.of(context);
+    // Reserve two more button widths for the AI progress counter.
+    final actions = _showResolutionProgress ? 6 : 4;
+    return media.size.width - media.padding.horizontal < actions * kToolbarHeight + 2 * kMinInteractiveDimension;
+  }
+
+  Widget _readerActions(BuildContext context) {
+    PopupMenuItem<VoidCallback> action(IconData icon, String label, VoidCallback callback, {bool? enabled}) {
+      return PopupMenuItem(
+        value: callback,
+        child: Semantics(
+          toggled: enabled,
+          child: Row(children: [
+            Icon(icon, size: 20),
+            const SizedBox(width: 8),
+            Expanded(child: Text(label, maxLines: 3, overflow: TextOverflow.ellipsis)),
+            if (enabled == true) const Icon(Icons.check, size: 18),
+          ]),
+        ),
+      );
+    }
+
+    return ExcludeFocus(
+      excluding: !state.isMenuOpen,
+      child: Shortcuts(
+        shortcuts: const {
+          SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
+          SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
+        },
+        child: PopupMenuButton<VoidCallback>(
+          icon: const Icon(Icons.more_vert, color: UIConfig.readPageButtonColor),
+          onSelected: (callback) {
+            if (mounted && state.isMenuOpen) {
+              callback();
+            }
+          },
+          itemBuilder: (_) {
+            final locked = logic.singlePageZoom.locked.value;
+            return [
+              if (logic.isInSinglePageReadDirection)
+                action(locked ? Icons.lock : Icons.lock_open, (locked ? 'unlockSinglePageZoom' : 'lockSinglePageZoom').tr, logic.singlePageZoom.toggleLock, enabled: locked),
+              if (_showResolutionProgress)
+                action(Icons.auto_awesome, 'AI${logic.getSuperResolutionProgress()}', logic.handleTapSuperResolutionButton, enabled: state.useSuperResolution),
+              if (logic.isInDoubleColumnReadDirection)
+                action(Icons.looks_one, 'displayFirstPageAlone'.tr, logic.toggleDisplayFirstPageAlone, enabled: state.displayFirstPageAlone),
+              action(Icons.schedule, 'readerAutoTurn'.tr, logic.toggleAutoMode, enabled: state.autoMode),
+              if (MacosReaderSuperResolution.isSupported)
+                action(Icons.auto_awesome_outlined, 'autoUpscaleReaderPages'.tr,
+                    () => readSetting.saveAutoUpscaleReaderPages(!readSetting.autoUpscaleReaderPages.value),
+                    enabled: readSetting.autoUpscaleReaderPages.value),
+              if (ReaderOriginalPages.isSupported) ...[
+                action(Icons.text_fields, 'readerTextTools'.tr, () => logic.openPageText(state.readPageInfo.currentImageIndex)),
+                action(Icons.copy_all_outlined, 'readerCopyPages'.tr, _copyPages),
+              ],
+              if (readSetting.enableBottomMenu.isFalse)
+                action(Icons.settings, 'readSetting'.tr, () => logic.openReadSetting(context)),
+            ];
+          },
+        ),
+      ),
+    );
+  }
+
   /// top menu
   Widget buildTopMenu(BuildContext context) {
     return GetBuilder<ReadPageLogic>(
@@ -504,12 +583,13 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
           curve: Curves.ease,
           top: state.isMenuOpen ? 0 : -menuHeight,
           height: menuHeight,
-          width: fullScreenWidth,
+          left: 0,
+          right: 0,
           child: AppBar(
             backgroundColor: UIConfig.readPageMenuColor,
             title: Text(state.readPageInfo.galleryTitle, style: const TextStyle(color: UIConfig.readPageButtonColor)),
             leading: const BackButton(color: UIConfig.readPageButtonColor),
-            actions: [
+            actions: _compactMenus(context) ? [_readerActions(context)] : [
               if (GetPlatform.isMacOS)
                 Obx(() {
                   if (!logic.isInSinglePageReadDirection) {
@@ -524,10 +604,7 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
                     onPressed: logic.singlePageZoom.toggleLock,
                   );
                 }),
-              if (GetPlatform.isDesktop &&
-                  state.readPageInfo.gid != null &&
-                  (state.readPageInfo.mode == ReadMode.downloaded || state.readPageInfo.mode == ReadMode.archive) &&
-                  state.readPageInfo.useSuperResolution)
+              if (_showResolutionProgress)
                 TextButton(
                   child: GetBuilder<SuperResolutionService>(
                     id: '${SuperResolutionService.superResolutionId}::${state.readPageInfo.gid}',
@@ -604,12 +681,14 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
   }
 
   /// bottom menu
+  static const _bottomMenuDuration = Duration(milliseconds: 200);
+
   Widget buildBottomMenu(BuildContext context) {
     return GetBuilder<ReadPageLogic>(
       id: logic.bottomMenuId,
       builder: (_) => Obx(
         () => AnimatedPositioned(
-          duration: const Duration(milliseconds: 200),
+          duration: _bottomMenuDuration,
           curve: Curves.ease,
           bottom: state.isMenuOpen
               ? 0
@@ -633,14 +712,9 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   if (readSetting.showThumbnails.isTrue)
-                    Visibility(
-                      visible: state.isMenuOpen,
-                      maintainState: true,
-                      maintainAnimation: true,
-                      child: ReadPageThumbnails(
-                        logic: logic,
-                        thumbnailBuilder: state.readPageInfo.mode == ReadMode.online ? _buildThumbnailInOnlineMode : _buildThumbnailInLocalMode,
-                      ),
+                    ReadPageThumbnails(
+                      logic: logic,
+                      thumbnailBuilder: state.readPageInfo.mode == ReadMode.online ? _buildThumbnailInOnlineMode : _buildThumbnailInLocalMode,
                     ),
                   _buildSlider(),
                   if (readSetting.enableBottomMenu.isTrue) _buildBottomAction(),
@@ -685,21 +759,30 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
         if (state.images[index]?.downloadStatus != DownloadStatus.downloaded) {
           return Center(child: UIConfig.loadingAnimation(context));
         }
-        return LayoutBuilder(
-          builder: (_, constraints) => EHImage(
-            galleryImage: state.images[index]!,
-            containerHeight: constraints.maxHeight,
-            containerWidth: constraints.maxWidth,
+        final image = state.images[index]!;
+        Widget preview(String? revision) => EHImage(
+            galleryImage: image,
+            containerHeight: UIConfig.readPageThumbnailHeight,
+            containerWidth: UIConfig.readPageThumbnailWidth,
             borderRadius: BorderRadius.circular(8),
             maxBytes: 1024 * 50,
             disableAnimation: true,
-          ),
-        );
+            filePreviewRevision: revision,
+            completedWidgetBuilder: revision == null ? null : (_filePreviews ??= ReaderFilePreviews()).remember,
+            // Leave most of the slide for reading and decoding local files.
+            filePreviewFadeDuration: _bottomMenuDuration ~/ 3,
+          );
+        if (!GetPlatform.isMacOS || state.readPageInfo.mode != ReadMode.local || image.path == null || advancedSetting.inNoImageMode.value) {
+          return preview(null);
+        }
+        final path = DownloadPathResolver.computeImageDownloadAbsolutePathFromRelativePath(image.path!);
+        return ReaderPreviewRevision(key: ValueKey(path), path: path, builder: preview);
       },
     );
   }
 
   Widget _buildSlider() {
+    final compact = _compactMenus(context);
     return GetBuilder<ReadPageLogic>(
       id: logic.sliderId,
       builder: (_) => SizedBox(
@@ -709,7 +792,7 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
             Text(logic.isInRight2LeftDirection ? state.readPageInfo.pageCount.toString() : (state.readPageInfo.currentImageIndex + 1).toString())
-                .marginOnly(left: 36, right: 4),
+                .marginOnly(left: compact ? 8 : 36, right: 4),
             Expanded(
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
@@ -734,8 +817,8 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
               ),
             ),
             Text(logic.isInRight2LeftDirection ? (state.readPageInfo.currentImageIndex + 1).toString() : state.readPageInfo.pageCount.toString())
-                .marginOnly(right: ReaderOriginalPages.isSupported ? 4 : 36, left: 4),
-            if (ReaderOriginalPages.isSupported)
+                .marginOnly(right: compact ? 8 : ReaderOriginalPages.isSupported ? 4 : 36, left: 4),
+            if (!compact && ReaderOriginalPages.isSupported)
               ExcludeFocus(
                 excluding: !state.isMenuOpen,
                 child: Shortcuts(

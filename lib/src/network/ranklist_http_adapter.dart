@@ -25,6 +25,7 @@ class RanklistHttpAdapter extends IOHttpClientAdapter {
   static const requestExtraKey = 'ranklistRequest';
   static const galleryMetadataRequestExtraKey = 'galleryMetadataRequest';
   static const favoriteSendGuardExtraKey = 'favoriteSendGuard';
+  static const externalDetailGuardExtraKey = 'externalDetailGuard';
   static const searchResumeGuardExtraKey = 'searchResumeGuard';
   static const tagSuggestionHeadersExtraKey = 'tagSuggestionHeaders';
   static const headerObservationKey = 'ranklistHeaderObservation';
@@ -40,13 +41,24 @@ class RanklistHttpAdapter extends IOHttpClientAdapter {
     final favoriteSendGuard = options.extra[favoriteSendGuardExtraKey] as void Function()?;
     final searchResumeGuard = options.extra[searchResumeGuardExtraKey] as ({void Function() beforeSend, _ResponseHeaders observeHeaders})?;
     final tagSuggestionHeaders = options.extra[tagSuggestionHeadersExtraKey] as _ResponseHeaders?;
-    final managed = isRanklist || isGalleryMetadata || favoriteSendGuard != null || searchResumeGuard != null || tagSuggestionHeaders != null;
+    final detailGuard = options.extra[externalDetailGuardExtraKey] as bool Function()?;
+    final managed = isRanklist || isGalleryMetadata || favoriteSendGuard != null || searchResumeGuard != null || tagSuggestionHeaders != null || detailGuard != null;
     final token = managed ? options.cancelToken : null;
     if (token == null) {
       return super.fetch(options, requestStream, cancelFuture);
     }
     if (token.isCancelled) {
       return Future.error(token.cancelError!);
+    }
+    if (detailGuard != null) {
+      // A bodyless GET commits at close(). Recheck after the socket opens,
+      // without firing a cooldown observer or changing the POST guard.
+      return _fetchWithEarlyHeaders(options, requestStream, token, null, null, beforeClose: () {
+        if (token.isCancelled) {
+          return token.cancelError;
+        }
+        return detailGuard() ? null : DioException.requestCancelled(requestOptions: options, reason: null);
+      });
     }
     final observeHeaders = searchResumeGuard?.observeHeaders ??
         tagSuggestionHeaders ??
@@ -59,9 +71,10 @@ class RanklistHttpAdapter extends IOHttpClientAdapter {
   }
 
   Future<ResponseBody> _fetchWithEarlyHeaders(
-    RequestOptions options, Stream<Uint8List>? requestStream, CancelToken token, _ResponseHeaders? observeHeaders, void Function()? beforeSend,
-  ) async {
-    final transfer = _RanklistTransfer(token, observeHeaders, beforeSend);
+    RequestOptions options, Stream<Uint8List>? requestStream, CancelToken token, _ResponseHeaders? observeHeaders, void Function()? beforeSend, {
+    DioException? Function()? beforeClose,
+  }) async {
+    final transfer = _RanklistTransfer(token, observeHeaders, beforeSend, beforeClose);
     // This layer owns native cancellation so we can reclaim a response that
     // Dio's cancellation race would otherwise discard before exposing its body.
     final response = await runZoned(() => super.fetch(options, requestStream, null), zoneValues: {_transferKey: transfer});
@@ -80,7 +93,9 @@ class RanklistHttpAdapter extends IOHttpClientAdapter {
 }
 
 class _RanklistTransfer {
-  _RanklistTransfer(this.token, this.observeHeaders, this.beforeSend);
+  _RanklistTransfer(this.token, this.observeHeaders, this.beforeSend, this.beforeClose);
+
+  final DioException? Function()? beforeClose;
 
   final CancelToken token;
   final _ResponseHeaders? observeHeaders;
@@ -113,7 +128,7 @@ class _RanklistHttpClient implements HttpClient {
         throw error;
       }
       unawaited(token.whenCancel.then((_) => request.abort()));
-      return transfer.observeHeaders == null ? request : _RanklistHeadersRequest(request, transfer);
+      return transfer.observeHeaders == null && transfer.beforeClose == null ? request : _RanklistHeadersRequest(request, transfer);
     });
   }
 
@@ -139,8 +154,13 @@ class _RanklistHeadersRequest implements HttpClientRequest {
 
   @override
   Future<HttpClientResponse> close() async {
+    if (_transfer.beforeClose?.call() case final error?) {
+      _request.done.ignore();
+      _request.abort(error);
+      throw error;
+    }
     final response = await _request.close();
-    _transfer.headers = _transfer.observeHeaders!(response.statusCode, response.headers[HttpHeaders.retryAfterHeader]);
+    _transfer.headers = _transfer.observeHeaders?.call(response.statusCode, response.headers[HttpHeaders.retryAfterHeader]);
     return response;
   }
 

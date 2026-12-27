@@ -1,6 +1,5 @@
 import 'dart:convert';
 
-import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
 import 'package:jhentai/src/extension/get_logic_extension.dart';
@@ -12,7 +11,6 @@ import '../../../../mixin/scroll_to_top_state_mixin.dart';
 import '../../../../mixin/update_global_gallery_status_logic_mixin.dart';
 import '../../../../service/gallery_download/gallery_download_service.dart';
 import '../../../../service/local_config_service.dart';
-import '../../../../widget/eh_alert_dialog.dart';
 import '../../mixin/basic/multi_select/multi_select_download_page_logic_mixin.dart';
 import '../../mixin/gallery/gallery_download_selection.dart';
 import 'gallery_list_download_page_state.dart';
@@ -126,28 +124,7 @@ class GalleryListDownloadPageLogic extends GetxController
   }
 
   @override
-  void handleRemoveItem(GalleryDownloadInfo gallery, bool deleteImages, BuildContext context) async {
-    final isInScope = captureGalleryItemScope(gallery);
-    bool confirmed = await confirmDestructiveAction(title: deleteImages ? 'deleteTaskAndImages'.tr + '?' : 'deleteTask'.tr + '?');
-    if (!confirmed || !isInScope() || !context.mounted) {
-      return;
-    }
-
-    bool isUpdatingDependent = downloadService.isUpdatingDependent(gallery.gid);
-
-    if (isUpdatingDependent) {
-      bool? result = await showDialog(
-        context: context,
-        builder: (_) => EHDialog(
-          title: 'delete'.tr + '?',
-          content: 'deleteUpdatingDependentHint'.tr,
-        ),
-      );
-      if (result != true || !isInScope()) {
-        return;
-      }
-    }
-
+  void removeConfirmedGallery(GalleryDownloadInfo gallery, bool deleteImages, bool Function() isInScope) async {
     if (usesMacosDownloadSelection) {
       if (!hasActiveGalleryFilter && state.groupedListController.isAttached) {
         await state.groupedListController.removeElement(gallery);

@@ -234,6 +234,7 @@ class _FixtureRanklistLogic extends RanklistPageLogic {
     int pageIndex, {
     CancelToken? cancelToken,
     bool allowAfterCooldown = false,
+    bool recheckNetwork = false,
     void Function(bool waiting, DateTime? until)? onWaitChanged,
   }) async {
     calls.add((type, pageIndex));

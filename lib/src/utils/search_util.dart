@@ -1,6 +1,6 @@
 import 'package:get/get.dart';
 import 'package:jhentai/src/pages/search/mixin/new_search_argument.dart';
-import 'package:jhentai/src/service/quick_search_service.dart';
+import 'package:jhentai/src/pages/search/quick_search/quick_search_actions.dart';
 import 'package:jhentai/src/utils/route_util.dart';
 import 'package:jhentai/src/widget/loading_state_indicator.dart';
 
@@ -166,7 +166,5 @@ Future<void> handleAddQuickSearch() async {
     return;
   }
 
-  String quickSearchName = result['quickSearchName'];
-  SearchConfig searchConfig = result['searchConfig'];
-  await quickSearchService.addQuickSearch(quickSearchName, searchConfig);
+  await saveQuickSearch(result['quickSearchName'], result['searchConfig']);
 }

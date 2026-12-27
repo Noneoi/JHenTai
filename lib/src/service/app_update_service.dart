@@ -1,15 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:collection/collection.dart';
-import 'package:drift/drift.dart';
 import 'package:jhentai/src/database/dao/gallery_history_dao.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
-import 'package:jhentai/src/extension/list_extension.dart';
+import 'package:jhentai/src/model/gallery_url.dart';
 import 'package:jhentai/src/model/search_config.dart';
 import 'package:jhentai/src/network/eh_request.dart';
-import 'package:jhentai/src/service/archive_download_service.dart';
-import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
+import 'package:jhentai/src/service/gallery_download/download_directory_migration.dart';
+import 'package:jhentai/src/service/history_service.dart';
 import 'package:jhentai/src/service/isolate_service.dart';
 import 'package:jhentai/src/service/local_block_rule_service.dart';
 import 'package:jhentai/src/service/local_config_service.dart';
@@ -22,11 +20,11 @@ import 'package:jhentai/src/setting/eh_setting.dart';
 import 'package:jhentai/src/setting/read_setting.dart';
 import 'package:jhentai/src/setting/super_resolution_setting.dart';
 import 'package:jhentai/src/utils/convert_util.dart';
+import 'package:jhentai/src/utils/file_publication.dart';
 import 'package:path/path.dart';
 
 import '../database/database.dart';
 import '../model/gallery.dart';
-import '../pages/search/mixin/search_page_logic_mixin.dart';
 import '../setting/advanced_setting.dart';
 import '../setting/download_setting.dart';
 import '../setting/favorite_setting.dart';
@@ -68,44 +66,78 @@ class AppUpdateService with JHLifeCircleBeanErrorCatch implements JHLifeCircleBe
   @override
   List<JHLifeCircleBean> get initDependencies => super.initDependencies..addAll(updateHandlers.map((h) => h.initDependencies).expand((e) => e));
 
+  String? _originalVersion;
+  bool _recognized = false;
+
   @override
   Future<void> doInitBean() async {
-    file = File(join(pathService.getVisibleDir().path, 'jhentai.version'));
-    if (file.existsSync()) {
-      fromVersion = int.tryParse(await file.readAsString());
-    } else {
-      file.create().then((_) => file.writeAsString(toVersion.toString()));
+    _recognized = false;
+    _originalVersion = null;
+    fromVersion = null;
+    final handlers = updateHandlers;
+    updateHandlers = [];
+    file = File(join(pathService.getVisibleDir().resolveSymbolicLinksSync(), 'jhentai.version'));
+    final type = FileSystemEntity.typeSync(file.path, followLinks: false);
+    if (type == FileSystemEntityType.file) {
+      _originalVersion = await file.readAsString();
+      fromVersion = int.tryParse(_originalVersion!);
+      if (fromVersion == null || fromVersion! < 0 || fromVersion! > toVersion) {
+        log.error('Unrecognized version file, skipping legacy upgrades');
+        return;
+      }
+    } else if (type != FileSystemEntityType.notFound) {
+      log.error('Invalid version file, skipping legacy upgrades');
+      return;
     }
 
-    log.debug('AppUpdateService fromVersion: $fromVersion, toVersion: $toVersion');
-
-    List<UpdateHandler> matchHandlers = [];
-    for (UpdateHandler handler in updateHandlers) {
-      if (await handler.match(fromVersion, toVersion)) {
-        matchHandlers.add(handler);
-        try {
+    for (final handler in handlers) {
+      try {
+        if (await handler.match(fromVersion, toVersion)) {
           await handler.onInit();
-        } on Exception catch (e) {
-          log.error('UpdateHandler $handler onInit error', e);
+          updateHandlers.add(handler);
         }
+      } catch (error, stack) {
+        // Do not let a failed init write its completion marker in onReady.
+        log.error('UpdateHandler $handler onInit failed', error.runtimeType, stack);
       }
     }
-    updateHandlers = matchHandlers;
+    _recognized = true;
   }
 
   @override
   Future<void> doAfterBeanReady() async {
-    List<Future> futures = [];
-
-    for (UpdateHandler handler in updateHandlers) {
-      futures.add(handler.onReady().onError((e, s) {
-        log.error('UpdateHandler $handler onReady error', e, s);
-      }));
+    if (!_recognized) {
+      return;
     }
+    await Future.wait(updateHandlers.map((handler) async {
+      try {
+        await handler.onReady();
+      } catch (error, stack) {
+        log.error('UpdateHandler $handler onReady failed', error.runtimeType, stack);
+      }
+    }));
 
-    await Future.wait(futures);
-
-    await file.writeAsString(toVersion.toString());
+    // Each resumable upgrade uses its own marker. The format version gates
+    // one-time conversions (e.g. reading direction) that must not run twice.
+    if (fromVersion == toVersion) {
+      return;
+    }
+    final staged = File('${file.path}.${newUUID()}')..createSync(exclusive: true);
+    try {
+      await staged.writeAsString(toVersion.toString(), flush: true);
+      final type = FileSystemEntity.typeSync(file.path, followLinks: false);
+      if (_originalVersion == null) {
+        if (type == FileSystemEntityType.notFound) {
+          publishFileExclusively(staged.path, file.path);
+        }
+      } else if (type == FileSystemEntityType.file && file.readAsStringSync() == _originalVersion) {
+        staged.renameSync(file.path);
+      }
+    } finally {
+      if (staged.existsSync()) {
+        staged.deleteSync();
+      }
+    }
   }
 }
 
@@ -134,11 +166,11 @@ class FirstOpenHandler implements UpdateHandler {
   @override
   Future<void> onReady() async {
     if (preferenceSetting.locale.value.languageCode == 'zh') {
-      preferenceSetting.saveEnableTagZHTranslation(true);
+      await preferenceSetting.saveEnableTagZHTranslation(true);
       tagTranslationService.fetchDataFromGithub();
     }
 
-    localConfigService.write(configKey: ConfigEnum.firstOpenInited, value: 'true');
+    await localConfigService.write(configKey: ConfigEnum.firstOpenInited, value: 'true');
   }
 }
 
@@ -158,19 +190,19 @@ class StyleSettingMigrateHandler implements UpdateHandler {
     Map<String, dynamic>? styleSettingMap = storageService.read<Map<String, dynamic>>(ConfigEnum.styleSetting.key);
 
     if (styleSettingMap?['locale'] != null) {
-      preferenceSetting.saveLanguage(localeCode2Locale(styleSettingMap!['locale']));
+      await preferenceSetting.saveLanguage(localeCode2Locale(styleSettingMap!['locale']));
     }
     if (styleSettingMap?['enableTagZHTranslation'] != null) {
-      preferenceSetting.saveEnableTagZHTranslation(styleSettingMap!['enableTagZHTranslation']);
+      await preferenceSetting.saveEnableTagZHTranslation(styleSettingMap!['enableTagZHTranslation']);
     }
     if (styleSettingMap?['showR18GImageDirectly'] != null) {
-      preferenceSetting.saveShowR18GImageDirectly(styleSettingMap!['showR18GImageDirectly']);
+      await preferenceSetting.saveShowR18GImageDirectly(styleSettingMap!['showR18GImageDirectly']);
     }
     if (styleSettingMap?['enableQuickSearchDrawerGesture'] != null) {
-      preferenceSetting.saveEnableQuickSearchDrawerGesture(styleSettingMap!['enableQuickSearchDrawerGesture']);
+      await preferenceSetting.saveEnableQuickSearchDrawerGesture(styleSettingMap!['enableQuickSearchDrawerGesture']);
     }
     if (styleSettingMap?['hideBottomBar'] != null) {
-      preferenceSetting.saveHideBottomBar(styleSettingMap!['hideBottomBar']);
+      await preferenceSetting.saveHideBottomBar(styleSettingMap!['hideBottomBar']);
     }
   }
 
@@ -199,29 +231,8 @@ class RenameMetadataHandler implements UpdateHandler {
   Future<void> onReady() async {
     log.info('RenameMetadataHandler onReady');
 
-    Directory downloadDir = Directory(downloadSetting.downloadPath.value);
-    if (await downloadDir.exists()) {
-      downloadDir.list().listen(
-        (entity) async {
-          if (entity is! Directory) {
-            return;
-          }
-
-          File oldGalleryMetadataFile = File(join(entity.path, '.metadata'));
-          if (await oldGalleryMetadataFile.exists()) {
-            oldGalleryMetadataFile.copy('${entity.path}/${GalleryDownloadService.metadataFileName}');
-          }
-
-          File oldArchiveMetadataFile = File(join(entity.path, '.archive.metadata'));
-          if (await oldArchiveMetadataFile.exists()) {
-            oldArchiveMetadataFile.copy('${entity.path}/${ArchiveDownloadService.metadataFileName}');
-          }
-        },
-        onDone: () async {
-          await localConfigService.write(configKey: ConfigEnum.renameDownloadMetadata, value: 'true');
-        },
-      );
-    }
+    await DownloadDirectoryMigration.upgradeLegacyMetadata();
+    await localConfigService.write(configKey: ConfigEnum.renameDownloadMetadata, value: 'true');
   }
 }
 
@@ -237,7 +248,7 @@ class UpdateLocalGalleryPathHandler implements UpdateHandler {
   @override
   Future<void> onInit() async {
     log.info('UpdateLocalGalleryPathHandler onInit');
-    downloadSetting.removeExtraGalleryScanPath(downloadSetting.defaultDownloadPath);
+    await downloadSetting.removeExtraGalleryScanPath(downloadSetting.defaultDownloadPath);
   }
 
   @override
@@ -261,18 +272,24 @@ class UpdateReadDirectionHandler implements UpdateHandler {
     log.info('UpdateReadDirectionHandler onReady');
 
     if (readSetting.readDirection.value == ReadDirection.left2rightSinglePageFitWidth) {
-      readSetting.saveReadDirection(ReadDirection.left2rightDoubleColumn);
+      await readSetting.saveReadDirection(ReadDirection.left2rightDoubleColumn);
     } else if (readSetting.readDirection.value == ReadDirection.left2rightDoubleColumn) {
-      readSetting.saveReadDirection(ReadDirection.left2rightList);
+      await readSetting.saveReadDirection(ReadDirection.left2rightList);
     } else if (readSetting.readDirection.value == ReadDirection.left2rightList) {
-      readSetting.saveReadDirection(ReadDirection.right2leftSinglePage);
+      await readSetting.saveReadDirection(ReadDirection.right2leftSinglePage);
     } else if (readSetting.readDirection.value == ReadDirection.right2leftSinglePage) {
-      readSetting.saveReadDirection(ReadDirection.right2leftDoubleColumn);
+      await readSetting.saveReadDirection(ReadDirection.right2leftDoubleColumn);
     } else if (readSetting.readDirection.value == ReadDirection.right2leftSinglePageFitWidth) {
-      readSetting.saveReadDirection(ReadDirection.right2leftList);
+      await readSetting.saveReadDirection(ReadDirection.right2leftList);
     }
   }
 }
+
+final _legacySearchPageKey = '${ConfigEnum.searchConfig.key}: ${ConfigEnum.searchPageSubKey}';
+
+Map<String, dynamic>? _olderSearchConfig() =>
+    storageService.read<Map<String, dynamic>>('${ConfigEnum.searchConfig.key}: DesktopSearchPageTabLogic') ??
+    storageService.read<Map<String, dynamic>>('${ConfigEnum.searchConfig.key}: SearchPageMobileV2Logic');
 
 class MigrateSearchConfigHandler implements UpdateHandler {
   @override
@@ -284,17 +301,21 @@ class MigrateSearchConfigHandler implements UpdateHandler {
   }
 
   @override
-  Future<void> onInit() async {}
+  Future<void> onInit() => onReady();
+
+  bool _done = false;
 
   @override
   Future<void> onReady() async {
-    log.info('MigrateSearchConfigHandler onReady');
-
-    Map<String, dynamic>? map = storageService.read('${ConfigEnum.searchConfig.key}: DesktopSearchPageTabLogic') ??
-        storageService.read('${ConfigEnum.searchConfig.key}: SearchPageMobileV2Logic');
-    if (map != null) {
-      storageService.write('${ConfigEnum.searchConfig.key}: ${SearchPageLogicMixin.searchPageConfigKey}', map);
+    if (_done) {
+      return;
     }
+
+    final map = _olderSearchConfig();
+    if (map != null) {
+      await storageService.write(_legacySearchPageKey, map);
+    }
+    _done = true;
   }
 }
 
@@ -310,7 +331,7 @@ class ClearSuperResolutionSettingHandler implements UpdateHandler {
   @override
   Future<void> onInit() async {
     log.info('ClearSuperResolutionSettingHandler onInit');
-    superResolutionSetting.saveModelDirectoryPath(null);
+    await superResolutionSetting.saveModelDirectoryPath(null);
   }
 
   @override
@@ -350,8 +371,7 @@ class MigrateCookieHandler implements UpdateHandler {
       }
     }
 
-    log.info('MigrateCookieHandler migrate cookies: $cookies');
-    ehRequest.storeEHCookies(cookies);
+    await ehRequest.storeEHCookies(cookies);
   }
 
   @override
@@ -426,68 +446,94 @@ class MigrateGalleryHistoryHandler implements UpdateHandler {
 
   @override
   Future<void> onReady() async {
-    log.info('MigrateGalleryHistoryHandler onReady');
-
-    int totalCount = await GalleryHistoryDao.selectTotalCountOld();
-    int pageSize = 60;
-    int pageCount = (totalCount / pageSize).ceil();
-
-    log.info('Migrate gallery history, total count: $totalCount');
-
-    String lastReadTime = DateTime.fromMicrosecondsSinceEpoch(0).toString();
-
-    for (int i = 0; i < pageCount; i++) {
+    const pageSize = 60;
+    final count = await GalleryHistoryDao.selectTotalCountOld();
+    final existing = count == 0 ? const <int>{} : await GalleryHistoryDao.selectOldGidsAlreadyMigrated();
+    int? after;
+    // Bound this pass by the starting size. A retained row never blocks later pages.
+    for (var i = 0; i < count; i += pageSize) {
+      final page = await GalleryHistoryDao.selectOldPage(after, pageSize);
+      if (page.isEmpty) {
+        break;
+      }
+      after = page.last.gid;
+      final converted = await isolateService.run(_convert, page);
+      if (converted.isEmpty) {
+        continue;
+      }
+      final current = await GalleryHistoryDao.selectMigrationTargets(converted.keys);
+      final check = [...converted.values, ...current.values];
       try {
-        await Future.delayed(const Duration(milliseconds: 2000));
-
-        List<GalleryHistoryData> oldHistories = await GalleryHistoryDao.selectLargerThanLastReadTimeAndGidOld(lastReadTime, pageSize);
-        if (oldHistories.isEmpty) {
-          break;
+        await historyService.validateBackup(check);
+      } on FormatException {
+        // Only a damaged page needs individual checks. Leave both copies of a bad pair intact.
+        for (final row in check) {
+          try {
+            await historyService.validateBackup([row]);
+          } on FormatException {
+            converted.remove(row.gid);
+          }
         }
-
-        List<Future> futures = [];
-        Map<int, String> gid2NewJsonBodyMap = {};
-        for (GalleryHistoryData history in oldHistories) {
-          Future future = isolateService.jsonDecodeAsync(history.jsonBody).then((map) {
-            return Gallery.fromJson(map);
-          }).then((gallery) {
-            return isolateService.jsonEncodeAsync(gallery2GalleryHistoryModel(gallery));
-          }).then((galleryString) {
-            gid2NewJsonBodyMap[history.gid] = galleryString;
-          });
-
-          futures.add(future);
-        }
-        await Future.wait(futures);
-
-        await GalleryHistoryDao.batchReplaceHistory(
-          oldHistories.map(
-            (h) {
-              return GalleryHistoryV2Data(
-                gid: h.gid,
-                jsonBody: gid2NewJsonBodyMap[h.gid]!,
-                lastReadTime: h.lastReadTime,
-              );
-            },
-          ).toList(),
-        );
-
-        await GalleryHistoryDao.batchDeleteHistoryByGidOld(oldHistories.map((h) => h.gid).toList());
-
-        lastReadTime = oldHistories.last.lastReadTime;
-
-        log.info('Migrate gallery history for page index $i success!');
-      } on Exception catch (e) {
-        log.error('Migrate gallery history for page index $i failed!', e);
+      }
+      if (converted.isNotEmpty) {
+        await GalleryHistoryDao.migrateOldPage(page, converted, current, existing);
       }
     }
 
+    await appDb.transaction(() async {
+      final remaining = await GalleryHistoryDao.selectTotalCountOld();
+      if (remaining != 0) {
+        throw StateError('Gallery history migration left $remaining legacy records');
+      }
+      const key = ConfigEnum.migrateGalleryHistory;
+      await localConfigService.write(configKey: key, value: 'true');
+      if (await localConfigService.read(configKey: key) != 'true' || await GalleryHistoryDao.selectTotalCountOld() != 0) {
+        throw StateError('Could not confirm gallery history migration');
+      }
+    });
     log.info('Migrate gallery history success!');
-    await localConfigService.write(configKey: ConfigEnum.migrateGalleryHistory, value: 'true');
+  }
+
+  static Map<int, GalleryHistoryV2Data> _convert(List<GalleryHistoryData> page) {
+    final converted = <int, GalleryHistoryV2Data>{};
+    for (final row in page) {
+      try {
+        final data = jsonDecode(row.jsonBody) as Map<String, dynamic>;
+        final url = GalleryUrl.tryParseAddress(data['galleryUrl']);
+        if (url == null ||
+            url.gid != row.gid ||
+            (data.containsKey('gid') && data['gid'] != row.gid) ||
+            (data.containsKey('token') && data['token'] != url.token)) {
+          continue;
+        }
+        data['galleryUrl'] = url.url;
+        data['rating'] = (data['rating'] as num).toDouble();
+        final cover = data['cover'] as Map<String, dynamic>;
+        for (final key in ['height', 'width', 'originalImageHeight', 'originalImageWidth']) {
+          if (cover[key] case final int size) {
+            cover[key] = size.toDouble();
+          }
+        }
+        final gallery = Gallery.fromJson(data);
+        converted[row.gid] = GalleryHistoryV2Data(
+          gid: row.gid,
+          jsonBody: jsonEncode(gallery2GalleryHistoryModel(gallery)),
+          lastReadTime: row.lastReadTime,
+        );
+      } catch (error) {
+        // Invalid legacy fields stay in the source. Unexpected failures abort the page.
+        if (error is! FormatException && error is! TypeError && error is! RangeError && error is! JsonUnsupportedObjectError) {
+          rethrow;
+        }
+      }
+    }
+    return converted;
   }
 }
 
 class MigrateStorageConfigHandler implements UpdateHandler {
+  bool _retry = false;
+
   @override
   List<JHLifeCircleBean> get initDependencies => [
         localConfigService,
@@ -515,256 +561,95 @@ class MigrateStorageConfigHandler implements UpdateHandler {
       await localConfigService.write(configKey: ConfigEnum.migrateStorageConfig, value: 'true');
       return false;
     } else {
-      return fromVersion <= 11 || (await localConfigService.read(configKey: ConfigEnum.migrateStorageConfig) == null);
+      _retry = fromVersion > 11;
+      return !_retry || await localConfigService.read(configKey: ConfigEnum.migrateStorageConfig) == null;
     }
   }
 
   @override
   Future<void> onInit() async {
-    log.info('MigrateStorageConfigHandler onInit');
-
-    List<Future> futures = [];
-
-    Map? favoriteSettingMap = storageService.read(ConfigEnum.favoriteSetting.key);
-    if (favoriteSettingMap != null) {
-      futures.add(Future(() async {
-        await localConfigService.write(configKey: ConfigEnum.favoriteSetting, value: jsonEncode(favoriteSettingMap));
-        await favoriteSetting.refreshBean();
-      }));
-    }
-    Map? advancedSettingMap = storageService.read(ConfigEnum.advancedSetting.key);
-    if (advancedSettingMap != null) {
-      futures.add(Future(() async {
-        await localConfigService.write(configKey: ConfigEnum.advancedSetting, value: jsonEncode(advancedSettingMap));
-        await advancedSetting.refreshBean();
-      }));
-    }
-    Map? downloadSettingMap = storageService.read(ConfigEnum.downloadSetting.key);
-    if (downloadSettingMap != null) {
-      futures.add(Future(() async {
-        await localConfigService.write(configKey: ConfigEnum.downloadSetting, value: jsonEncode(downloadSettingMap));
-        await downloadSetting.refreshBean();
-      }));
-    }
-    Map? EHSettingMap = storageService.read(ConfigEnum.EHSetting.key);
-    if (EHSettingMap != null) {
-      futures.add(Future(() async {
-        await localConfigService.write(configKey: ConfigEnum.EHSetting, value: jsonEncode(EHSettingMap));
-        await ehSetting.refreshBean();
-      }));
-    }
-    Map? mouseSettingMap = storageService.read(ConfigEnum.mouseSetting.key);
-    if (mouseSettingMap != null) {
-      futures.add(Future(() async {
-        await localConfigService.write(configKey: ConfigEnum.mouseSetting, value: jsonEncode(mouseSettingMap));
-        await mouseSetting.refreshBean();
-      }));
-    }
-    Map? networkSettingMap = storageService.read(ConfigEnum.networkSetting.key);
-    if (networkSettingMap != null) {
-      futures.add(Future(() async {
-        await localConfigService.write(configKey: ConfigEnum.networkSetting, value: jsonEncode(networkSettingMap));
-        await networkSetting.refreshBean();
-      }));
-    }
-    Map? performanceSettingMap = storageService.read(ConfigEnum.performanceSetting.key);
-    if (performanceSettingMap != null) {
-      futures.add(Future(() async {
-        await localConfigService.write(configKey: ConfigEnum.performanceSetting, value: jsonEncode(performanceSettingMap));
-        await performanceSetting.refreshBean();
-      }));
-    }
-    Map? preferenceSettingMap = storageService.read(ConfigEnum.preferenceSetting.key);
-    if (preferenceSettingMap != null) {
-      futures.add(Future(() async {
-        await localConfigService.write(configKey: ConfigEnum.preferenceSetting, value: jsonEncode(preferenceSettingMap));
-        await preferenceSetting.refreshBean();
-      }));
-    }
-    Map? readSettingMap = storageService.read(ConfigEnum.readSetting.key);
-    if (readSettingMap != null) {
-      futures.add(Future(() async {
-        await localConfigService.write(configKey: ConfigEnum.readSetting, value: jsonEncode(readSettingMap));
-        await readSetting.refreshBean();
-      }));
-    }
-    Map? securitySettingMap = storageService.read(ConfigEnum.securitySetting.key);
-    if (securitySettingMap != null) {
-      futures.add(Future(() async {
-        await localConfigService.write(configKey: ConfigEnum.securitySetting, value: jsonEncode(securitySettingMap));
-        await securitySetting.refreshBean();
-      }));
-    }
-    Map? siteSettingMap = storageService.read(ConfigEnum.siteSetting.key);
-    if (siteSettingMap != null) {
-      futures.add(Future(() async {
-        await localConfigService.write(configKey: ConfigEnum.siteSetting, value: jsonEncode(siteSettingMap));
-        await siteSetting.refreshBean();
-      }));
-    }
-    Map? styleSettingMap = storageService.read(ConfigEnum.styleSetting.key);
-    if (styleSettingMap != null) {
-      futures.add(Future(() async {
-        await localConfigService.write(configKey: ConfigEnum.styleSetting, value: jsonEncode(styleSettingMap));
-        await styleSetting.refreshBean();
-      }));
-    }
-    Map? superResolutionSettingMap = storageService.read(ConfigEnum.superResolutionSetting.key);
-    if (superResolutionSettingMap != null) {
-      futures.add(Future(() async {
-        await localConfigService.write(configKey: ConfigEnum.superResolutionSetting, value: jsonEncode(superResolutionSettingMap));
-        await superResolutionSetting.refreshBean();
-      }));
-    }
-    Map? userSettingMap = storageService.read(ConfigEnum.userSetting.key);
-    if (userSettingMap != null) {
-      futures.add(Future(() async {
-        await localConfigService.write(configKey: ConfigEnum.userSetting, value: jsonEncode(userSettingMap));
-        await userSetting.refreshBean();
-      }));
+    final groups = <ConfigEnum, Map<String, String>>{};
+    void put(ConfigEnum key, String value, [String subkey = LocalConfigService.defaultSubConfigKey]) {
+      (groups[key] ??= {})[subkey] = value;
     }
 
-    double? windowWidth = storageService.read(ConfigEnum.windowWidth.key);
-    if (windowWidth != null) {
-      futures.add(localConfigService.write(configKey: ConfigEnum.windowWidth, value: windowWidth.toString()));
-    }
-    double? windowHeight = storageService.read(ConfigEnum.windowHeight.key);
-    if (windowHeight != null) {
-      futures.add(localConfigService.write(configKey: ConfigEnum.windowHeight, value: windowHeight.toString()));
-    }
-    bool? isMaximized = storageService.read(ConfigEnum.windowMaximize.key);
-    if (isMaximized != null) {
-      futures.add(localConfigService.write(configKey: ConfigEnum.windowMaximize, value: isMaximized.toString()));
-    }
-    bool? isFullScreen = storageService.read(ConfigEnum.windowFullScreen.key);
-    if (isFullScreen != null) {
-      futures.add(localConfigService.write(configKey: ConfigEnum.windowFullScreen, value: isFullScreen.toString()));
-    }
-    double? leftColumnWidthRatio = storageService.read(ConfigEnum.leftColumnWidthRatio.key);
-    if (leftColumnWidthRatio != null) {
-      futures.add(localConfigService.write(configKey: ConfigEnum.leftColumnWidthRatio, value: leftColumnWidthRatio.toString()));
+    final settings = initDependencies.whereType<JHLifeCircleBeanWithConfigStorage>();
+    for (final setting in settings) {
+      final data = storageService.read<Map>(setting.configEnum.key);
+      if (data != null) {
+        put(setting.configEnum, jsonEncode(data));
+      }
     }
 
-    List<String>? cookies = storageService.read<List?>(ConfigEnum.ehCookie.key)?.cast<String>().toList();
-    if (cookies != null) {
-      List<Cookie> list = cookies.map(Cookie.fromSetCookieValue).toList();
-      futures.add(ehRequest.storeEHCookies(list));
+    void scalar<T>(ConfigEnum key) {
+      final value = storageService.read<T>(key.key);
+      if (value != null) {
+        put(key, value.toString());
+      }
     }
 
-    Map<String, dynamic>? dashboardPageSearchConfigMap = storageService.read('${ConfigEnum.searchConfig.key}: DashboardPageLogic');
-    if (dashboardPageSearchConfigMap != null) {
-      SearchConfig searchConfig = SearchConfig.fromJson(dashboardPageSearchConfigMap);
-      futures.add(localConfigService.write(configKey: ConfigEnum.searchConfig, subConfigKey: 'DashboardPageLogic', value: jsonEncode(searchConfig)));
-    }
-    Map<String, dynamic>? searchPageSearchConfigMap = storageService.read('${ConfigEnum.searchConfig.key}: ${SearchPageLogicMixin.searchPageConfigKey}');
-    if (searchPageSearchConfigMap != null) {
-      SearchConfig searchConfig = SearchConfig.fromJson(searchPageSearchConfigMap);
-      futures.add(
-        localConfigService.write(configKey: ConfigEnum.searchConfig, subConfigKey: SearchPageLogicMixin.searchPageConfigKey, value: jsonEncode(searchConfig)),
-      );
-    }
-    Map<String, dynamic>? gallerysPageSearchConfigMap = storageService.read('${ConfigEnum.searchConfig.key}: GallerysPageLogic');
-    if (gallerysPageSearchConfigMap != null) {
-      SearchConfig searchConfig = SearchConfig.fromJson(gallerysPageSearchConfigMap);
-      futures.add(localConfigService.write(configKey: ConfigEnum.searchConfig, subConfigKey: 'GalleryPageLogic', value: jsonEncode(searchConfig)));
-    }
-    Map<String, dynamic>? favoritePageSearchConfigMap = storageService.read('${ConfigEnum.searchConfig.key}: FavoritePageLogic');
-    if (favoritePageSearchConfigMap != null) {
-      SearchConfig searchConfig = SearchConfig.fromJson(favoritePageSearchConfigMap);
-      futures.add(localConfigService.write(configKey: ConfigEnum.searchConfig, subConfigKey: 'FavoritePageLogic', value: jsonEncode(searchConfig)));
+    scalar<num>(ConfigEnum.windowWidth);
+    scalar<num>(ConfigEnum.windowHeight);
+    scalar<num>(ConfigEnum.leftColumnWidthRatio);
+    scalar<bool>(ConfigEnum.windowMaximize);
+    scalar<bool>(ConfigEnum.windowFullScreen);
+    scalar<bool>(ConfigEnum.enableSearchHistoryTranslation);
+    scalar<bool>(ConfigEnum.displayBlockingRulesGroup);
+    scalar<int>(ConfigEnum.downloadPageBodyType);
+    scalar<int>(ConfigEnum.tagTranslationServiceLoadingState);
+    scalar<int>(ConfigEnum.tagSearchOrderOptimizationServiceLoadingState);
+    scalar<String>(ConfigEnum.dismissVersion);
+    scalar<String>(ConfigEnum.tagTranslationServiceTimestamp);
+    scalar<String>(ConfigEnum.tagSearchOrderOptimizationServiceVersion);
+
+    for (final key in [ConfigEnum.displayArchiveGroups, ConfigEnum.displayGalleryGroups]) {
+      final value = storageService.read<List>(key.key);
+      if (value != null) {
+        put(key, jsonEncode(value));
+      }
     }
 
-    String? dismissVersion = storageService.read(ConfigEnum.dismissVersion.key);
-    if (dismissVersion != null) {
-      futures.add(localConfigService.write(configKey: ConfigEnum.dismissVersion, value: dismissVersion));
+    for (final source in ['DashboardPageLogic', ConfigEnum.searchPageSubKey, 'GallerysPageLogic', 'FavoritePageLogic']) {
+      // A read-only backup loses its in-memory aliases on restart, even
+      // when the app version advanced but the first SQLite import failed.
+      final data = storageService.read<Map<String, dynamic>>('${ConfigEnum.searchConfig.key}: $source') ??
+          (source == ConfigEnum.searchPageSubKey && _retry ? _olderSearchConfig() : null);
+      if (data != null) {
+        put(ConfigEnum.searchConfig, jsonEncode(SearchConfig.fromJson(data)), source == 'GallerysPageLogic' ? 'GalleryPageLogic' : source);
+      }
     }
 
-    int? downloadPageBodyType = storageService.read(ConfigEnum.downloadPageBodyType.key);
-    if (downloadPageBodyType != null) {
-      futures.add(localConfigService.write(configKey: ConfigEnum.downloadPageBodyType, value: downloadPageBodyType.toString()));
+    await localConfigService.importLegacyValues(groups, onlyIfMissing: _retry);
+    for (final setting in settings) {
+      if (groups.containsKey(setting.configEnum)) {
+        await setting.refreshBean();
+      }
     }
-
-    List? archiveDisplayGroups = storageService.read<List?>(ConfigEnum.displayArchiveGroups.key);
-    if (archiveDisplayGroups != null) {
-      futures.add(localConfigService.write(configKey: ConfigEnum.displayArchiveGroups, value: jsonEncode(archiveDisplayGroups)));
+    final cookies = storageService.read<List>(ConfigEnum.ehCookie.key);
+    if (cookies != null && (!_retry || await localConfigService.read(configKey: ConfigEnum.ehCookie) == null)) {
+      await ehRequest.storeEHCookies(cookies.cast<String>().map(Cookie.fromSetCookieValue).toList());
     }
-
-    List? galleryDisplayGroups = storageService.read<List?>(ConfigEnum.displayGalleryGroups.key);
-    if (galleryDisplayGroups != null) {
-      futures.add(localConfigService.write(configKey: ConfigEnum.displayGalleryGroups, value: jsonEncode(galleryDisplayGroups)));
-    }
-
-    bool? enableSearchHistoryTranslation = storageService.read(ConfigEnum.enableSearchHistoryTranslation.key);
-    if (enableSearchHistoryTranslation != null) {
-      futures.add(localConfigService.write(configKey: ConfigEnum.enableSearchHistoryTranslation, value: enableSearchHistoryTranslation.toString()));
-    }
-
-    int? tagTranslationLoadingStateIndex = storageService.read(ConfigEnum.tagTranslationServiceLoadingState.key);
-    if (tagTranslationLoadingStateIndex != null) {
-      futures.add(localConfigService.write(configKey: ConfigEnum.tagTranslationServiceLoadingState, value: tagTranslationLoadingStateIndex.toString()));
-    }
-
-    String? tagTranslationTimeStamp = storageService.read(ConfigEnum.tagTranslationServiceTimestamp.key);
-    if (tagTranslationTimeStamp != null) {
-      futures.add(localConfigService.write(configKey: ConfigEnum.tagTranslationServiceTimestamp, value: tagTranslationTimeStamp));
-    }
-
-    int? tagSearchOrderOptimizationServiceLoadingStateIndex = storageService.read(ConfigEnum.tagSearchOrderOptimizationServiceLoadingState.key);
-    if (tagSearchOrderOptimizationServiceLoadingStateIndex != null) {
-      futures.add(
-        localConfigService.write(
-          configKey: ConfigEnum.tagSearchOrderOptimizationServiceLoadingState,
-          value: tagSearchOrderOptimizationServiceLoadingStateIndex.toString(),
-        ),
-      );
-    }
-
-    String? tagSearchOrderOptimizationServiceVersion = storageService.read(ConfigEnum.tagSearchOrderOptimizationServiceVersion.key);
-    if (tagSearchOrderOptimizationServiceVersion != null) {
-      futures.add(localConfigService.write(configKey: ConfigEnum.tagSearchOrderOptimizationServiceVersion, value: tagSearchOrderOptimizationServiceVersion));
-    }
-
-    bool? showLocalBlockRulesGroup = storageService.read(ConfigEnum.displayBlockingRulesGroup.key);
-    if (showLocalBlockRulesGroup != null) {
-      futures.add(localConfigService.write(configKey: ConfigEnum.displayBlockingRulesGroup, value: showLocalBlockRulesGroup.toString()));
-    }
-
-    await Future.wait(futures);
   }
 
   @override
   Future<void> onReady() async {
-    log.info('MigrateStorageConfigHandler onReady');
-
-    Iterable<String>? keys = storageService.getKeys();
+    const key = ConfigEnum.readIndexRecord;
+    final keys = storageService.getKeys<Iterable<String>?>();
     if (keys != null) {
-      Map<String, int> gid2ReadIndexMap = {};
-
-      keys.toList().whereType<String>().where((key) => key.startsWith(ConfigEnum.readIndexRecord.key)).forEach((key) {
-        List<String> parts = key.split('::');
-        if (parts.length == 2) {
-          int? readIndexRecord = storageService.read(key);
-          if (readIndexRecord != null) {
-            gid2ReadIndexMap[parts[1]] = readIndexRecord;
+      final positions = <String, String>{};
+      for (final name in keys) {
+        if (!name.startsWith('${key.key}::')) {
+          continue;
+        }
+        final parts = name.split('::');
+        if (parts.length == 2 && parts.last.isNotEmpty) {
+          final index = storageService.read<int>(name);
+          if (index != null) {
+            positions[parts.last] = index.toString();
           }
         }
-      });
-
-      if (gid2ReadIndexMap.isNotEmpty) {
-        List<LocalConfigCompanion> localConfigs = gid2ReadIndexMap.entries.map((entry) {
-          return LocalConfigCompanion(
-            configKey: Value(ConfigEnum.readIndexRecord.key),
-            subConfigKey: Value(entry.key),
-            value: Value(entry.value.toString()),
-            utime: Value(DateTime.now().toString()),
-          );
-        }).toList();
-
-        for (List<LocalConfigCompanion> localConfigCompanions in localConfigs.partition(200)) {
-          await localConfigService.batchWrite(localConfigCompanions);
-          await Future.delayed(const Duration(milliseconds: 200));
-        }
       }
+      await localConfigService.importLegacyValues({key: positions}, onlyIfMissing: true);
     }
 
     Map? map = storageService.read(ConfigEnum.quickSearch.key);
@@ -799,12 +684,7 @@ class RenameGallerysPageLogicKeyHandler implements UpdateHandler {
   Future<void> onInit() async {
     log.info('RenameGallerysPageLogicKeyHandler onInit');
 
-    String? oldValue = await localConfigService.read(configKey: ConfigEnum.searchConfig, subConfigKey: 'GallerysPageLogic');
-    if (oldValue != null) {
-      await localConfigService.write(configKey: ConfigEnum.searchConfig, subConfigKey: 'GalleryPageLogic', value: oldValue);
-      await localConfigService.delete(configKey: ConfigEnum.searchConfig, subConfigKey: 'GallerysPageLogic');
-    }
-
+    await localConfigService.renameSearchKey('GallerysPageLogic', 'GalleryPageLogic');
     await localConfigService.write(configKey: ConfigEnum.renameGallerysPageLogicKey, value: 'true');
   }
 

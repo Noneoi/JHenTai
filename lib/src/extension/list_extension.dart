@@ -63,6 +63,9 @@ extension ListExtension<E> on List<E> {
   }
 
   List<List<E>> partition(int size) {
+    if (size <= 0) {
+      throw RangeError.range(size, 1, null, 'size');
+    }
     List<List<E>> partitions = [];
     for (int i = 0; i < length; i += size) {
       partitions.add(sublist(i, i + size > length ? length : i + size));

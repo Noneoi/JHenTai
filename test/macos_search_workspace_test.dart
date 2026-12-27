@@ -319,6 +319,10 @@ void main() {
     expect(find.byWidgetPredicate((w) => w is Text && w.data?.replaceAll('\u200B', '') == 'atlas'), findsOneWidget);
     expect(find.descendant(of: _control('count'), matching: find.text('accurateCountTemplate'.trArgs(['64'])), matchRoot: true), findsOneWidget);
 
+    final select = find.byKey(const ValueKey('gallery-download-select'));
+    for (final control in [_control('count'), _control('publish-order')]) {
+      expect(tester.getCenter(control).dy, closeTo(tester.getCenter(select).dy, 1));
+    }
     final results = find.descendant(of: _control('results'), matching: find.byType(CustomScrollView));
     final controller = tester.widget<CustomScrollView>(results).controller!;
     await tester.drag(results, const Offset(0, -280));
@@ -420,12 +424,13 @@ void main() {
     expect(quickSearchService.quickSearchConfigs.keys, ['Original']);
     await tester.pump(const Duration(seconds: 3));
     await _save(tester, 'Ink study');
+    expect(find.text('saveSuccess'.tr), findsOneWidget);
     final saved = quickSearchService.quickSearchConfigs['Ink study']!;
     expect(saved.toQueryParameters(), original.copyWith(keyword: 'ink').toQueryParameters());
     expect(requests.pages, hasLength(1));
     await tester.pump(const Duration(seconds: 3));
     await _save(tester, 'Another name');
-    expect(find.textContaining('sameConfigExists'.tr), findsOneWidget);
+    expect(find.text('${'sameConfigExists'.tr}: Ink study'), findsOneWidget);
     expect(quickSearchService.quickSearchConfigs.keys, ['Original', 'Ink study']);
     await tester.pump(const Duration(seconds: 3));
 
@@ -461,6 +466,53 @@ void main() {
     expect(tabs.currentTabLogic, same(cleanTab));
     expect(_input(tester).controller!.text, 'unfinished draft');
     expect(_control('panel'), findsNothing);
+  }, variant: macOS);
+
+  testWidgets('quick search edits reject stale entries and duplicate names and require confirmation to delete', (tester) async {
+    await _seedQuickSearch({'Atlas': SearchConfig(keyword: 'maps'), 'Notes': SearchConfig(keyword: 'journal')});
+    await tester.pumpWidget(GetMaterialApp(locale: const Locale('en', 'US'), translations: LocaleText(), home: const QuickSearchPage()));
+    await _renderFrames(tester);
+    initToast(tester.element(find.byType(Scaffold)));
+
+    Future<void> tap(Finder finder) async {
+      await tester.tap(finder);
+      await _renderFrames(tester);
+    }
+
+    Future<void> feedback(String key) async {
+      expect(find.text(key.tr), findsOneWidget);
+      await tester.pump(const Duration(seconds: 3));
+      await _renderFrames(tester);
+    }
+
+    final edit = find.descendant(of: find.widgetWithText(ListTile, 'Atlas'), matching: find.byTooltip('edit'.tr));
+    final confirm = find.byTooltip('OK'.tr);
+    final before = await localConfigService.readSnapshot(configKey: ConfigEnum.quickSearch);
+    await tap(edit);
+    await tap(find.byTooltip('cancel'.tr));
+    await tap(edit);
+    await tap(confirm);
+    await feedback('updateSuccess');
+    await tap(edit);
+    await tester.enterText(find.byWidgetPredicate((w) => w is TextField && w.decoration?.labelText == 'quickSearchName'.tr), 'Notes');
+    await tap(confirm);
+    await feedback('sameNameExists');
+    expect(await localConfigService.readSnapshot(configKey: ConfigEnum.quickSearch), before);
+
+    await tap(edit);
+    await _seedQuickSearch({'Atlas': SearchConfig(keyword: 'replacement')});
+    await tap(confirm);
+    await feedback('failed');
+    expect(quickSearchService.quickSearchEntries.single.config.keyword, 'replacement');
+
+    await tap(edit);
+    await tap(find.byTooltip('delete'.tr));
+    await tap(find.widgetWithText(TextButton, 'cancel'.tr));
+    expect(quickSearchService.quickSearchEntries, hasLength(1));
+    await tap(find.byTooltip('delete'.tr));
+    await tap(find.widgetWithText(TextButton, 'OK'.tr));
+    expect(quickSearchService.quickSearchEntries, isEmpty);
+    expect(find.text('updateSuccess'.tr), findsNothing);
   }, variant: macOS);
 
   testWidgets('tag completion, pasted URLs and the existing search tools are reachable', (tester) async {

@@ -75,6 +75,9 @@ enum ConfigEnum {
 
   const ConfigEnum(this.key);
 
+  /// Both desktop and mobile search store their settings under this [searchConfig] subkey.
+  static const searchPageSubKey = 'search';
+
   static ConfigEnum from(String key) {
     return ConfigEnum.values.firstWhere((element) => element.key == key);
   }

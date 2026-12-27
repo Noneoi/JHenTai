@@ -31,8 +31,6 @@ import '../../../setting/user_setting.dart';
 import '../../../service/log.dart';
 import '../../../utils/route_util.dart';
 
-const double imageMinHeight = 100;
-
 class EHComment extends StatefulWidget {
   final GalleryComment comment;
   final bool inDetailPage;
@@ -58,8 +56,11 @@ class EHComment extends StatefulWidget {
 class _EHCommentState extends State<EHComment> {
   @override
   Widget build(BuildContext context) {
+    final preview = UIConfig.isMacOS && widget.inDetailPage;
     Widget child = Card(
-      elevation: 2,
+      elevation: preview ? 0 : 2,
+      color: preview ? Theme.of(context).colorScheme.surfaceContainer : null,
+      shape: preview ? RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)) : null,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -90,7 +91,7 @@ class _EHCommentState extends State<EHComment> {
             handleTapUpdateCommentButton: widget.handleTapUpdateCommentButton,
           ),
         ],
-      ).paddingOnly(left: 8, right: 8, top: 8, bottom: 6),
+      ).paddingOnly(left: preview ? 12 : 8, right: preview ? 12 : 8, top: preview ? 10 : 8, bottom: 6),
     );
 
     if (widget.inDetailPage && widget.onBlockUser != null) {
@@ -128,29 +129,41 @@ class _EHCommentHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final preview = UIConfig.isMacOS && inDetailPage;
+    final author = Text(
+      (username ?? 'unknownUser'.tr) + (fromMe ? ' (${'you'.tr})' : ''),
+      style: TextStyle(
+        fontSize: preview
+            ? 13
+            : inDetailPage
+                ? UIConfig.commentAuthorTextSizeInDetailPage
+                : UIConfig.commentAuthorTextSizeInCommentPage,
+        fontWeight: FontWeight.bold,
+        color: username == null
+            ? UIConfig.commentUnknownAuthorTextColor(context)
+            : fromMe
+                ? UIConfig.commentOwnAuthorTextColor(context)
+                : UIConfig.commentOtherAuthorTextColor(context),
+      ),
+      maxLines: preview ? 1 : null,
+      overflow: preview ? TextOverflow.ellipsis : null,
+    );
+    final timestamp = Text(
+      preferenceSetting.showUtcTime.isTrue ? commentTime : DateUtil.transformUtc2LocalTimeString(commentTime),
+      style: TextStyle(
+        fontSize: preview
+            ? 11
+            : inDetailPage
+                ? UIConfig.commentTimeTextSizeInDetailPage
+                : UIConfig.commentTimeTextSizeInCommentPage,
+        color: preview ? Theme.of(context).colorScheme.onSurfaceVariant : UIConfig.commentTimeTextColor(context),
+      ),
+      maxLines: preview ? 1 : null,
+      overflow: preview ? TextOverflow.ellipsis : null,
+    );
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Text(
-          (username ?? 'unknownUser'.tr) + (fromMe ? ' (${'you'.tr})' : ''),
-          style: TextStyle(
-            fontSize: inDetailPage ? UIConfig.commentAuthorTextSizeInDetailPage : UIConfig.commentAuthorTextSizeInCommentPage,
-            fontWeight: FontWeight.bold,
-            color: username == null
-                ? UIConfig.commentUnknownAuthorTextColor(context)
-                : fromMe
-                    ? UIConfig.commentOwnAuthorTextColor(context)
-                    : UIConfig.commentOtherAuthorTextColor(context),
-          ),
-        ),
-        Text(
-          preferenceSetting.showUtcTime.isTrue ? commentTime : DateUtil.transformUtc2LocalTimeString(commentTime),
-          style: TextStyle(
-            fontSize: inDetailPage ? UIConfig.commentTimeTextSizeInDetailPage : UIConfig.commentTimeTextSizeInCommentPage,
-            color: UIConfig.commentTimeTextColor(context),
-          ),
-        ),
-      ],
+      children: preview ? [Expanded(child: author), const SizedBox(width: 8), Flexible(flex: 2, child: timestamp)] : [author, timestamp],
     );
   }
 }
@@ -174,7 +187,11 @@ class _EHCommentTextBody extends StatelessWidget {
       child: Text.rich(
         TextSpan(
           style: TextStyle(
-            fontSize: inDetailPage ? UIConfig.commentBodyTextSizeInDetailPage : UIConfig.commentBodyTextSizeInCommentPage,
+            fontSize: inDetailPage && UIConfig.isMacOS
+                ? 14
+                : inDetailPage
+                    ? UIConfig.commentBodyTextSizeInDetailPage
+                    : UIConfig.commentBodyTextSizeInCommentPage,
             color: UIConfig.commentBodyTextColor(context),
             height: 1.5,
           ),
@@ -468,7 +485,7 @@ class _EHCommentFooter extends StatefulWidget {
   State<_EHCommentFooter> createState() => _EHCommentFooterState();
 }
 
-class _EHCommentFooterState extends State<_EHCommentFooter> with LoginRequiredMixin {
+class _EHCommentFooterState extends State<_EHCommentFooter> with SafeSetStateMixin, LoginRequiredMixin {
   late String score;
 
   @override
@@ -479,31 +496,41 @@ class _EHCommentFooterState extends State<_EHCommentFooter> with LoginRequiredMi
 
   @override
   Widget build(BuildContext context) {
+    final edited = widget.lastEditTime?.isNotEmpty ?? false;
+    final preview = UIConfig.isMacOS && widget.inDetailPage;
+    final buttonSize = preview
+        ? 26.0
+        : widget.inDetailPage
+            ? UIConfig.commentButtonSizeInDetailPage
+            : UIConfig.commentButtonSizeInCommentPage;
+    final editTime = !edited
+        ? null
+        : Text(
+            '${'lastEditedOn'.tr}: ${preferenceSetting.showUtcTime.isTrue ? widget.lastEditTime : DateUtil.transformUtc2LocalTimeString(widget.lastEditTime!)}',
+            maxLines: preview ? 1 : null,
+            overflow: preview ? TextOverflow.ellipsis : null,
+            style: TextStyle(fontSize: UIConfig.commentLastEditTimeTextSize, color: UIConfig.commentFooterTextColor(context)),
+          );
     return Row(
       children: [
-        if (widget.lastEditTime?.isNotEmpty ?? false)
-          Text(
-            '${'lastEditedOn'.tr}: ${preferenceSetting.showUtcTime.isTrue ? widget.lastEditTime : DateUtil.transformUtc2LocalTimeString(widget.lastEditTime!)}',
-            style: TextStyle(fontSize: UIConfig.commentLastEditTimeTextSize, color: UIConfig.commentFooterTextColor(context)),
-          ),
-        const Expanded(child: SizedBox()),
+        if (preview) Expanded(child: editTime ?? const SizedBox()) else ...[if (editTime != null) editTime, const Spacer()],
 
         /// can't vote for uploader or ourselves, and if we have commented, we can't vote for all of the comments
         if (score.isNotEmpty && !widget.fromMe && !widget.disableButtons) ...[
           LikeButton(
-            size: widget.inDetailPage ? UIConfig.commentButtonSizeInDetailPage : UIConfig.commentButtonSizeInCommentPage,
+            size: buttonSize,
             likeBuilder: (_) => Icon(
-              Icons.thumb_up,
-              size: UIConfig.commentButtonSizeInDetailPage,
+              preview ? Icons.thumb_up_outlined : Icons.thumb_up,
+              size: preview ? 15 : UIConfig.commentButtonSizeInDetailPage,
               color: widget.votedUp ? UIConfig.commentButtonVotedColor(context) : UIConfig.commentButtonColor(context),
             ),
             onTap: (_) => _handleVotingComment(true),
-          ).marginOnly(right: 18),
+          ).marginOnly(right: preview ? 4 : 18),
           LikeButton(
-            size: widget.inDetailPage ? UIConfig.commentButtonSizeInDetailPage : UIConfig.commentButtonSizeInCommentPage,
+            size: buttonSize,
             likeBuilder: (_) => Icon(
-              Icons.thumb_down,
-              size: UIConfig.commentButtonSizeInDetailPage,
+              preview ? Icons.thumb_down_outlined : Icons.thumb_down,
+              size: preview ? 15 : UIConfig.commentButtonSizeInDetailPage,
               color: widget.votedDown ? UIConfig.commentButtonVotedColor(context) : UIConfig.commentButtonColor(context),
             ),
             onTap: (_) => _handleVotingComment(false),
@@ -560,7 +587,8 @@ class _EHCommentFooterState extends State<_EHCommentFooter> with LoginRequiredMi
   Future<void> _doVoteComment(bool isVotingUp) async {
     log.info('Voting comment: ${widget.commentId}, isVotingUp: $isVotingUp');
 
-    final DetailsPageState detailsPageState = DetailsPageLogic.current!.state;
+    final owner = DetailsPageLogic.current!;
+    final DetailsPageState detailsPageState = owner.state;
     int? newScore;
 
     try {
@@ -583,10 +611,19 @@ class _EHCommentFooterState extends State<_EHCommentFooter> with LoginRequiredMi
       return;
     } on CheckException catch (_) {
       /// expired apikey
-      await DetailsPageLogic.current?.handleRefresh();
+      if (!mounted || owner != DetailsPageLogic.current) {
+        return;
+      }
+      await owner.handleRefresh();
+      if (!mounted || owner != DetailsPageLogic.current) {
+        return;
+      }
       return _doVoteComment(isVotingUp);
     }
 
+    if (!mounted || owner != DetailsPageLogic.current) {
+      return;
+    }
     if (newScore == null) {
       toast('retryHint'.tr);
       return;

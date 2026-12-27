@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:collection/collection.dart';
 import 'package:dio/dio.dart';
 import 'package:drift/drift.dart';
 import 'package:extended_image/extended_image.dart';
@@ -9,9 +10,7 @@ import 'package:get/get_core/src/get_main.dart';
 import 'package:get/get_navigation/get_navigation.dart';
 import 'package:get/get_rx/get_rx.dart';
 import 'package:get/get_utils/get_utils.dart';
-import 'package:jhentai/src/database/dao/archive_dao.dart';
-import 'package:jhentai/src/database/dao/gallery_dao.dart';
-import 'package:jhentai/src/extension/dio_exception_extension.dart';
+import 'package:jhentai/src/database/dao/download_tag_dao.dart';
 import 'package:jhentai/src/network/eh_request.dart';
 import 'package:jhentai/src/setting/archive_bot_setting.dart';
 import 'package:jhentai/src/setting/network_setting.dart';
@@ -29,11 +28,13 @@ import 'package:url_launcher/url_launcher_string.dart';
 import '../database/database.dart';
 import '../enum/config_enum.dart';
 import '../model/archive_bot_response/archive_bot_response.dart';
-import '../model/gallery_metadata.dart';
 import '../network/archive_bot_request.dart';
+import '../network/ranklist_request_gate.dart' show SiteRequestCooldown;
 import '../setting/advanced_setting.dart';
 import '../utils/version_util.dart';
 import '../widget/update_dialog.dart';
+import 'archive_download_service.dart';
+import 'gallery_download/gallery_download_service.dart';
 import 'jh_service.dart';
 import 'local_config_service.dart';
 import 'log.dart';
@@ -47,8 +48,7 @@ class ScheduleService with JHLifeCircleBeanErrorCatch implements JHLifeCircleBea
   @override
   Future<void> doAfterBeanReady() async {
     Timer(const Duration(seconds: 3), _checkUpdate);
-    Timer(const Duration(seconds: 10), refreshGalleryTags);
-    Timer(const Duration(seconds: 10), refreshArchiveTags);
+    Timer(const Duration(seconds: 10), refreshDownloadTags);
     Timer(const Duration(seconds: 5), clearOutdatedImageCache);
     Timer(const Duration(seconds: 1), _clearOutdatedGalleryImageHashCache);
 
@@ -99,82 +99,182 @@ class ScheduleService with JHLifeCircleBeanErrorCatch implements JHLifeCircleBea
     });
   }
 
-  Future<void> refreshGalleryTags() async {
-    int pageNo = 1;
-    List<GalleryDownloadedData> galleries = await GalleryDao.selectGalleriesForTagRefresh(pageNo, 25);
-    while (galleries.isNotEmpty) {
-      try {
-        List<GalleryMetadata> metadatas = await ehRequest.requestGalleryMetadatas<List<GalleryMetadata>>(
-          list: galleries.map((a) => (gid: a.gid, token: a.token)).toList(),
-          parser: EHSpiderParser.galleryMetadataJson2GalleryMetadatas,
-        );
+  Future<void>? _tagRefresh;
 
-        await GalleryDao.batchUpdateGallery(
-          metadatas
-              .map(
-                (m) => GalleryDownloadedCompanion(
-                  gid: Value(m.galleryUrl.gid),
-                  tags: Value(tagMap2TagString(m.tags)),
-                  tagRefreshTime: Value(DateTime.now().toString()),
-                ),
-              )
-              .toList(),
-        );
-        log.trace('refreshGalleryTags success, pageNo: $pageNo, archives: ${galleries.map((a) => a.gid).toList()}');
-      } catch (e) {
-        log.warning('refreshGalleryTags error, galleries: ${galleries.map((a) => (gid: a.gid, token: a.token)).toList()}', e, true);
-      }
+  Future<void> refreshDownloadTags() => _tagRefresh ??= _refreshDownloadTags().whenComplete(() => _tagRefresh = null);
 
-      pageNo++;
-      galleries = await GalleryDao.selectGalleriesForTagRefresh(pageNo, 25);
+  Future<void> _refreshDownloadTags() async {
+    final db = appDb;
+    final client = ehRequest;
+    if (client.activeGalleryMetadataCooldownUntil != null) {
+      return;
     }
-  }
+    final account = client.ranklistAccountRevision.value;
+    bool current() => identical(db, appDb) && identical(client, ehRequest) && account == client.ranklistAccountRevision.value;
 
-  Future<void> refreshArchiveTags() async {
-    int pageNo = 1;
-    List<ArchiveDownloadedData> archives = await ArchiveDao.selectArchivesForTagRefresh(pageNo, 25);
-    while (archives.isNotEmpty) {
-      try {
-        List<GalleryMetadata> metadatas = await ehRequest.requestGalleryMetadatas<List<GalleryMetadata>>(
-          list: archives.map((a) => (gid: a.gid, token: a.token)).toList(),
-          parser: EHSpiderParser.galleryMetadataJson2GalleryMetadatas,
-        );
+    // Archive rows have no persistent task ID. Also check the live task in
+    // case a deleted archive was restored with its original insertion time.
+    final archives = archiveDownloadService;
+    final archiveTasks = Map.of(archives.archiveDownloadInfos);
+    bool sameArchive(int gid) => identical(archives, archiveDownloadService) && identical(archiveTasks[gid], archives.archiveDownloadInfos[gid]);
+    Map<int, int> indexArchives() => {for (final (index, row) in archives.archives.indexed) row.gid: index};
+    late var indices = indexArchives();
 
-        await ArchiveDao.batchUpdateArchive(
-          metadatas
-              .map(
-                (m) => ArchiveDownloadedCompanion(
-                  gid: Value(m.galleryUrl.gid),
-                  tags: Value(tagMap2TagString(m.tags)),
-                  tagRefreshTime: Value(DateTime.now().toString()),
-                ),
-              )
-              .toList(),
-        );
-        log.trace('refreshArchiveTags success, pageNo: $pageNo, archives: ${archives.map((a) => a.gid).toList()}');
-      } catch (e) {
-        log.warning('refreshArchiveTags error, archives: ${archives.map((a) => a.gid).toList()}', e, true);
+    void publish(DownloadTagTarget row, String tags, String refreshedAt) {
+      final gid = row.key.gid;
+      if (row.taskId != null) {
+        final gallery = galleryDownloadService.galleryDownloadInfos[gid];
+        if (gallery != null && gallery.taskId == row.taskId && gallery.token == row.key.token && gallery.galleryUrl == row.url) {
+          gallery.tags = tags;
+          gallery.tagRefreshTime = refreshedAt;
+        }
+      } else if (sameArchive(gid) && archiveTasks.containsKey(gid)) {
+        // Rebuild only if the list was reordered while a request was in flight.
+        final index = indices[gid];
+        if (index == null || index >= archives.archives.length || archives.archives[index].gid != gid) {
+          indices = indexArchives();
+        }
+        if (indices[gid] case final i?) {
+          final archive = archives.archives[i];
+          if (archive.token == row.key.token && archive.galleryUrl == row.url && archive.insertTime == row.insertTime && archive.isOriginal == row.original) {
+            archives.applyRefreshedTags(i, tags, refreshedAt);
+          }
+        }
       }
-
-      pageNo++;
-      archives = await ArchiveDao.selectArchivesForTagRefresh(pageNo, 25);
     }
-  }
 
-  Future<void> clearOutdatedImageCache() async {
-    Directory cacheImageDirectory = Directory(join((await getTemporaryDirectory()).path, cacheImageFolderName));
-
-    if (!cacheImageDirectory.existsSync()) {
+    final Map<DownloadTagKey, List<DownloadTagTarget>> targets;
+    try {
+      targets = await DownloadTagDao.snapshot(db);
+    } catch (error) {
+      log.warning('Could not read downloads for tag refresh', error);
       return;
     }
 
-    int count = 0;
-    cacheImageDirectory.list().forEach((FileSystemEntity entity) {
-      if (entity is File && DateTime.now().difference(entity.lastAccessedSync()) > networkSetting.cacheImageExpireDuration.value) {
-        entity.delete();
-        count++;
+    for (final batch in _tagBatches(targets.keys)) {
+      if (!current()) {
+        return;
       }
-    }).then((_) => log.info('Clear outdated image cache success, count: $count'));
+      final tags = <int, String>{};
+      try {
+        // Both EH and EX downloads use the same anonymous EH gdata endpoint.
+        final metadata = await client.requestGalleryMetadatas(list: batch, parser: EHSpiderParser.galleryMetadataJson2GalleryMetadatasByGid);
+        for (final key in batch) {
+          final item = metadata[key.gid];
+          if (item != null && item.galleryUrl.isEH && item.galleryUrl.gid == key.gid && item.galleryUrl.token == key.token) {
+            tags[key.gid] = tagMap2TagString(item.tags);
+          }
+        }
+      } on SiteRequestCooldown {
+        return;
+      } catch (error) {
+        log.warning('Could not fetch download tags', error);
+        continue;
+      }
+
+      final refreshedAt = DateTime.now().toString();
+      final rows = batch.where((key) => tags.containsKey(key.gid)).expand((key) => targets[key]!);
+      for (final group in rows.groupListsBy((row) => row.taskId == null).values) {
+        if (!current()) {
+          return;
+        }
+        group.removeWhere((row) => row.taskId == null && !sameArchive(row.key.gid));
+        if (group.isEmpty) {
+          continue;
+        }
+        try {
+          final saved = await DownloadTagDao.update(db, group, tags, refreshedAt);
+          for (final row in group) {
+            final gid = row.key.gid;
+            if (saved.contains(gid)) {
+              publish(row, tags[gid]!, refreshedAt);
+            }
+          }
+        } catch (error) {
+          log.warning('Could not update download tags', error);
+        }
+      }
+    }
+  }
+
+  /// The parser rejects duplicate GIDs. Keep conflicting tokens in separate
+  /// requests so each response can only be used for the requested identity.
+  Iterable<List<DownloadTagKey>> _tagBatches(Iterable<DownloadTagKey> keys) sync* {
+    var batch = <DownloadTagKey>[];
+    final gids = <int>{};
+    for (final key in keys) {
+      if (batch.length == EHRequest.galleryMetadataRequestLimit || gids.contains(key.gid)) {
+        yield batch;
+        batch = [];
+        gids.clear();
+      }
+      gids.add(key.gid);
+      batch.add(key);
+    }
+    if (batch.isNotEmpty) {
+      yield batch;
+    }
+  }
+
+  Future<int> clearOutdatedImageCache() async {
+    var removed = 0;
+    var failures = 0;
+    try {
+      final temporary = normalize((await getTemporaryDirectory()).path);
+      final cache = Directory(join(temporary, cacheImageFolderName));
+      Future<bool> validDirectory() async =>
+          await FileSystemEntity.type(temporary, followLinks: false) == FileSystemEntityType.directory &&
+          await FileSystemEntity.type(cache.path, followLinks: false) == FileSystemEntityType.directory;
+      if (!isAbsolute(temporary) || !await validDirectory()) {
+        return 0;
+      }
+
+      final cutoff = DateTime.now().subtract(networkSetting.cacheImageExpireDuration.value);
+      Future<void> removeIfExpired(File file) async {
+        try {
+          final before = await file.stat();
+          if (before.type != FileSystemEntityType.file || !before.accessed.isBefore(cutoff)) {
+            return;
+          }
+          // Recheck the file and both directories before deleting: readers
+          // publish replacements by rename and the cache can disappear.
+          final current = await file.stat();
+          if (current.type != FileSystemEntityType.file ||
+              current.accessed != before.accessed ||
+              current.modified != before.modified ||
+              current.changed != before.changed ||
+              current.size != before.size ||
+              await FileSystemEntity.type(file.path, followLinks: false) != FileSystemEntityType.file ||
+              !await validDirectory()) {
+            return;
+          }
+          await file.delete();
+          removed++;
+        } on FileSystemException {
+          failures++;
+        }
+      }
+
+      final batch = <File>[];
+      final entries = cache.list(followLinks: false).handleError((Object _) => failures++, test: (error) => error is FileSystemException);
+      await for (final entry in entries) {
+        if (entry is File && dirname(entry.path) == cache.path) {
+          batch.add(entry);
+          if (batch.length == 4) {
+            await Future.wait(batch.map(removeIfExpired));
+            batch.clear();
+          }
+        }
+      }
+      await Future.wait(batch.map(removeIfExpired));
+    } on Exception {
+      failures++;
+    }
+    if (failures > 0) {
+      log.warning('Image cache cleanup encountered $failures errors');
+    }
+    log.info('Cleared outdated image cache, count: $removed');
+    return removed;
   }
 
   Future<void> _clearOutdatedGalleryImageHashCache() async {
@@ -218,7 +318,7 @@ class ScheduleService with JHLifeCircleBeanErrorCatch implements JHLifeCircleBea
     }
 
     if (preferenceSetting.showHVInfo.isTrue && eventInfo.hvUrl != null) {
-      log.info('Encounter a monster: ${eventInfo.hvUrl}');
+      log.info('Site event received');
       snack(
         'encounterMonster'.tr,
         'encounterMonsterHint'.tr,
@@ -242,15 +342,15 @@ class ScheduleService with JHLifeCircleBeanErrorCatch implements JHLifeCircleBea
         apiAddress: archiveBotSetting.apiAddress.value!,
         apiKey: archiveBotSetting.apiKey.value!,
       );
-      log.debug('Auto Checkin response: $response');
+      log.debug('Automatic check-in succeeded: ${response.isSuccess}');
       if (response.isSuccess) {
         final checkInVO = archiveBotSetting.botType.value.parseCheckIn(response.data);
         snack('checkInSuccess'.tr, 'checkInSuccessHint'.trArgs([checkInVO.getGP.toString(), checkInVO.currentGP.toString()]));
       }
     } on DioException catch (e) {
-      log.error('Failed to auto checkin', e.errorMsg, e.stackTrace);
+      log.error('Failed to auto checkin', e.type, e.stackTrace);
     } catch (e) {
-      log.error('Failed to auto checkin', e.toString(), StackTrace.current);
+      log.error('Failed to auto checkin', e.runtimeType, StackTrace.current);
     }
   }
 }

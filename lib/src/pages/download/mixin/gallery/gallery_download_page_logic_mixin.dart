@@ -1,7 +1,7 @@
 import 'dart:async';
 
-import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/config/ui_config.dart';
@@ -9,6 +9,8 @@ import 'package:jhentai/src/extension/get_logic_extension.dart';
 import 'package:jhentai/src/mixin/scroll_to_top_logic_mixin.dart';
 import 'package:jhentai/src/mixin/update_global_gallery_status_logic_mixin.dart';
 import 'package:jhentai/src/model/gallery_read_progress.dart';
+import 'package:jhentai/src/model/gallery_url.dart';
+import 'package:jhentai/src/pages/details/details_page_logic.dart';
 import 'package:jhentai/src/service/log.dart';
 import 'package:jhentai/src/service/read_progress_service.dart';
 import 'package:jhentai/src/service/super_resolution_service.dart';
@@ -60,10 +62,12 @@ mixin GalleryDownloadPageLogicMixin
   List<GalleryDownloadInfo> filteredGalleriesInGroup(String group) =>
       downloadService.galleries.where((gallery) => gallery.group == group && multiSelectDownloadPageState.matchesFilters(gallery)).toList();
 
+  bool hasMatchingGalleries(String? group) =>
+      downloadService.galleries.any((gallery) => (group == null || gallery.group == group) && multiSelectDownloadPageState.matchesFilters(gallery));
+
   bool get canSelectAllGalleries {
-    final String? group = batchGroup;
-    return group != null &&
-        downloadService.galleries.any((gallery) => gallery.group == group && multiSelectDownloadPageState.matchesFilters(gallery));
+    final group = batchGroup;
+    return group != null && hasMatchingGalleries(group);
   }
 
   bool canBatchAction(GalleryBatchAction action) => _selection.hasEligibleGalleries(action);
@@ -450,32 +454,22 @@ mixin GalleryDownloadPageLogicMixin
     return result == true;
   }
 
+  Future<({String group, bool downloadOriginalImage})?> _chooseGroup(String title, [String? currentGroup]) {
+    return Get.dialog(EHDownloadDialog(title: title, currentGroup: currentGroup, candidates: downloadService.allGroups));
+  }
+
   Future<void> handleChangeGroup(GalleryDownloadInfo gallery) async {
     final isInScope = captureGalleryItemScope(gallery);
     if (!isInScope()) {
       return;
     }
     final oldGroup = gallery.group;
-
-    ({String group, bool downloadOriginalImage})? result = await Get.dialog(
-      EHDownloadDialog(
-        title: 'changeGroup'.tr,
-        currentGroup: oldGroup,
-        candidates: downloadService.allGroups,
-      ),
-    );
-
-    if (result == null || !isInScope()) {
+    final result = await _chooseGroup('changeGroup'.tr, oldGroup);
+    if (result == null || !isInScope() || result.group == oldGroup) {
       return;
     }
 
-    String newGroup = result.group;
-    if (newGroup == oldGroup) {
-      return;
-    }
-
-    await downloadService.updateGroup(gallery, newGroup);
-
+    await downloadService.updateGroup(gallery, result.group);
     update([bodyId]);
   }
 
@@ -487,24 +481,10 @@ mixin GalleryDownloadPageLogicMixin
   }
 
   Future<void> handleRenameGroup(String oldGroup) async {
-    ({String group, bool downloadOriginalImage})? result = await Get.dialog(
-      EHDownloadDialog(
-        title: 'renameGroup'.tr,
-        currentGroup: oldGroup,
-        candidates: downloadService.allGroups,
-      ),
-    );
-
-    if (result == null) {
-      return;
+    final result = await _chooseGroup('renameGroup'.tr, oldGroup);
+    if (result != null && result.group != oldGroup) {
+      return doRenameGroup(oldGroup, result.group);
     }
-
-    String newGroup = result.group;
-    if (newGroup == oldGroup) {
-      return;
-    }
-
-    return doRenameGroup(oldGroup, newGroup);
   }
 
   Future<void> doRenameGroup(String oldGroup, String newGroup) async {
@@ -541,6 +521,24 @@ mixin GalleryDownloadPageLogicMixin
     }
   }
 
+  void handleDetailsTap(GalleryDownloadInfo gallery, {bool selectInBatch = true}) {
+    if (selectInBatch && multiSelectDownloadPageState.inMultiSelectMode) {
+      toggleSelectGallery(gallery);
+    } else {
+      toRoute(Routes.details, arguments: DetailsPageArgument(galleryUrl: GalleryUrl.parse(gallery.galleryUrl)));
+    }
+  }
+
+  void handleTransferTap(GalleryDownloadInfo gallery, DownloadStatus status) {
+    if (usesMacosDownloadSelection && multiSelectDownloadPageState.inMultiSelectMode) {
+      handleTapItem(gallery);
+    } else if (status == DownloadStatus.paused) {
+      downloadService.resumeDownloadGallery(gallery);
+    } else {
+      downloadService.pauseDownloadGallery(gallery);
+    }
+  }
+
   void handleResumeAllTasks() {
     downloadService.resumeAllDownloadGallery();
   }
@@ -550,6 +548,29 @@ mixin GalleryDownloadPageLogicMixin
   }
 
   void handleRemoveItem(GalleryDownloadInfo gallery, bool deleteImages, BuildContext context) async {
+    final isInScope = captureGalleryItemScope(gallery);
+    final action = deleteImages ? 'deleteTaskAndImages' : 'deleteTask';
+    final confirmed = await confirmDestructiveAction(title: '${action.tr}?');
+    if (!confirmed || !isInScope() || !context.mounted) {
+      return;
+    }
+
+    if (downloadService.isUpdatingDependent(gallery.gid)) {
+      final result = await showDialog<bool>(
+        context: context,
+        builder: (_) => EHDialog(title: '${'delete'.tr}?', content: 'deleteUpdatingDependentHint'.tr),
+      );
+      if (result != true || !isInScope()) {
+        return;
+      }
+    }
+    removeConfirmedGallery(gallery, deleteImages, isInScope);
+  }
+
+  // The list waits for its exit animation and rechecks the captured scope.
+  @protected
+  void removeConfirmedGallery(GalleryDownloadInfo gallery, bool deleteImages, bool Function() isInScope) async {
+    await downloadService.deleteGallery(gallery, deleteImages: deleteImages);
     downloadService.update([downloadService.galleryCountChangedId]);
   }
 
@@ -602,39 +623,46 @@ mixin GalleryDownloadPageLogicMixin
             action();
           }
         };
+    const type = SuperResolutionType.gallery;
+    final resolution = superResolutionService.get(gallery.gid, type);
+    bool current() => identical(downloadService.galleryDownloadInfos[gallery.gid], gallery) &&
+        identical(superResolutionService.get(gallery.gid, type), resolution);
+
+    void changeResolution(Future<bool> Function(int, SuperResolutionType) action) async {
+      final success = current() && await action(gallery.gid, type);
+      toast((success ? 'success' : 'operationFailed').tr);
+    }
+
     showEHContextMenu(
       context,
       position: position,
       actions: [
         if (superResolutionSetting.modelDirectoryPath.value != null &&
-            downloadService.galleryDownloadInfos[gallery.gid]?.downloadProgress.downloadStatus == DownloadStatus.downloaded &&
-            (superResolutionService.get(gallery.gid, SuperResolutionType.gallery) == null ||
-                superResolutionService.get(gallery.gid, SuperResolutionType.gallery)?.status == SuperResolutionStatus.paused))
+            gallery.downloadProgress.downloadStatus == DownloadStatus.downloaded &&
+            (resolution == null || resolution.status == SuperResolutionStatus.paused))
           EHContextMenuAction(
             text: 'superResolution'.tr,
             onTap: withinScope(() async {
-              if (superResolutionService.get(gallery.gid, SuperResolutionType.gallery) == null && gallery.downloadOriginalImage) {
-                bool? result = await Get.dialog(EHDialog(title: 'attention'.tr + '!', content: 'superResolveOriginalImageHint'.tr));
+              if (resolution == null && gallery.downloadOriginalImage) {
+                final result = await Get.dialog<bool>(EHDialog(title: 'attention'.tr + '!', content: 'superResolveOriginalImageHint'.tr));
                 if (result != true || !isInScope()) {
                   return;
                 }
               }
-
-              superResolutionService.superResolve(gallery.gid, SuperResolutionType.gallery);
+              if (current()) {
+                await superResolutionService.superResolve(gallery.gid, type);
+              }
             }),
           ),
-        if (superResolutionService.get(gallery.gid, SuperResolutionType.gallery)?.status == SuperResolutionStatus.running)
+        if (resolution?.status == SuperResolutionStatus.running)
           EHContextMenuAction(
             text: 'stopSuperResolution'.tr,
-            onTap: withinScope(
-                () => superResolutionService.pauseSuperResolve(gallery.gid, SuperResolutionType.gallery).then((_) => toast("success".tr))),
+            onTap: withinScope(() => changeResolution(superResolutionService.pauseSuperResolve)),
           ),
-        if (superResolutionService.get(gallery.gid, SuperResolutionType.gallery)?.status == SuperResolutionStatus.paused ||
-            superResolutionService.get(gallery.gid, SuperResolutionType.gallery)?.status == SuperResolutionStatus.success)
+        if (resolution?.status == SuperResolutionStatus.paused || resolution?.status == SuperResolutionStatus.success)
           EHContextMenuAction(
             text: 'deleteSuperResolvedImage'.tr,
-            onTap: withinScope(
-                () => superResolutionService.deleteSuperResolve(gallery.gid, SuperResolutionType.gallery).then((_) => toast("success".tr))),
+            onTap: withinScope(() => changeResolution(superResolutionService.deleteSuperResolve)),
           ),
         EHContextMenuAction(
           text: 'changeGroup'.tr,
@@ -742,21 +770,13 @@ mixin GalleryDownloadPageLogicMixin
   }
 
   Future<void> handleMultiChangeGroup() async {
-    ({String group, bool downloadOriginalImage})? result = await Get.dialog(
-      EHDownloadDialog(
-        title: 'changeGroup'.tr,
-        candidates: downloadService.allGroups,
-      ),
-    );
-
+    final result = await _chooseGroup('changeGroup'.tr);
     if (result == null) {
       return;
     }
 
-    String newGroup = result.group;
-
     for (int gid in multiSelectDownloadPageState.selectedGids) {
-      await downloadService.updateGroupByGid(gid, newGroup);
+      await downloadService.updateGroupByGid(gid, result.group);
     }
 
     exitSelectMode();

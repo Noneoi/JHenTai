@@ -544,7 +544,7 @@ class _GalleryRepair {
       // A reader that started loading before the commit may have read the old
       // row. Let it assign its snapshot, then update just this resident slot.
       try {
-        await gallery._imagesLoadingFuture;
+        await gallery._imageLoad?.future;
       } catch (e, st) {
         log.error('Refresh resident image after gallery repair', e, st);
       }

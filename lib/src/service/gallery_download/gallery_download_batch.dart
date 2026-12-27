@@ -33,8 +33,8 @@ class GalleryBatchTarget {
 class GalleryBatchDiskScope {
   final String _root;
   final int _pathRevision;
-  final _BatchDirectoryIdentity _rootIdentity;
-  final Map<int, ({String path, _BatchDirectoryIdentity identity})> _directories;
+  final _DownloadIdentity _rootIdentity;
+  final Map<int, ({String path, _DownloadIdentity identity})> _directories;
 
   GalleryBatchDiskScope._(this._root, this._pathRevision, this._rootIdentity, this._directories);
 
@@ -47,8 +47,8 @@ class GalleryBatchDiskScope {
       if (io.Platform.isMacOS) {
         _requireMountedDownloadVolume(normalizedRoot);
       }
-      final rootIdentity = _readBatchDirectory(normalizedRoot, followLink: true);
-      final directories = <int, ({String path, _BatchDirectoryIdentity identity})>{};
+      final rootIdentity = _readDownloadEntry(normalizedRoot, followLink: true);
+      final directories = <int, ({String path, _DownloadIdentity identity})>{};
       for (final target in targets) {
         final gallery = target.gallery;
         final original = path.normalize(DownloadPathResolver.computeGalleryDownloadAbsolutePath(gallery.toGalleryDownloadedData()));
@@ -56,7 +56,7 @@ class GalleryBatchDiskScope {
           return null;
         }
         final selected = subdirectory == null ? original : path.join(original, subdirectory);
-        directories[gallery.gid] = (path: selected, identity: _readBatchDirectory(selected));
+        directories[gallery.gid] = (path: selected, identity: _readDownloadEntry(selected));
       }
       return GalleryBatchDiskScope._(normalizedRoot, pathRevision, rootIdentity, directories);
     } on _RepairDiskFailure {
@@ -66,15 +66,22 @@ class GalleryBatchDiskScope {
     }
   }
 
-  bool get _rootIsCurrent => _matchesBatchDirectory(_root, _rootIdentity, followLink: true);
+  bool get _rootIsCurrent => _matchesDownloadEntry(_root, _rootIdentity, followLink: true);
 
-  bool get _isCurrent => _rootIsCurrent && _directories.values.every((entry) => _matchesBatchDirectory(entry.path, entry.identity));
+  bool get _isCurrent => _rootIsCurrent && _directories.values.every((entry) => _matchesDownloadEntry(entry.path, entry.identity));
 }
 
-typedef _BatchDirectoryIdentity = ({io.FileSystemEntityType type, _RepairFileId? file});
+typedef _DownloadIdentity = ({io.FileSystemEntityType type, _RepairFileId? file});
 
-_BatchDirectoryIdentity _readBatchDirectory(String filePath, {bool followLink = false}) {
+_DownloadIdentity _readDownloadEntry(String filePath, {bool followLink = false}) {
   final type = io.FileSystemEntity.typeSync(filePath, followLinks: followLink);
+  if (io.Platform.isMacOS && type == io.FileSystemEntityType.file) {
+    final file = _repairPosix.fileAt(_Darwin.currentDirectory, filePath, regular: true);
+    if (file == null) {
+      throw const _RepairDiskFailure('download file disappeared');
+    }
+    return (type: type, file: file.id);
+  }
   if (!io.Platform.isMacOS || type != io.FileSystemEntityType.directory) {
     return (type: type, file: null);
   }
@@ -86,9 +93,14 @@ _BatchDirectoryIdentity _readBatchDirectory(String filePath, {bool followLink = 
   }
 }
 
-bool _matchesBatchDirectory(String filePath, _BatchDirectoryIdentity expected, {bool followLink = false}) {
+bool _matchesDownloadEntry(String filePath, _DownloadIdentity expected, {bool followLink = false}) {
   try {
-    return _readBatchDirectory(filePath, followLink: followLink) == expected;
+    // A no-follow stat checks type and identity together. Opening a second
+    // directory descriptor here would only repeat the capture done at staging.
+    if (!followLink && expected.file != null && io.Platform.isMacOS) {
+      return DarwinFile.stamp(filePath, directory: expected.type == io.FileSystemEntityType.directory).id == expected.file;
+    }
+    return _readDownloadEntry(filePath, followLink: followLink) == expected;
   } on _RepairDiskFailure {
     return false;
   } on io.FileSystemException {
@@ -162,6 +174,10 @@ extension GalleryDownloadBatches on GalleryDownloadService {
     if (staging == null) {
       return operation;
     }
+    return _waitBeforeChangingPath(operation);
+  }
+
+  Future<T> _waitBeforeChangingPath<T>(Future<T> operation) async {
     final barrier = operation.then<void>((_) {}, onError: (Object _, StackTrace __) {});
     _batchDiskWrites.add(barrier);
     try {
@@ -428,96 +444,122 @@ class _GalleryBatchChanged implements Exception {
 
 class _GalleryRemovalStaging {
   final GalleryBatchDiskScope scope;
-  final String? temporaryParent;
-  io.Directory? _temporary;
-  _BatchDirectoryIdentity? _temporaryIdentity;
-  final _moves = <int, ({String taskId, String original, io.Directory staged, _BatchDirectoryIdentity identity})>{};
+  final _taskIds = <int, String>{};
+  final _DownloadRemovalStaging _files;
 
-  _GalleryRemovalStaging(this.scope, {this.temporaryParent});
+  _GalleryRemovalStaging(this.scope, {String? temporaryParent})
+      : _files = _DownloadRemovalStaging(temporaryParent ?? scope._root, () => scope._rootIsCurrent);
 
   void move(GalleryQueueEntry entry) {
     final gid = entry.gallery.gid;
     final confirmed = scope._directories[gid]!;
-    final original = confirmed.path;
-    if (!scope._rootIsCurrent || !_matchesBatchDirectory(original, confirmed.identity)) {
+    _taskIds[gid] = entry.taskId;
+    _files.move(confirmed.path, confirmed.identity);
+  }
+
+  void restore(Iterable<int> gids) => _files.restore(gids.map((gid) => scope._directories[gid]!.path));
+
+  Future<void> restoreAfterRollback(AppDb db) => _files.restoreAfterRollback(db, () async {
+        final entries = await _readBatchEntries(db, _taskIds.keys);
+        restore(_taskIds.keys.where((gid) => entries[gid]?.taskId == _taskIds[gid]));
+      });
+
+  Future<void> cleanup() => _files.cleanup();
+}
+
+/// Keep the original names free only while SQLite holds the writer lock.
+/// Cleanup after commit must never resolve one of those names again.
+class _DownloadRemovalStaging {
+  final String parent;
+  final bool Function() rootIsCurrent;
+  io.Directory? _temporary;
+  _DownloadIdentity? _temporaryIdentity;
+  final _moves = <String, ({io.FileSystemEntity staged, _DownloadIdentity identity})>{};
+
+  _DownloadRemovalStaging(this.parent, this.rootIsCurrent);
+
+  void move(String original, _DownloadIdentity expected, {bool file = false, String? stagingName}) {
+    if (!rootIsCurrent() || !_matchesDownloadEntry(original, expected)) {
       throw const _GalleryBatchChanged();
     }
-    final type = confirmed.identity.type;
-    if (type == io.FileSystemEntityType.notFound) {
+    if (expected.type == io.FileSystemEntityType.notFound) {
       return;
     }
-    if (type != io.FileSystemEntityType.directory) {
-      throw io.FileSystemException('Expected a gallery directory', original);
+    if (expected.type != (file ? io.FileSystemEntityType.file : io.FileSystemEntityType.directory)) {
+      throw io.FileSystemException('Unexpected download entry', original);
     }
-    _RepairDirectory? held;
+    int? held;
     try {
       if (io.Platform.isMacOS) {
-        held = _RepairDirectory.open(original);
-        if (held.id.file != confirmed.identity.file) {
+        final flags = file ? _Darwin.openPage : _Darwin.openDirectory;
+        held = using<int>((arena) => _repairPosix.open(original.toNativeUtf8(allocator: arena), flags));
+        if (held < 0 || _repairPosix.file(held, regular: file).id != expected.file) {
           throw const _GalleryBatchChanged();
         }
       }
-      // The private parent lives on the same volume. Restore only looks for
-      // metadata at the top level of each gallery directory.
-      final temporary = _temporary ??= io.Directory(temporaryParent ?? scope._root).createTempSync('.jhentai-delete-');
-      _temporaryIdentity ??= _readBatchDirectory(temporary.path);
-      final staged = io.Directory(original).renameSync(path.join(temporary.path, path.basename(original)));
-      _moves[gid] = (taskId: entry.taskId, original: original, staged: staged, identity: confirmed.identity);
-      final identity = _readBatchDirectory(staged.path);
-      _moves[gid] = (taskId: entry.taskId, original: original, staged: staged, identity: identity);
+      final temporary = _temporary ??= io.Directory(parent).createTempSync('.jhentai-delete-');
+      _temporaryIdentity ??= _readDownloadEntry(temporary.path);
+      if (!rootIsCurrent() || !_matchesDownloadEntry(temporary.path, _temporaryIdentity!)) {
+        throw const _GalleryBatchChanged();
+      }
+      final io.FileSystemEntity source = file ? io.File(original) : io.Directory(original);
+      final staged = source.renameSync(path.join(temporary.path, stagingName ?? path.basename(original)));
+      _moves[original] = (staged: staged, identity: expected);
+      final identity = _readDownloadEntry(staged.path);
+      _moves[original] = (staged: staged, identity: identity);
 
-      // On exFAT the inode can change when a rename moves a directory across
-      // parents. Compare the destination against the still-open directory.
-      final movedFile = held == null ? null : _repairPosix.file(held._fd).id;
-      if (!scope._rootIsCurrent || identity.type != io.FileSystemEntityType.directory || identity.file != movedFile) {
+      // On exFAT an inode can change on a move across parents.
+      final movedFile = held == null ? null : _repairPosix.file(held).id;
+      if (!rootIsCurrent() || identity.type != expected.type || identity.file != movedFile) {
         throw const _GalleryBatchChanged();
       }
     } on _RepairDiskFailure {
       throw const _GalleryBatchChanged();
     } finally {
-      held?.close();
+      if (held != null && held >= 0) {
+        _repairPosix.close(held);
+      }
     }
   }
 
-  void restore(Iterable<int> gids) {
-    for (final gid in gids) {
-      final move = _moves[gid];
+  void restore(Iterable<String> originals) {
+    for (final original in originals) {
+      final move = _moves[original];
       if (move == null) {
         continue;
       }
       try {
-        if (!scope._rootIsCurrent ||
-            !_matchesBatchDirectory(move.staged.path, move.identity) ||
-            io.FileSystemEntity.typeSync(move.original, followLinks: false) != io.FileSystemEntityType.notFound) {
-          throw io.FileSystemException('Gallery staging path or destination changed', move.original);
+        if (!rootIsCurrent() ||
+            !_matchesDownloadEntry(_temporary!.path, _temporaryIdentity!) ||
+            !_matchesDownloadEntry(move.staged.path, move.identity) ||
+            io.FileSystemEntity.typeSync(original, followLinks: false) != io.FileSystemEntityType.notFound) {
+          throw io.FileSystemException('Download staging path or destination changed', original);
         }
-        move.staged.renameSync(move.original);
-        _moves.remove(gid);
+        move.staged.renameSync(original);
+        _moves.remove(original);
       } on io.FileSystemException catch (e, st) {
-        log.error('Could not put back gallery directory at ${move.original}. Kept at ${move.staged.path}', e, st);
+        log.error('Could not put back download at $original. Kept at ${move.staged.path}', e, st);
       }
     }
   }
 
-  Future<void> restoreAfterRollback(AppDb db) async {
-    if (_moves.isNotEmpty) {
+  /// A deferred constraint or a full disk can still fail at COMMIT. Before
+  /// restoring, verify that the old task still owns the original names.
+  Future<void> restoreAfterRollback(AppDb db, Future<void> Function() restoreCurrent, {bool published = false}) async {
+    if (published || _moves.isNotEmpty) {
       try {
         await db.transaction(() async {
           await _reserveGalleryQueueWriter(db);
-          final entries = await _readBatchEntries(db, _moves.keys);
-          restore([
-            for (final gid in _moves.keys)
-              if (entries[gid]?.taskId == _moves[gid]!.taskId) gid
-          ]);
+          await restoreCurrent();
         });
       } catch (e, st) {
-        log.error('Could not restore gallery directories after rollback. Kept at ${_temporary?.path}', e, st);
+        log.error('Could not restore downloads after rollback. Kept at ${_temporary?.path}', e, st);
       }
     }
     if (_moves.isEmpty) {
       await cleanup();
     } else {
-      log.warning('Unrestored gallery directories preserved at ${_temporary?.path}');
+      log.warning('Unrestored downloads preserved at ${_temporary?.path}');
     }
   }
 
@@ -525,25 +567,25 @@ class _GalleryRemovalStaging {
     try {
       final temporary = _temporary;
       final identity = _temporaryIdentity;
-      if (temporary != null && identity != null && _matchesBatchDirectory(temporary.path, identity)) {
+      if (temporary != null && identity != null && rootIsCurrent() && _matchesDownloadEntry(temporary.path, identity)) {
         for (final move in _moves.values) {
-          if (_matchesBatchDirectory(move.staged.path, move.identity)) {
-            await _deleteStagedGalleryEntry(move.staged);
+          if (_matchesDownloadEntry(move.staged.path, move.identity)) {
+            await _deleteStagedDownload(move.staged);
           }
         }
         await temporary.delete();
       }
     } on io.FileSystemException catch (e, st) {
-      log.error('Could not clean staged gallery directories at ${_temporary?.path}', e, st);
+      log.error('Could not clean staged downloads at ${_temporary?.path}', e, st);
     }
   }
 }
 
-Future<void> _deleteStagedGalleryEntry(io.FileSystemEntity entry) async {
+Future<void> _deleteStagedDownload(io.FileSystemEntity entry) async {
   try {
     if (entry is io.Directory) {
       await for (final child in entry.list(followLinks: false)) {
-        await _deleteStagedGalleryEntry(child);
+        await _deleteStagedDownload(child);
       }
     }
     await entry.delete();

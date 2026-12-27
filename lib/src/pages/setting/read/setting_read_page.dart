@@ -3,271 +3,247 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:intl/intl.dart';
-import 'package:jhentai/src/config/ui_config.dart';
-import 'package:jhentai/src/extension/widget_extension.dart';
-import 'package:jhentai/src/pages/setting/keyboard_shortcuts/setting_keyboard_shortcuts_page.dart';
-import 'package:jhentai/src/pages/setting/read/tap_zone/setting_tap_zone_page.dart';
-import 'package:jhentai/src/setting/preference_setting.dart';
-import 'package:jhentai/src/setting/read_setting.dart';
-import 'package:jhentai/src/setting/style_setting.dart';
 
+import '../../../config/ui_config.dart';
+import '../../../extension/widget_extension.dart';
 import '../../../routes/routes.dart';
 import '../../../service/log.dart';
 import '../../../service/macos_reader_super_resolution.dart';
+import '../../../setting/preference_setting.dart';
+import '../../../setting/read_setting.dart';
+import '../../../setting/style_setting.dart';
 import '../../../utils/route_util.dart';
 import '../../../utils/text_input_formatter.dart';
 import '../../../utils/toast_util.dart';
 import '../../home_page.dart';
+import '../keyboard_shortcuts/setting_keyboard_shortcuts_page.dart';
+import '../setting_controls.dart';
 import 'reader_appearance_settings.dart';
+import 'tap_zone/setting_tap_zone_page.dart';
 
-class SettingReadPage extends StatelessWidget {
-  final TextEditingController imageRegionWidthRatioController = TextEditingController(text: readSetting.imageRegionWidthRatio.value.toString());
-  final TextEditingController portraitImageRegionWidthRatioController = TextEditingController(text: readSetting.portraitImageRegionWidthRatio.value.toString());
-  final TextEditingController landscapeImageRegionWidthRatioController =
-  TextEditingController(text: readSetting.landscapeImageRegionWidthRatio.value.toString());
-  final TextEditingController imageMaxKilobytesController = TextEditingController(text: readSetting.maxImageKilobyte.value.toString());
-
-  SettingReadPage({Key? key}) : super(key: key);
+class SettingReadPage extends StatefulWidget {
+  const SettingReadPage({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(centerTitle: true, title: Text('readSetting'.tr)),
-      body: Obx(
-            () =>
-            SafeArea(
-              child: ListView(
-                padding: const EdgeInsets.only(top: 16),
-                children: [
-                  if (GetPlatform.isMacOS) const ReaderAppearanceSettings(),
-                  if (GetPlatform.isMobile || GetPlatform.isWindows) _buildEnableImmersiveMode().center(),
-                  _buildKeepScreenAwake().center(),
-                  if (GetPlatform.isMobile) _buildEnableCustomReadBrightness().center(),
-                  if (GetPlatform.isMobile) _buildCustomReadBrightness().center(),
-                  _buildShowThumbnails().center(),
-                  _buildShowScrollBar().center(),
-                  _buildShowStatusInfo().center(),
-                  if (GetPlatform.isMobile) _buildEnablePageTurnByVolumeKeys().center(),
-                  _buildEnablePageTurnAnime().center(),
-                  _buildEnableDoubleTapToScaleUp().center(),
-                  if (readSetting.enableDoubleTapToScaleUp.value) _buildDoubleTapZoomFactor().center(),
-                  _buildEnableTapDragToScaleUp().center(),
-                  if (GetPlatform.isDesktop) _buildWheelZoomModifier().center(),
-                  if (GetPlatform.isMacOS)
-                    ListTile(
-                      title: Text('singlePageStartCorner'.tr),
-                      subtitle: DropdownButton<ReaderStartCorner>(
-                        isExpanded: true,
-                        value: readSetting.singlePageStartCorner.value,
-                        items: [
-                          for (final corner in ReaderStartCorner.values)
-                            DropdownMenuItem(value: corner, child: Text(corner.label.tr)),
-                        ],
-                        onChanged: (value) {
-                          if (value != null) {
-                            readSetting.saveSinglePageStartCorner(value);
-                          }
-                        },
-                      ),
-                    ).center(),
-                  if (GetPlatform.isMacOS)
-                    SwitchListTile(
-                      title: Text('holdToZoom'.tr),
-                      subtitle: Text('holdToZoomHint'.tr),
-                      value: readSetting.holdToZoom.value,
-                      onChanged: readSetting.saveHoldToZoom,
-                    ).center(),
-                  _buildEnableBottomMenu().center(),
-                  _buildEnableAutoSwitchGallery().center(),
-                  _buildTapZoneStyle(context).center(),
-                  if (MacosReaderSuperResolution.isSupported) ...[
-                    _buildAutoUpscaleReaderPages().center(),
-                    if (readSetting.autoUpscaleReaderPages.value) _buildReaderUpscaleWidthLimit().center(),
-                  ],
-                  _buildEnableImageMaxKilobytes().center(),
-                  if (readSetting.enableMaxImageKilobyte.isTrue) _buildImageMaxKilobytes(context).fadeIn(const Key('imageMaxKilobytes')).center(),
-                  if (GetPlatform.isDesktop) _buildUseThirdPartyViewer().center(),
-                  if (GetPlatform.isDesktop) _buildThirdPartyViewerPath().center(),
-                  if (GetPlatform.isDesktop) _buildKeyboardShortcuts(context).center(),
-                  if (GetPlatform.isMobile) _buildDeviceDirection().center(),
-                  if (GetPlatform.isMobile) _buildEnableOrientationSpecificReadDirection().center(),
-                  if (GetPlatform.isMobile && readSetting.enableOrientationSpecificReadDirection.isTrue)
-                    _buildPortraitReadDirection().fadeIn(const Key('portraitReadDirection')).center(),
-                  if (GetPlatform.isMobile && readSetting.enableOrientationSpecificReadDirection.isTrue)
-                    _buildLandscapeReadDirection().fadeIn(const Key('landscapeReadDirection')).center(),
-                  if (!GetPlatform.isMobile || readSetting.enableOrientationSpecificReadDirection.isFalse) _buildReadDirection().center(),
-                  _buildAutoDetectWebtoon().center(),
-                  if (GetPlatform.isMobile && readSetting.enableOrientationSpecificReadDirection.isTrue
-                      ? (readSetting.portraitReadDirection.value == ReadDirection.top2bottomList ||
-                      readSetting.landscapeReadDirection.value == ReadDirection.top2bottomList)
-                      : readSetting.readDirection.value == ReadDirection.top2bottomList)
-                    _buildNotchOptimization().center(),
-                  if (GetPlatform.isMobile && readSetting.enableOrientationSpecificReadDirection.isTrue) ...[
-                    if (readSetting.portraitReadDirection.value == ReadDirection.top2bottomList)
-                      _buildPortraitImageRegionWidthRatio(context).fadeIn(const Key('portraitImageRegionWidthRatio')).center(),
-                    if (readSetting.landscapeReadDirection.value == ReadDirection.top2bottomList)
-                      _buildLandscapeImageRegionWidthRatio(context).fadeIn(const Key('landscapeImageRegionWidthRatio')).center(),
-                  ],
-                  if (!GetPlatform.isMobile || readSetting.enableOrientationSpecificReadDirection.isFalse)
-                    if (readSetting.readDirection.value == ReadDirection.top2bottomList) _buildImageRegionWidthRatio(context).center(),
-                  if (readSetting.isInListReadDirection) _buildPreloadDistanceInOnlineMode(context).fadeIn(const Key('preloadDistanceInOnlineMode')).center(),
-                  if (readSetting.isInListReadDirection) _buildPreloadDistanceInLocalMode(context).fadeIn(const Key('preloadDistanceInLocalMode')).center(),
-                  if (!readSetting.isEveryInListReadDirection) _buildPreloadPageCount().fadeIn(const Key('preloadPageCount')).center(),
-                  if (!readSetting.isEveryInListReadDirection) _buildPreloadPageCountInLocalMode().fadeIn(const Key('preloadPageCountInLocalMode')).center(),
-                  if (GetPlatform.isMobile && readSetting.enableOrientationSpecificReadDirection.isTrue) ...[
-                    if (readSetting.portraitReadDirection.value == ReadDirection.left2rightDoubleColumn ||
-                        readSetting.portraitReadDirection.value == ReadDirection.right2leftDoubleColumn)
-                      _buildPortraitDisplayFirstPageAlone().fadeIn(const Key('portraitDisplayFirstPageAlone')).center(),
-                    if (readSetting.landscapeReadDirection.value == ReadDirection.left2rightDoubleColumn ||
-                        readSetting.landscapeReadDirection.value == ReadDirection.right2leftDoubleColumn)
-                      _buildLandscapeDisplayFirstPageAlone().fadeIn(const Key('landscapeDisplayFirstPageAlone')).center(),
-                  ],
-                  if (!GetPlatform.isMobile || readSetting.enableOrientationSpecificReadDirection.isFalse)
-                    if (readSetting.isInDoubleColumnReadDirection) _buildDisplayFirstPageAlone().fadeIn(const Key('displayFirstPageAloneGlobally')).center(),
-                  if (readSetting.isInListReadDirection) _buildAutoModeStyle().fadeIn(const Key('autoModeStyle')).center(),
-                  if (readSetting.isInListReadDirection) _buildTurnPageMode().fadeIn(const Key('turnPageMode')).center(),
-                  _buildImageSpace().center(),
-                ],
-              ).withListTileTheme(context),
-            ),
-      ),
-    );
+  State<SettingReadPage> createState() => _SettingReadPageState();
+}
+
+class _SettingReadPageState extends State<SettingReadPage> {
+  // Keep drafts while rows scroll out of view, change position or temporarily disappear.
+  final _inputs = <String, TextEditingController>{};
+
+  @override
+  void dispose() {
+    for (final controller in _inputs.values) {
+      controller.dispose();
+    }
+    super.dispose();
   }
 
-  Widget _buildEnableImmersiveMode() {
-    return SwitchListTile(
-      title: Text('enableImmersiveMode'.tr),
-      subtitle: GetPlatform.isMobile ? Text('enableImmersiveHint'.tr) : Text('enableImmersiveHint4Windows'.tr),
-      value: readSetting.enableImmersiveMode.value,
-      onChanged: readSetting.saveEnableImmersiveMode,
-    );
-  }
+  @override
+  Widget build(BuildContext context) => settingPage(context, 'readSetting', _tiles);
 
-  Widget _buildKeepScreenAwake() {
-    return SwitchListTile(
-      title: Text('keepScreenAwakeWhenReading'.tr),
-      value: readSetting.keepScreenAwakeWhenReading.value,
-      onChanged: readSetting.saveKeepScreenAwakeWhenReading,
-    );
-  }
-
-  Widget _buildEnableCustomReadBrightness() {
-    return SwitchListTile(
-      title: Text('enableCustomReadBrightness'.tr),
-      value: readSetting.enableCustomReadBrightness.value,
-      onChanged: readSetting.saveEnableCustomReadBrightness,
-    );
-  }
-
-  Widget _buildShowThumbnails() {
-    return SwitchListTile(
-      title: Text('showThumbnails'.tr),
-      value: readSetting.showThumbnails.value,
-      onChanged: readSetting.saveShowThumbnails,
-    );
-  }
-
-  Widget _buildShowScrollBar() {
-    return SwitchListTile(
-      title: Text('showScrollBar'.tr),
-      value: readSetting.showScrollBar.value,
-      onChanged: readSetting.saveShowScrollBar,
-    );
-  }
-
-  Widget _buildCustomReadBrightness() {
-    return Row(
-      children: [
-        const SizedBox(width: 16),
-        const Icon(Icons.brightness_6),
-        const SizedBox(width: 16),
-        Text(readSetting.customBrightness.value.toString()),
-        Expanded(
-          child: Slider(
-            value: readSetting.customBrightness.value.toDouble(),
-            onChanged: (double value) => readSetting.saveCustomBrightness(value.toInt()),
-            min: 0,
-            max: 100,
-          ),
-        ),
-        const SizedBox(width: 16),
+  List<Widget> _tiles() {
+    final settings = readSetting;
+    final mobile = GetPlatform.isMobile;
+    return [
+      if (GetPlatform.isMacOS) const ReaderAppearanceSettings(),
+      if (mobile || GetPlatform.isWindows)
+        settingSwitch('enableImmersiveMode', settings.enableImmersiveMode, settings.saveEnableImmersiveMode,
+            hint: mobile ? 'enableImmersiveHint'.tr : 'enableImmersiveHint4Windows'.tr),
+      settingSwitch('keepScreenAwakeWhenReading', settings.keepScreenAwakeWhenReading, settings.saveKeepScreenAwakeWhenReading),
+      if (mobile) ...[
+        settingSwitch('enableCustomReadBrightness', settings.enableCustomReadBrightness, settings.saveEnableCustomReadBrightness),
+        Obx(() => _brightness(settings)),
       ],
-    );
+      settingSwitch('showThumbnails', settings.showThumbnails, settings.saveShowThumbnails),
+      settingSwitch('showScrollBar', settings.showScrollBar, settings.saveShowScrollBar),
+      settingSwitch('showStatusInfo', settings.showStatusInfo, settings.saveShowStatusInfo),
+      if (mobile)
+        settingSwitch('enablePageTurnByVolumeKeys', settings.enablePageTurnByVolumeKeys, settings.saveEnablePageTurnByVolumeKeys,
+            hint: GetPlatform.isIOS ? 'enablePageTurnByVolumeKeysHint'.tr : null),
+      settingSwitch('enablePageTurnAnime', settings.enablePageTurnAnime, settings.saveEnablePageTurnAnime),
+      settingSwitch('enableDoubleTapToScaleUp', settings.enableDoubleTapToScaleUp, settings.saveEnableDoubleTapToScaleUp),
+      if (settings.enableDoubleTapToScaleUp.value) _zoomFactors(settings),
+      settingSwitch('enableTapDragToScaleUp', settings.enableTapDragToScaleUp, settings.saveEnableTapDragToScaleUp),
+      if (GetPlatform.isDesktop)
+        settingDropdown('wheelZoomModifier', settings.wheelZoomModifier.value, ReaderWheelZoomModifier.values, settings.saveWheelZoomModifier,
+            label: _modifierLabel, expanded: true),
+      if (GetPlatform.isMacOS) ...[
+        settingDropdown('singlePageStartCorner', settings.singlePageStartCorner.value, ReaderStartCorner.values, settings.saveSinglePageStartCorner,
+            label: (corner) => corner.label.tr, expanded: true),
+        settingSwitch('holdToZoom', settings.holdToZoom, settings.saveHoldToZoom, hint: 'holdToZoomHint'.tr),
+      ],
+      settingSwitch('enableBottomMenu', settings.enableBottomMenu, settings.saveEnableBottomMenu),
+      settingSwitch('enableAutoSwitchGallery', settings.enableAutoSwitchGallery, settings.saveEnableAutoSwitchGallery,
+          hint: 'enableAutoSwitchGalleryHint'.tr),
+      _subpage('tapZoneStyle', Routes.settingTapZoneStyle, const SettingTapZonePage()),
+      if (MacosReaderSuperResolution.isSupported) ...[
+        settingSwitch('autoUpscaleReaderPages', settings.autoUpscaleReaderPages, settings.saveAutoUpscaleReaderPages,
+            hint: 'autoUpscaleReaderHint'.trParams({'width': '${settings.readerUpscaleWidthLimit.value}'})),
+        if (settings.autoUpscaleReaderPages.value)
+          settingDropdown('readerUpscaleWidthLimit', settings.readerUpscaleWidthLimit.value, MacosReaderSuperResolution.widthLimits,
+              settings.saveReaderUpscaleWidthLimit, label: (width) => '$width px'),
+      ],
+      settingSwitch('enableImageMaxKilobytes', settings.enableMaxImageKilobyte, settings.saveEnableMaxImageKilobyte),
+      if (settings.enableMaxImageKilobyte.value)
+        _numberInput('imageMaxKilobytes', settings.maxImageKilobyte, settings.saveMaxImageKilobyte, kilobytes: true)
+            .fadeIn(const Key('imageMaxKilobytes')),
+      if (GetPlatform.isDesktop) ...[
+        settingSwitch('useThirdPartyViewer', settings.useThirdPartyViewer, settings.saveUseThirdPartyViewer),
+        _viewerPath(settings),
+        _subpage('keyboardShortcuts', Routes.settingKeyboardShortcuts, const SettingKeyboardShortcutsPage()),
+      ],
+      ..._directionTiles(settings),
+      settingDropdown(
+        'spaceBetweenImages',
+        settings.imageSpace.value,
+        [for (final space in ReadSetting.imageSpaces) if (space != 7 || settings.imageSpace.value == 7) space],
+        settings.saveImageSpace,
+      ),
+    ];
   }
 
-  Widget _buildImageSpace() {
-    return ListTile(
-      title: Text('spaceBetweenImages'.tr),
-      trailing: DropdownButton<int>(
-        value: readSetting.imageSpace.value,
-        elevation: 4,
-        onChanged: (int? newValue) {
-          readSetting.saveImageSpace(newValue!);
-        },
-        items: const [
-          DropdownMenuItem(
-            child: Text('0'),
-            value: 0,
+  List<Widget> _directionTiles(ReadSetting settings) {
+    final separate = settings.usesOrientationSpecificDirection;
+    final portrait = separate && settings.portraitReadDirection.value == ReadDirection.top2bottomList;
+    final landscape = separate && settings.landscapeReadDirection.value == ReadDirection.top2bottomList;
+    final global = !separate && settings.readDirection.value == ReadDirection.top2bottomList;
+    final list = settings.isInListReadDirection;
+    return [
+      if (GetPlatform.isMobile) ...[
+        settingDropdown('deviceOrientation', settings.deviceDirection.value, DeviceDirection.values, settings.saveDeviceDirection),
+        settingSwitch('enableOrientationSpecificReadDirection', settings.enableOrientationSpecificReadDirection,
+            settings.saveEnableOrientationSpecificReadDirection, hint: 'enableOrientationSpecificReadDirectionHint'.tr),
+      ],
+      if (separate) ...[
+        settingDropdown('portraitReadDirection', settings.portraitReadDirection.value, ReadDirection.values, settings.savePortraitReadDirection)
+            .fadeIn(const Key('portraitReadDirection')),
+        settingDropdown('landscapeReadDirection', settings.landscapeReadDirection.value, ReadDirection.values, settings.saveLandscapeReadDirection)
+            .fadeIn(const Key('landscapeReadDirection')),
+      ] else
+        settingDropdown('readDirection', settings.readDirection.value, ReadDirection.values, settings.saveReadDirection),
+      settingSwitch('autoDetectWebtoon', settings.autoDetectWebtoon, settings.saveAutoDetectWebtoon, hint: 'autoDetectWebtoonHint'.tr),
+      if (portrait || landscape || global)
+        ListTile(
+          title: Text('notchOptimization'.tr),
+          subtitle: Text('notchOptimizationHint'.tr),
+          trailing: Switch(value: settings.notchOptimization.value, onChanged: settings.saveNotchOptimization),
+        ),
+      if (portrait)
+        _numberInput('portraitImageRegionWidthRatio', settings.portraitImageRegionWidthRatio, settings.savePortraitImageRegionWidthRatio)
+            .fadeIn(const Key('portraitImageRegionWidthRatio')),
+      if (landscape)
+        _numberInput('landscapeImageRegionWidthRatio', settings.landscapeImageRegionWidthRatio, settings.saveLandscapeImageRegionWidthRatio)
+            .fadeIn(const Key('landscapeImageRegionWidthRatio')),
+      if (global) _numberInput('imageRegionWidthRatio', settings.imageRegionWidthRatio, settings.saveImageRegionWidthRatio),
+      if (list) ...[
+        _preload('preloadDistanceInOnlineMode', settings.preloadDistance, settings.savePreloadDistance, distance: true),
+        _preload('preloadDistanceInLocalMode', settings.preloadDistanceLocal, settings.savePreloadDistanceLocal, distance: true),
+      ],
+      if (!settings.isEveryInListReadDirection) ...[
+        _preload('preloadPageCount', settings.preloadPageCount, settings.savePreloadPageCount),
+        _preload('preloadPageCountInLocalMode', settings.preloadPageCountLocal, settings.savePreloadPageCountLocal),
+      ],
+      if (separate) ...[
+        if (ReadSetting.isDoubleColumnDirection(settings.portraitReadDirection.value))
+          settingSwitch('portraitDisplayFirstPageAlone', settings.portraitDisplayFirstPageAlone, settings.savePortraitDisplayFirstPageAlone)
+              .fadeIn(const Key('portraitDisplayFirstPageAlone')),
+        if (ReadSetting.isDoubleColumnDirection(settings.landscapeReadDirection.value))
+          settingSwitch('landscapeDisplayFirstPageAlone', settings.landscapeDisplayFirstPageAlone, settings.saveLandscapeDisplayFirstPageAlone)
+              .fadeIn(const Key('landscapeDisplayFirstPageAlone')),
+      ] else if (settings.isInDoubleColumnReadDirection)
+        settingSwitch('displayFirstPageAloneGlobally', settings.displayFirstPageAlone, settings.saveDisplayFirstPageAlone)
+            .fadeIn(const Key('displayFirstPageAloneGlobally')),
+      if (list) ...[
+        settingDropdown('autoModeStyle', settings.autoModeStyle.value, AutoModeStyle.values, settings.saveAutoModeStyle)
+            .fadeIn(const Key('autoModeStyle')),
+        settingDropdown('turnPageMode', settings.turnPageMode.value, TurnPageMode.values, settings.saveTurnPageMode, hint: 'turnPageModeHint'.tr)
+            .fadeIn(const Key('turnPageMode')),
+      ],
+    ];
+  }
+
+  Widget _preload(String title, RxInt field, ValueChanged<int> save, {bool distance = false}) {
+    return settingDropdown(
+      title,
+      field.value,
+      ReadSetting.preloadChoices,
+      save,
+      unit: distance ? Text('ScreenHeight'.tr, style: UIConfig.settingPageListTileTrailingTextStyle(context)) : null,
+    ).fadeIn(Key(title));
+  }
+
+  Widget _numberInput(String title, RxInt field, Future<void> Function(int) save, {bool kilobytes = false}) {
+    final controller = _inputs.putIfAbsent(title, () => TextEditingController(text: field.value.toString()));
+    final max = kilobytes ? ReadSetting.maxImageKilobyteLimit : 100;
+    Future<void> submit() async {
+      final next = int.tryParse(controller.text);
+      if (next == null || next < 1 || next > max) {
+        return;
+      }
+      try {
+        await save(next);
+        if (mounted) {
+          toast('saveSuccess'.tr);
+        }
+      } catch (error, stack) {
+        log.error('Failed to save $title', error, stack);
+        if (mounted) {
+          toast('saveFailed'.tr);
+        }
+      }
+    }
+
+    return settingControl(title, (context, stacked) {
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            width: kilobytes ? 72 : 50,
+            child: TextField(
+              controller: controller,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(isDense: true),
+              textAlign: TextAlign.center,
+              inputFormatters: [
+                FilteringTextInputFormatter.digitsOnly,
+                IntRangeTextInputFormatter(minValue: 1, maxValue: max),
+              ],
+              onSubmitted: kilobytes ? null : (_) => submit(),
+            ),
           ),
-          DropdownMenuItem(
-            child: Text('2'),
-            value: 2,
+          kilobytes ? Text('KB', style: UIConfig.settingPageListTileTrailingTextStyle(context)) : const Text('%'),
+          IconButton(
+            onPressed: submit,
+            icon: Icon(Icons.check, color: UIConfig.resumePauseButtonColor(context)),
           ),
-          DropdownMenuItem(
-            child: Text('4'),
-            value: 4,
-          ),
-          DropdownMenuItem(
-            child: Text('6'),
-            value: 6,
-          ),
-          DropdownMenuItem(
-            child: Text('8'),
-            value: 7,
-          ),
-          DropdownMenuItem(
-            child: Text('10'),
-            value: 10,
+        ],
+      );
+    });
+  }
+
+  Widget _brightness(ReadSetting settings) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Row(
+        children: [
+          const Icon(Icons.brightness_6),
+          const SizedBox(width: 16),
+          Text(settings.customBrightness.value.toString()),
+          Expanded(
+            child: Slider(
+              value: settings.customBrightness.value.toDouble(),
+              max: 100,
+              onChanged: (value) => settings.saveCustomBrightness(value.toInt()),
+            ),
           ),
         ],
       ),
-    ).marginOnly(right: 12);
-  }
-
-  Widget _buildShowStatusInfo() {
-    return SwitchListTile(
-      title: Text('showStatusInfo'.tr),
-      value: readSetting.showStatusInfo.value,
-      onChanged: readSetting.saveShowStatusInfo,
     );
   }
 
-  Widget _buildEnablePageTurnByVolumeKeys() {
-    return SwitchListTile(
-      title: Text('enablePageTurnByVolumeKeys'.tr),
-      subtitle: GetPlatform.isIOS ? Text('enablePageTurnByVolumeKeysHint'.tr) : null,
-      value: readSetting.enablePageTurnByVolumeKeys.value,
-      onChanged: readSetting.saveEnablePageTurnByVolumeKeys,
-    );
-  }
-
-  Widget _buildEnablePageTurnAnime() {
-    return SwitchListTile(
-      title: Text('enablePageTurnAnime'.tr),
-      value: readSetting.enablePageTurnAnime.value,
-      onChanged: readSetting.saveEnablePageTurnAnime,
-    );
-  }
-
-  Widget _buildEnableDoubleTapToScaleUp() {
-    return SwitchListTile(
-      title: Text('enableDoubleTapToScaleUp'.tr),
-      value: readSetting.enableDoubleTapToScaleUp.value,
-      onChanged: readSetting.saveEnableDoubleTapToScaleUp,
-    );
-  }
-
-  Widget _buildDoubleTapZoomFactor() {
+  Widget _zoomFactors(ReadSetting settings) {
     final number = NumberFormat.decimalPattern(Get.locale?.languageCode);
     return ListTile(
       title: Text('doubleTapZoomFactor'.tr),
@@ -281,10 +257,10 @@ class SettingReadPage extends StatelessWidget {
               for (final factor in ReadSetting.doubleTapZoomFactors)
                 ChoiceChip(
                   label: Text('${number.format(factor)}×'),
-                  selected: factor == readSetting.doubleTapZoomFactor.value,
+                  selected: factor == settings.doubleTapZoomFactor.value,
                   onSelected: (selected) {
                     if (selected) {
-                      readSetting.saveDoubleTapZoomFactor(factor);
+                      settings.saveDoubleTapZoomFactor(factor);
                     }
                   },
                 ),
@@ -295,586 +271,67 @@ class SettingReadPage extends StatelessWidget {
     );
   }
 
-  Widget _buildWheelZoomModifier() {
-    String keyLabel(ReaderWheelZoomModifier modifier) => switch (modifier) {
-      ReaderWheelZoomModifier.control => GetPlatform.isMacOS ? '⌃ Control' : 'Ctrl',
-      ReaderWheelZoomModifier.alt => GetPlatform.isMacOS ? '⌥ Option' : 'Alt',
-      ReaderWheelZoomModifier.shift => 'Shift',
-      ReaderWheelZoomModifier.meta => GetPlatform.isMacOS ? '⌘ Command' : (GetPlatform.isWindows ? 'Win' : 'Super'),
-      ReaderWheelZoomModifier.disabled => 'wheelZoomOff'.tr,
-    };
+  String _modifierLabel(ReaderWheelZoomModifier modifier) => switch (modifier) {
+        ReaderWheelZoomModifier.control => GetPlatform.isMacOS ? '⌃ Control' : 'Ctrl',
+        ReaderWheelZoomModifier.alt => GetPlatform.isMacOS ? '⌥ Option' : 'Alt',
+        ReaderWheelZoomModifier.shift => 'Shift',
+        ReaderWheelZoomModifier.meta => GetPlatform.isMacOS ? '⌘ Command' : (GetPlatform.isWindows ? 'Win' : 'Super'),
+        ReaderWheelZoomModifier.disabled => 'wheelZoomOff'.tr,
+      };
+
+  Widget _subpage(String title, String route, Widget page) {
     return ListTile(
-      title: Text('wheelZoomModifier'.tr),
-      subtitle: DropdownButton<ReaderWheelZoomModifier>(
-        isExpanded: true,
-        value: readSetting.wheelZoomModifier.value,
-        items: [
-          for (final modifier in ReaderWheelZoomModifier.values)
-            DropdownMenuItem(value: modifier, child: Text(keyLabel(modifier))),
-        ],
-        onChanged: (value) {
-          if (value != null) {
-            readSetting.saveWheelZoomModifier(value);
-          }
-        },
-      ),
-    );
-  }
-
-  Widget _buildEnableTapDragToScaleUp() {
-    return SwitchListTile(
-      title: Text('enableTapDragToScaleUp'.tr),
-      value: readSetting.enableTapDragToScaleUp.value,
-      onChanged: readSetting.saveEnableTapDragToScaleUp,
-    );
-  }
-
-  Widget _buildEnableBottomMenu() {
-    return SwitchListTile(
-      title: Text('enableBottomMenu'.tr),
-      value: readSetting.enableBottomMenu.value,
-      onChanged: readSetting.saveEnableBottomMenu,
-    );
-  }
-
-  Widget _buildEnableAutoSwitchGallery() {
-    return SwitchListTile(
-      title: Text('enableAutoSwitchGallery'.tr),
-      subtitle: Text('enableAutoSwitchGalleryHint'.tr),
-      value: readSetting.enableAutoSwitchGallery.value,
-      onChanged: readSetting.saveEnableAutoSwitchGallery,
-    );
-  }
-
-  Widget _buildTapZoneStyle(BuildContext context) {
-    return ListTile(
-      title: Text('tapZoneStyle'.tr),
-      subtitle: Text('tapZoneStyleHint'.tr),
+      title: Text(title.tr),
+      subtitle: Text('${title}Hint'.tr),
       trailing: const Icon(Icons.keyboard_arrow_right),
       onTap: () {
-        final rootNav = Navigator.of(context, rootNavigator: true);
-        final nearestNav = Navigator.of(context);
-        if (rootNav != nearestNav &&
-            nearestNav.widget.key != Get.keys[left] &&
-            nearestNav.widget.key != Get.keys[right] &&
-            nearestNav.widget.key != Get.keys[leftV2] &&
-            nearestNav.widget.key != Get.keys[rightV2]) {
-          nearestNav.push(
-            PageRouteBuilder(
-                pageBuilder: (context, animation, secondaryAnimation) => const SettingTapZonePage(),
-                transitionsBuilder: preferenceSetting.enableSwipeBackGesture.isTrue && styleSetting.isInMobileLayout
-                    ? (context, animation, secondaryAnimation, child) =>
-                    SlideTransition(
-                      position: Tween<Offset>(
-                        begin: const Offset(1, 0),
-                        end: Offset.zero,
-                      ).animate(CurvedAnimation(
-                        parent: animation,
-                        curve: Curves.easeInOut,
-                      )),
-                      child: child,
-                    )
-                    : (context, animation, secondaryAnimation, child) => FadeTransition(opacity: animation, child: child),
-                transitionDuration: UIConfig.defaultPageRouteTransitionDuration),
-          );
-        } else {
-          toRoute(Routes.settingTapZoneStyle);
+        final navigator = Navigator.of(context);
+        if (navigator == Navigator.of(context, rootNavigator: true) ||
+            [left, right, leftV2, rightV2].any((side) => navigator.widget.key == Get.keys[side])) {
+          toRoute(route);
+          return;
         }
+
+        // Stay inside the reader drawer's own navigator.
+        final slide = preferenceSetting.enableSwipeBackGesture.value && styleSetting.isInMobileLayout;
+        navigator.push(PageRouteBuilder<void>(
+          pageBuilder: (_, __, ___) => page,
+          transitionsBuilder: (_, animation, __, child) {
+            if (!slide) {
+              return FadeTransition(opacity: animation, child: child);
+            }
+            return SlideTransition(
+              position: Tween(begin: const Offset(1, 0), end: Offset.zero).animate(CurvedAnimation(parent: animation, curve: Curves.easeInOut)),
+              child: child,
+            );
+          },
+          transitionDuration: UIConfig.defaultPageRouteTransitionDuration,
+        ));
       },
     );
   }
 
-  Widget _buildAutoUpscaleReaderPages() {
-    return SwitchListTile(
-      title: Text('autoUpscaleReaderPages'.tr),
-      subtitle: Text('autoUpscaleReaderHint'.trParams({'width': '${readSetting.readerUpscaleWidthLimit.value}'})),
-      value: readSetting.autoUpscaleReaderPages.value,
-      onChanged: readSetting.saveAutoUpscaleReaderPages,
-    );
-  }
-
-  Widget _buildReaderUpscaleWidthLimit() {
-    return ListTile(
-      title: Text('readerUpscaleWidthLimit'.tr),
-      trailing: DropdownButton<int>(
-        value: readSetting.readerUpscaleWidthLimit.value,
-        items: MacosReaderSuperResolution.widthLimits.map((width) => DropdownMenuItem(value: width, child: Text('$width px'))).toList(),
-        onChanged: (value) {
-          if (value != null) {
-            readSetting.saveReaderUpscaleWidthLimit(value);
-          }
-        },
-      ),
-    );
-  }
-
-  Widget _buildEnableImageMaxKilobytes() {
-    return SwitchListTile(
-      title: Text('enableImageMaxKilobytes'.tr),
-      value: readSetting.enableMaxImageKilobyte.value,
-      onChanged: readSetting.saveEnableMaxImageKilobyte,
-    );
-  }
-
-  Widget _buildImageMaxKilobytes(BuildContext context) {
-    return ListTile(
-      title: Text('imageMaxKilobytes'.tr),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          SizedBox(
-            width: 50,
-            child: TextField(
-              controller: imageMaxKilobytesController,
-              decoration: const InputDecoration(isDense: true, labelStyle: TextStyle(fontSize: 12)),
-              textAlign: TextAlign.center,
-              inputFormatters: [FilteringTextInputFormatter.digitsOnly, IntRangeTextInputFormatter(minValue: 1)],
-            ),
-          ),
-          Text('KB', style: UIConfig.settingPageListTileTrailingTextStyle(context)),
-          IconButton(
-            onPressed: () {
-              int? value = int.tryParse(imageMaxKilobytesController.value.text);
-              if (value == null) {
-                return;
-              }
-              readSetting.saveMaxImageKilobyte(value);
-              toast('saveSuccess'.tr);
-            },
-            icon: Icon(Icons.check, color: UIConfig.resumePauseButtonColor(context)),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildDeviceDirection() {
-    return ListTile(
-      title: Text('deviceOrientation'.tr),
-      trailing: DropdownButton<DeviceDirection>(
-        value: readSetting.deviceDirection.value,
-        elevation: 4,
-        onChanged: (DeviceDirection? newValue) => readSetting.saveDeviceDirection(newValue!),
-        items: [
-          DropdownMenuItem(child: Text('followSystem'.tr), value: DeviceDirection.followSystem),
-          DropdownMenuItem(child: Text('landscape'.tr), value: DeviceDirection.landscape),
-          DropdownMenuItem(child: Text('portrait'.tr), value: DeviceDirection.portrait),
-        ],
-      ).marginOnly(right: 12),
-    );
-  }
-
-  Widget _buildEnableOrientationSpecificReadDirection() {
-    return SwitchListTile(
-      title: Text('enableOrientationSpecificReadDirection'.tr),
-      subtitle: Text('enableOrientationSpecificReadDirectionHint'.tr),
-      value: readSetting.enableOrientationSpecificReadDirection.value,
-      onChanged: readSetting.saveEnableOrientationSpecificReadDirection,
-    );
-  }
-
-  Widget _buildPortraitReadDirection() {
-    return ListTile(
-      title: Text('portraitReadDirection'.tr),
-      trailing: DropdownButton<ReadDirection>(
-        value: readSetting.portraitReadDirection.value,
-        elevation: 4,
-        onChanged: (ReadDirection? newValue) => readSetting.savePortraitReadDirection(newValue!),
-        items: ReadDirection.values.map((e) => DropdownMenuItem(child: Text(e.name.tr), value: e)).toList(),
-      ).marginOnly(right: 12),
-    );
-  }
-
-  Widget _buildLandscapeReadDirection() {
-    return ListTile(
-      title: Text('landscapeReadDirection'.tr),
-      trailing: DropdownButton<ReadDirection>(
-        value: readSetting.landscapeReadDirection.value,
-        elevation: 4,
-        onChanged: (ReadDirection? newValue) => readSetting.saveLandscapeReadDirection(newValue!),
-        items: ReadDirection.values.map((e) => DropdownMenuItem(child: Text(e.name.tr), value: e)).toList(),
-      ).marginOnly(right: 12),
-    );
-  }
-
-  Widget _buildAutoDetectWebtoon() {
-    return SwitchListTile(
-      title: Text('autoDetectWebtoon'.tr),
-      subtitle: Text('autoDetectWebtoonHint'.tr),
-      value: readSetting.autoDetectWebtoon.value,
-      onChanged: readSetting.saveAutoDetectWebtoon,
-    );
-  }
-
-  Widget _buildReadDirection() {
-    final value = readSetting.readDirection.value;
-    return LayoutBuilder(builder: (context, constraints) {
-      final narrow = constraints.maxWidth < 560;
-      final selector = DropdownButton<ReadDirection>(
-        value: value,
-        isExpanded: narrow,
-        elevation: 4,
-        onChanged: (ReadDirection? newValue) => readSetting.saveReadDirection(newValue!),
-        items: ReadDirection.values.map((e) => DropdownMenuItem(value: e, child: Text(e.name.tr, overflow: TextOverflow.ellipsis))).toList(),
-      );
-      return ListTile(
-        title: Text('readDirection'.tr),
-        subtitle: narrow ? selector : null,
-        trailing: narrow ? null : selector.marginOnly(right: 12),
-      );
-    });
-  }
-
-  Widget _buildNotchOptimization() {
-    return ListTile(
-      title: Text('notchOptimization'.tr),
-      subtitle: Text('notchOptimizationHint'.tr),
-      trailing: Switch(value: readSetting.notchOptimization.value, onChanged: readSetting.saveNotchOptimization),
-    );
-  }
-
-  Widget _buildImageRegionWidthRatio(BuildContext context) {
-    return ListTile(
-      title: Text('imageRegionWidthRatio'.tr),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          SizedBox(
-            width: 50,
-            child: TextField(
-              controller: imageRegionWidthRatioController,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(isDense: true, labelStyle: TextStyle(fontSize: 12)),
-              textAlign: TextAlign.center,
-              inputFormatters: [
-                FilteringTextInputFormatter.digitsOnly,
-                IntRangeTextInputFormatter(minValue: 1, maxValue: 100),
-              ],
-              onSubmitted: (_) {
-                _saveImageRegionWidthRatio();
-              },
-            ),
-          ),
-          const Text('%'),
-          IconButton(
-            onPressed: _saveImageRegionWidthRatio,
-            icon: Icon(Icons.check, color: UIConfig.resumePauseButtonColor(context)),
-          ),
-        ],
-      ),
-    ).marginOnly(right: 12);
-  }
-
-  void _saveImageRegionWidthRatio() {
-    int? value = int.tryParse(imageRegionWidthRatioController.value.text);
-    if (value == null) {
-      return;
-    }
-    readSetting.saveImageRegionWidthRatio(value);
-    toast('saveSuccess'.tr);
-  }
-
-  Widget _buildPortraitImageRegionWidthRatio(BuildContext context) {
-    return ListTile(
-      title: Text('portraitImageRegionWidthRatio'.tr),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          SizedBox(
-            width: 50,
-            child: TextField(
-              controller: portraitImageRegionWidthRatioController,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(isDense: true, labelStyle: TextStyle(fontSize: 12)),
-              textAlign: TextAlign.center,
-              inputFormatters: [
-                FilteringTextInputFormatter.digitsOnly,
-                IntRangeTextInputFormatter(minValue: 1, maxValue: 100),
-              ],
-              onSubmitted: (_) => _savePortraitImageRegionWidthRatio(),
-            ),
-          ),
-          const Text('%'),
-          IconButton(
-            onPressed: _savePortraitImageRegionWidthRatio,
-            icon: Icon(Icons.check, color: UIConfig.resumePauseButtonColor(context)),
-          ),
-        ],
-      ),
-    ).marginOnly(right: 12);
-  }
-
-  void _savePortraitImageRegionWidthRatio() {
-    int? value = int.tryParse(portraitImageRegionWidthRatioController.value.text);
-    if (value == null) {
-      return;
-    }
-    readSetting.savePortraitImageRegionWidthRatio(value);
-    toast('saveSuccess'.tr);
-  }
-
-  Widget _buildLandscapeImageRegionWidthRatio(BuildContext context) {
-    return ListTile(
-      title: Text('landscapeImageRegionWidthRatio'.tr),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          SizedBox(
-            width: 50,
-            child: TextField(
-              controller: landscapeImageRegionWidthRatioController,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(isDense: true, labelStyle: TextStyle(fontSize: 12)),
-              textAlign: TextAlign.center,
-              inputFormatters: [
-                FilteringTextInputFormatter.digitsOnly,
-                IntRangeTextInputFormatter(minValue: 1, maxValue: 100),
-              ],
-              onSubmitted: (_) => _saveLandscapeImageRegionWidthRatio(),
-            ),
-          ),
-          const Text('%'),
-          IconButton(
-            onPressed: _saveLandscapeImageRegionWidthRatio,
-            icon: Icon(Icons.check, color: UIConfig.resumePauseButtonColor(context)),
-          ),
-        ],
-      ),
-    ).marginOnly(right: 12);
-  }
-
-  void _saveLandscapeImageRegionWidthRatio() {
-    int? value = int.tryParse(landscapeImageRegionWidthRatioController.value.text);
-    if (value == null) {
-      return;
-    }
-    readSetting.saveLandscapeImageRegionWidthRatio(value);
-    toast('saveSuccess'.tr);
-  }
-
-  Widget _buildUseThirdPartyViewer() {
-    return SwitchListTile(
-      title: Text('useThirdPartyViewer'.tr),
-      value: readSetting.useThirdPartyViewer.value,
-      onChanged: readSetting.saveUseThirdPartyViewer,
-    );
-  }
-
-  Widget _buildThirdPartyViewerPath() {
+  Widget _viewerPath(ReadSetting settings) {
     return ListTile(
       title: Text('thirdPartyViewerPath'.tr),
-      subtitle: Text(readSetting.thirdPartyViewerPath.value ?? ''),
+      subtitle: Text(settings.thirdPartyViewerPath.value ?? ''),
       trailing: const Icon(Icons.keyboard_arrow_right),
       onTap: () async {
         FilePickerResult? result;
         try {
           result = await FilePicker.platform.pickFiles();
-        } on Exception catch (e) {
-          log.error('Pick 3-rd party viewer failed', e);
-          log.uploadError(e);
+        } on Exception catch (error) {
+          log.error('Pick 3-rd party viewer failed', error);
+          log.uploadError(error);
         }
-
-        if (result == null || result.files.single.path == null) {
+        if (result == null || result.files.length != 1) {
           return;
         }
-
-        readSetting.saveThirdPartyViewerPath(result.files.single.path!);
-      },
-    );
-  }
-
-  Widget _buildKeyboardShortcuts(BuildContext context) {
-    return ListTile(
-      title: Text('keyboardShortcuts'.tr),
-      subtitle: Text('keyboardShortcutsHint'.tr),
-      trailing: const Icon(Icons.keyboard_arrow_right),
-      onTap: () {
-        final rootNav = Navigator.of(context, rootNavigator: true);
-        final nearestNav = Navigator.of(context);
-        if (rootNav != nearestNav &&
-            nearestNav.widget.key != Get.keys[left] &&
-            nearestNav.widget.key != Get.keys[right] &&
-            nearestNav.widget.key != Get.keys[leftV2] &&
-            nearestNav.widget.key != Get.keys[rightV2]) {
-          nearestNav.push(
-            PageRouteBuilder(
-                pageBuilder: (context, animation, secondaryAnimation) => const SettingKeyboardShortcutsPage(),
-                transitionsBuilder: preferenceSetting.enableSwipeBackGesture.isTrue && styleSetting.isInMobileLayout
-                    ? (context, animation, secondaryAnimation, child) =>
-                    SlideTransition(
-                      position: Tween<Offset>(
-                        begin: const Offset(1, 0),
-                        end: Offset.zero,
-                      ).animate(CurvedAnimation(
-                        parent: animation,
-                        curve: Curves.easeInOut,
-                      )),
-                      child: child,
-                    )
-                    : (context, animation, secondaryAnimation, child) => FadeTransition(opacity: animation, child: child),
-                transitionDuration: UIConfig.defaultPageRouteTransitionDuration),
-          );
-        } else {
-          toRoute(Routes.settingKeyboardShortcuts);
+        final path = result.files.single.path;
+        if (path != null) {
+          settings.saveThirdPartyViewerPath(path);
         }
       },
-    );
-  }
-
-  Widget _buildPreloadDistanceInOnlineMode(BuildContext context) {
-    return ListTile(
-      title: Text('preloadDistanceInOnlineMode'.tr),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          DropdownButton<int>(
-            value: readSetting.preloadDistance.value,
-            elevation: 4,
-            onChanged: (int? newValue) {
-              readSetting.savePreloadDistance(newValue!);
-            },
-            items: const [
-              DropdownMenuItem(child: Text('0'), value: 0),
-              DropdownMenuItem(child: Text('1'), value: 1),
-              DropdownMenuItem(child: Text('2'), value: 2),
-              DropdownMenuItem(child: Text('3'), value: 3),
-              DropdownMenuItem(child: Text('5'), value: 5),
-              DropdownMenuItem(child: Text('8'), value: 8),
-              DropdownMenuItem(child: Text('10'), value: 10),
-            ],
-          ),
-          Text('ScreenHeight'.tr, style: UIConfig.settingPageListTileTrailingTextStyle(context)).marginSymmetric(horizontal: 12),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildPreloadDistanceInLocalMode(BuildContext context) {
-    return ListTile(
-      title: Text('preloadDistanceInLocalMode'.tr),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          DropdownButton<int>(
-            value: readSetting.preloadDistanceLocal.value,
-            elevation: 4,
-            onChanged: (int? newValue) {
-              readSetting.savePreloadDistanceLocal(newValue!);
-            },
-            items: const [
-              DropdownMenuItem(child: Text('0'), value: 0),
-              DropdownMenuItem(child: Text('1'), value: 1),
-              DropdownMenuItem(child: Text('2'), value: 2),
-              DropdownMenuItem(child: Text('3'), value: 3),
-              DropdownMenuItem(child: Text('5'), value: 5),
-              DropdownMenuItem(child: Text('8'), value: 8),
-              DropdownMenuItem(child: Text('10'), value: 10),
-            ],
-          ),
-          Text('ScreenHeight'.tr, style: UIConfig.settingPageListTileTrailingTextStyle(context)).marginSymmetric(horizontal: 12),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildPreloadPageCount() {
-    return ListTile(
-      title: Text('preloadPageCount'.tr),
-      trailing: DropdownButton<int>(
-        value: readSetting.preloadPageCount.value,
-        elevation: 4,
-        onChanged: (int? newValue) {
-          readSetting.savePreloadPageCount(newValue!);
-        },
-        items: const [
-          DropdownMenuItem(child: Text('0'), value: 0),
-          DropdownMenuItem(child: Text('1'), value: 1),
-          DropdownMenuItem(child: Text('2'), value: 2),
-          DropdownMenuItem(child: Text('3'), value: 3),
-          DropdownMenuItem(child: Text('5'), value: 5),
-          DropdownMenuItem(child: Text('8'), value: 8),
-          DropdownMenuItem(child: Text('10'), value: 10),
-        ],
-      ).marginOnly(right: 12),
-    );
-  }
-
-  Widget _buildPreloadPageCountInLocalMode() {
-    return ListTile(
-      title: Text('preloadPageCountInLocalMode'.tr),
-      trailing: DropdownButton<int>(
-        value: readSetting.preloadPageCountLocal.value,
-        elevation: 4,
-        onChanged: (int? newValue) {
-          readSetting.savePreloadPageCountLocal(newValue!);
-        },
-        items: const [
-          DropdownMenuItem(child: Text('0'), value: 0),
-          DropdownMenuItem(child: Text('1'), value: 1),
-          DropdownMenuItem(child: Text('2'), value: 2),
-          DropdownMenuItem(child: Text('3'), value: 3),
-          DropdownMenuItem(child: Text('5'), value: 5),
-          DropdownMenuItem(child: Text('8'), value: 8),
-          DropdownMenuItem(child: Text('10'), value: 10),
-        ],
-      ).marginOnly(right: 12),
-    );
-  }
-
-  Widget _buildDisplayFirstPageAlone() {
-    return SwitchListTile(
-      title: Text('displayFirstPageAloneGlobally'.tr),
-      value: readSetting.displayFirstPageAlone.value,
-      onChanged: readSetting.saveDisplayFirstPageAlone,
-    );
-  }
-
-  Widget _buildPortraitDisplayFirstPageAlone() {
-    return SwitchListTile(
-      title: Text('portraitDisplayFirstPageAlone'.tr),
-      value: readSetting.portraitDisplayFirstPageAlone.value,
-      onChanged: readSetting.savePortraitDisplayFirstPageAlone,
-    );
-  }
-
-  Widget _buildLandscapeDisplayFirstPageAlone() {
-    return SwitchListTile(
-      title: Text('landscapeDisplayFirstPageAlone'.tr),
-      value: readSetting.landscapeDisplayFirstPageAlone.value,
-      onChanged: readSetting.saveLandscapeDisplayFirstPageAlone,
-    );
-  }
-
-  Widget _buildAutoModeStyle() {
-    return ListTile(
-      title: Text('autoModeStyle'.tr),
-      trailing: DropdownButton<AutoModeStyle>(
-        value: readSetting.autoModeStyle.value,
-        elevation: 4,
-        alignment: AlignmentDirectional.centerEnd,
-        onChanged: (AutoModeStyle? newValue) => readSetting.saveAutoModeStyle(newValue!),
-        items: [
-          DropdownMenuItem(child: Text('scroll'.tr), value: AutoModeStyle.scroll),
-          DropdownMenuItem(child: Text('turnPage'.tr), value: AutoModeStyle.turnPage),
-        ],
-      ).marginOnly(right: 12),
-    );
-  }
-
-  Widget _buildTurnPageMode() {
-    return ListTile(
-      title: Text('turnPageMode'.tr),
-      subtitle: Text('turnPageModeHint'.tr),
-      trailing: DropdownButton<TurnPageMode>(
-        value: readSetting.turnPageMode.value,
-        elevation: 4,
-        onChanged: (TurnPageMode? newValue) => readSetting.saveTurnPageMode(newValue!),
-        items: [
-          DropdownMenuItem(child: Text('image'.tr), value: TurnPageMode.image),
-          DropdownMenuItem(child: Text('screen'.tr), value: TurnPageMode.screen),
-          DropdownMenuItem(child: Text('adaptive'.tr), value: TurnPageMode.adaptive),
-        ],
-      ).marginOnly(right: 12),
     );
   }
 }

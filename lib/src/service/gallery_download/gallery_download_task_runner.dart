@@ -183,7 +183,7 @@ class _GalleryDownloadTaskRunner {
           );
         },
         retryIf: _canRetryRequest,
-        onRetry: (e) => log.download('Failed to fetch image hashes, retry. Reason: ${(e as DioException).message}'),
+        onRetry: (e) => log.download('Failed to fetch image hashes, retry. Reason: ${(e as DioException).type}'),
         maxAttempts: _maxRetryTimes4FetchImageHashes,
       );
       if (!_runIsCurrent || !response.isSuccess) {
@@ -390,7 +390,7 @@ class _GalleryDownloadTaskRunner {
               );
             },
             retryIf: (e) => _canRetryPageRequest(attempt, e),
-            onRetry: (e) => log.download('Parse image hrefs failed, retry. Reason: ${(e as DioException).errorMsg}'),
+            onRetry: (e) => log.download('Parse image hrefs failed, retry. Reason: ${(e as DioException).type}'),
             maxAttempts: _maxRetryTimes,
           );
           return _isCurrent(attempt) ? info : null;
@@ -478,7 +478,7 @@ class _GalleryDownloadTaskRunner {
           );
         },
         retryIf: (e) => _canRetryPageRequest(attempt, e),
-        onRetry: (e) => log.download('Parse image URL failed, retry. Reason: ${(e as DioException).errorMsg}'),
+        onRetry: (e) => log.download('Parse image URL failed, retry. Reason: ${(e as DioException).type}'),
         maxAttempts: _maxRetryTimes,
       );
     } on _GalleryStageDeferred {
@@ -490,7 +490,7 @@ class _GalleryDownloadTaskRunner {
       attempt.refreshUrl = true;
       return _continueInBackground(attempt, _GalleryPageStage.url);
     } on EHParseException catch (e) {
-      if (_isCurrent(attempt)) {
+      if (e is! ImagePageParseException && _isCurrent(attempt)) {
         await _writeForCurrentRun(
           () => ehRequest.removeCacheByUrl(thumbnail.replacedMPVHref(serialNo + 1, galleryUrl: gallery.galleryUrl)),
           attempt: attempt,
@@ -527,7 +527,7 @@ class _GalleryDownloadTaskRunner {
       _service._publishImageChange(gallery, serialNo, _downloadRun);
       attempt.refreshUrl = false;
       attempt.reloadKey = null;
-      log.download('Parse image URL success, index: $serialNo, URL: $downloadUrl');
+      log.download('Parse image URL success, index: $serialNo');
       return _GalleryPageStage.transfer;
     });
   }
@@ -649,7 +649,7 @@ class _GalleryDownloadTaskRunner {
             if (!_isCurrent(attempt)) {
               throw CancelException();
             }
-            log.download('Download ${gallery.title} image: $serialNo failed, retry. Reason: ${(e as DioException).errorMsg}. URL: $downloadUrl');
+            log.download('Download ${gallery.title} image: $serialNo failed, retry. Reason: ${(e as DioException).type}');
             speed.resetProgress(serialNo);
           },
         );
@@ -659,7 +659,7 @@ class _GalleryDownloadTaskRunner {
         if (!_canRetryRequest(e) || !_isCurrent(attempt) || !staged.isInCurrentAlbum) {
           return null;
         }
-        log.download('Download ${gallery.title} image: $serialNo failed, try re-parse. Reason: ${e.errorMsg}. URL: $downloadUrl');
+        log.download('Download ${gallery.title} image: $serialNo failed, try re-parse. Reason: ${e.type}');
         return await _reParse(attempt, image);
       } on EHSiteException catch (e) {
         return staged.isInCurrentAlbum ? await _pause(attempt, pauseAll: e.shouldPauseAllDownloadTasks, message: e.message) : null;
@@ -672,7 +672,7 @@ class _GalleryDownloadTaskRunner {
       // transfers open for a later retry.
       if (response.statusCode == io.HttpStatus.partialContent || !staged.hasContents) {
         speed.resetProgress(serialNo);
-        log.download('Download ${gallery.title} image: $serialNo has no complete response. URL: $downloadUrl');
+        log.download('Download ${gallery.title} image: $serialNo has no complete response');
         return null;
       }
       final htmlResponse = response.headers[Headers.contentTypeHeader]?.any((type) => type.toLowerCase().startsWith('text/html')) ?? false;

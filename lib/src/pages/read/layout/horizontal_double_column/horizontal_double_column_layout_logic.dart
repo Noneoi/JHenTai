@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/cupertino.dart';
 import 'package:get/get.dart';
@@ -15,7 +16,14 @@ import 'horizontal_double_column_layout_state.dart';
 class HorizontalDoubleColumnLayoutLogic extends BaseLayoutLogic {
   HorizontalDoubleColumnLayoutState state = HorizontalDoubleColumnLayoutState();
 
-  Completer<void> initCompleter = Completer<void>();
+  Completer<void> get initCompleter => state.isSpreadPageCompleter;
+
+  // Reuse both directions of the index across reflows. The extra start marks the end of the final page.
+  late final _pageStarts = Uint32List(readPageState.readPageInfo.pageCount + 1);
+  late final _imagePages = Uint32List(readPageState.readPageInfo.pageCount);
+  bool? _indexedFirstAlone;
+  bool _canSaveFlags = true;
+
   int? _requestedImage;
   int? _reflowAnchor;
   ({int original, int page, Future<void> done})? _pageTurn;
@@ -24,27 +32,26 @@ class HorizontalDoubleColumnLayoutLogic extends BaseLayoutLogic {
   Future<void> onInit() async {
     super.onInit();
 
-    String? cacheString = await localConfigService.read(
-      configKey: ConfigEnum.isSpreadPage,
-      subConfigKey: readPageState.readPageInfo.readProgressRecordStorageKey,
-    );
+    final info = readPageState.readPageInfo;
+    String? cacheString;
+    try {
+      cacheString = await localConfigService.read(
+        configKey: ConfigEnum.isSpreadPage,
+        subConfigKey: info.readProgressRecordStorageKey,
+      );
+    } catch (_) {
+      // Keep discovering dimensions in memory without replacing a record we could not read.
+      _canSaveFlags = false;
+    }
     if (isClosed) {
-      state.isSpreadPageCompleter.complete();
-      initCompleter.complete();
       return;
     }
-    // A downloaded or unpacked copy of this gallery can have a different number of images.
-    final List<dynamic> cachedFlags = cacheString == null ? const [] : jsonDecode(cacheString);
-    state.isSpreadPage = List.generate(
-      readPageState.readPageInfo.pageCount,
-      (index) => index < cachedFlags.length && cachedFlags[index] == 1,
-    );
-    state.isSpreadPageCompleter.complete();
 
-    state.pageCount = computePageCount();
+    state.isSpreadPage = _decodeFlags(cacheString, info.pageCount);
+    _indexPages();
 
     state.pageController = PageController(
-      initialPage: computePageIndexOfImage(readPageState.readPageInfo.initialIndex),
+      initialPage: computePageIndexOfImage(info.initialIndex),
       onAttach: (_) {
         final original = _requestedImage ?? readPageState.readPageInfo.currentImageIndex;
         _setRequestedImage(original);
@@ -56,52 +63,62 @@ class HorizontalDoubleColumnLayoutLogic extends BaseLayoutLogic {
     initCompleter.complete();
   }
 
+  // A shorter or longer copy can share this key. Missing or malformed flags are rediscovered on decode.
+  List<bool> _decodeFlags(String? cacheString, int length) {
+    final flags = List<bool>.filled(length, false);
+    if (cacheString != null) {
+      try {
+        final cached = jsonDecode(cacheString);
+        if (cached is List) {
+          for (var i = 0; i < length && i < cached.length; i++) {
+            flags[i] = cached[i] == 1;
+          }
+        }
+      } on FormatException {
+        // Ignore an incomplete JSON record.
+      }
+    }
+    return flags;
+  }
+
   @override
   void onClose() {
     if (initCompleter.isCompleted) {
       state.pageController.dispose();
+    } else {
+      initCompleter.complete();
     }
     super.onClose();
   }
 
-  @override
-  void toLeft() {
-    if (readPageLogic.isInRight2LeftDirection) {
-      toNext();
-    } else {
-      toPrev();
-    }
-  }
+  bool get _active => !isClosed && !readPageLogic.isClosed;
+  bool get _attached => _active && initCompleter.isCompleted && state.pageController.hasClients;
+  double? get _currentPage => _attached ? state.pageController.page : null;
+
+  bool _canUseImage(int index) => _active && index >= 0 && index < readPageState.readPageInfo.pageCount;
 
   @override
-  void toRight() {
-    if (readPageLogic.isInRight2LeftDirection) {
-      toPrev();
-    } else {
-      toNext();
-    }
-  }
+  void toLeft() => _turnPage(readPageLogic.isInRight2LeftDirection);
 
   @override
-  void toPrev() {
-    int currentPage = state.pageController.page!.toInt();
-    if (currentPage <= 0) {
-      return readPageLogic.handleTurnPageBeyondBoundary(false);
-    }
-
-    int targetIndex = computeImagesInPageIndex(currentPage - 1).first;
-    toImageIndex(targetIndex);
-  }
+  void toRight() => _turnPage(!readPageLogic.isInRight2LeftDirection);
 
   @override
-  void toNext() {
-    int currentPage = state.pageController.page!.toInt();
-    if (currentPage >= state.pageCount - 1) {
-      return readPageLogic.handleTurnPageBeyondBoundary(true);
-    }
+  void toPrev() => _turnPage(false);
 
-    int targetIndex = computeImagesInPageIndex(currentPage + 1).first;
-    toImageIndex(targetIndex);
+  @override
+  void toNext() => _turnPage(true);
+
+  void _turnPage(bool next) {
+    final current = _currentPage?.toInt();
+    if (current == null || state.pageCount == 0) {
+      return;
+    }
+    final target = current + (next ? 1 : -1);
+    if (target < 0 || target >= state.pageCount) {
+      return readPageLogic.handleTurnPageBeyondBoundary(next);
+    }
+    toImageIndex(_pageStarts[target]);
   }
 
   void _setRequestedImage(int? imageIndex) {
@@ -110,25 +127,41 @@ class HorizontalDoubleColumnLayoutLogic extends BaseLayoutLogic {
     _pageTurn = null;
   }
 
+  int? _pageForRequest(int imageIndex) {
+    if (!_attached || _requestedImage != imageIndex) {
+      return null;
+    }
+    // A previous reflow can resume while this request waits for initialization.
+    _reflowAnchor = null;
+    return computePageIndexOfImage(imageIndex);
+  }
+
   @override
   Future<void> jump2ImageIndex(int imageIndex) async {
-    _setRequestedImage(imageIndex);
-    await state.isSpreadPageCompleter.future;
-    if (isClosed || _requestedImage != imageIndex || !state.pageController.hasClients) {
+    if (!_canUseImage(imageIndex)) {
       return;
     }
-    state.pageController.jumpToPage(computePageIndexOfImage(imageIndex));
+    _setRequestedImage(imageIndex);
+    await initCompleter.future;
+    final page = _pageForRequest(imageIndex);
+    if (page == null) {
+      return;
+    }
+    state.pageController.jumpToPage(page);
     super.jump2ImageIndex(imageIndex);
   }
 
   @override
   Future<void> scroll2ImageIndex(int imageIndex, [Duration? duration]) async {
-    _setRequestedImage(imageIndex);
-    await state.isSpreadPageCompleter.future;
-    if (isClosed || _requestedImage != imageIndex || !state.pageController.hasClients) {
+    if (!_canUseImage(imageIndex)) {
       return;
     }
-    final page = computePageIndexOfImage(imageIndex);
+    _setRequestedImage(imageIndex);
+    await initCompleter.future;
+    final page = _pageForRequest(imageIndex);
+    if (page == null) {
+      return;
+    }
     final done = state.pageController.animateToPage(
       page,
       duration: duration ?? const Duration(milliseconds: 200),
@@ -147,37 +180,24 @@ class HorizontalDoubleColumnLayoutLogic extends BaseLayoutLogic {
 
   @override
   Future<void> toggleDisplayFirstPageAlone() async {
-    await state.isSpreadPageCompleter.future;
-
-    if (!isClosed) {
-      _refreshPagination(_pageTurn?.original ?? readPageState.readPageInfo.currentImageIndex);
+    await initCompleter.future;
+    if (_active && _indexedFirstAlone != readPageState.displayFirstPageAlone) {
+      _refreshPagination(_originalInCurrentSpread());
     }
   }
 
   @override
   void enterAutoMode() {
-    _enterAutoModeByTurnPage();
-  }
-
-  void _enterAutoModeByTurnPage() {
     readPageLogic.toggleMenu();
 
     autoModeTimer = Timer.periodic(
       Duration(milliseconds: (readSetting.autoModeInterval.value * 1000).toInt()),
       (_) {
-        /// changed read direction
-        if (!readPageLogic.isInDoubleColumnReadDirection) {
+        if (!readPageLogic.isInDoubleColumnReadDirection || state.pageCount == 0 || _currentPage?.toInt() == state.pageCount - 1) {
           Get.engine.addPostFrameCallback((_) {
-            readPageLogic.closeAutoMode();
-          });
-          autoModeTimer?.cancel();
-          return;
-        }
-
-        /// stop when at last
-        if (state.pageController.page!.toInt() == state.pageCount - 1) {
-          Get.engine.addPostFrameCallback((_) {
-            readPageLogic.closeAutoMode();
+            if (_active) {
+              readPageLogic.closeAutoMode();
+            }
           });
           autoModeTimer?.cancel();
           return;
@@ -200,32 +220,40 @@ class HorizontalDoubleColumnLayoutLogic extends BaseLayoutLogic {
   Size getImageLayoutLimit(Size originalSize) {
     // Cropping the content must never move the original into a different spread.
     return Size(
-      originalSize.width > originalSize.height ? readPageState.displayRegionSize.width : (readPageState.displayRegionSize.width - readSetting.imageSpace.value) / 2,
+      originalSize.width > originalSize.height
+          ? readPageState.displayRegionSize.width
+          : (readPageState.displayRegionSize.width - readSetting.imageSpace.value) / 2,
       readPageState.displayRegionSize.height,
     );
   }
 
-  Future<void> updateSpreadPage(int imageIndex) async {
-    await state.isSpreadPageCompleter.future;
-    if (isClosed || readPageLogic.isClosed) {
+  Future<void> updateSpreadPage(int imageIndex, {bool isSpread = true}) async {
+    await initCompleter.future;
+    if (!_canUseImage(imageIndex)) {
       return;
     }
 
-    /// has recognized from cache
-    if (state.isSpreadPage[imageIndex]) {
+    if (state.isSpreadPage[imageIndex] == isSpread) {
       galleryDownloadService.updateSafely(['${galleryDownloadService.downloadImageId}::${readPageState.readPageInfo.gid}::$imageIndex']);
       return;
     }
 
     final anchor = _originalInCurrentSpread();
-    state.isSpreadPage[imageIndex] = true;
-    _refreshPagination(anchor);
+    state.isSpreadPage[imageIndex] = isSpread;
+    _refreshPagination(anchor, changedImage: imageIndex);
 
-    await localConfigService.write(
-      configKey: ConfigEnum.isSpreadPage,
-      subConfigKey: readPageState.readPageInfo.readProgressRecordStorageKey,
-      value: jsonEncode(state.isSpreadPage.map((e) => e ? 1 : 0).toList()),
-    );
+    if (_canSaveFlags) {
+      try {
+        await localConfigService.write(
+          configKey: ConfigEnum.isSpreadPage,
+          subConfigKey: readPageState.readPageInfo.readProgressRecordStorageKey,
+          value: jsonEncode([for (final wide in state.isSpreadPage) wide ? 1 : 0]),
+        );
+      } catch (_) {
+        // A failed cache write must not interrupt the image-size callback.
+        _canSaveFlags = false;
+      }
+    }
   }
 
   int _originalInCurrentSpread() {
@@ -234,7 +262,7 @@ class HorizontalDoubleColumnLayoutLogic extends BaseLayoutLogic {
       return turn.original;
     }
     final current = readPageState.readPageInfo.currentImageIndex;
-    final page = state.pageController.hasClients ? state.pageController.page?.round() : null;
+    final page = _currentPage?.round();
     if (page == null) {
       return current;
     }
@@ -248,10 +276,10 @@ class HorizontalDoubleColumnLayoutLogic extends BaseLayoutLogic {
     return originals.isEmpty || originals.contains(current) ? current : originals.first;
   }
 
-  void _refreshPagination(int anchor) {
-    state.pageCount = computePageCount();
+  void _refreshPagination(int anchor, {int? changedImage}) {
+    _indexPages(changedImage: changedImage);
     updateSafely([BaseLayoutLogic.pageId]);
-    if (_reflowAnchor != null || !state.pageController.hasClients) {
+    if (_reflowAnchor != null || !_attached || state.pageCount == 0) {
       return;
     }
     // The controller can still be crossing an earlier spread when the image
@@ -264,7 +292,7 @@ class HorizontalDoubleColumnLayoutLogic extends BaseLayoutLogic {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final original = _reflowAnchor;
       _reflowAnchor = null;
-      if (original == null || isClosed || !state.pageController.hasClients) {
+      if (original == null || !_attached) {
         return;
       }
       final page = computePageIndexOfImage(original);
@@ -274,129 +302,57 @@ class HorizontalDoubleColumnLayoutLogic extends BaseLayoutLogic {
     });
   }
 
-  int computePageCount() {
-    return computePageIndexOfImage(state.isSpreadPage.length - 1) + 1;
+  void _indexPages({int? changedImage}) {
+    final wide = state.isSpreadPage;
+    final firstAlone = readPageState.displayFirstPageAlone;
+    var page = 0;
+    if (changedImage != null && firstAlone == _indexedFirstAlone) {
+      // A formerly wide image can now pair with the preceding page's last original.
+      page = _imagePages[changedImage];
+      if (page > 0) {
+        page--;
+      }
+    }
+
+    var image = _pageStarts[page];
+    while (image < wide.length) {
+      // The first-page rule restarts after every landscape original.
+      final alone = firstAlone && (image == 0 || wide[image - 1]);
+      final pair = !alone && !wide[image] && image + 1 < wide.length && !wide[image + 1];
+      _pageStarts[page] = image;
+      _imagePages[image++] = page;
+      if (pair) {
+        _imagePages[image++] = page;
+      }
+      page++;
+    }
+    _pageStarts[page] = image;
+    state.pageCount = page;
+    _indexedFirstAlone = firstAlone;
   }
 
-  /// provide a page index, compute which images we should display in this page
+  int computePageCount() {
+    // This controller survives a switch to another layout, which may receive the setting change.
+    if (_indexedFirstAlone != readPageState.displayFirstPageAlone) {
+      _indexPages();
+    }
+    return state.pageCount;
+  }
+
   List<int> computeImagesInPageIndex(int pageIndex) {
     if (pageIndex < 0 || pageIndex >= state.pageCount) {
       return [];
     }
-
-    int currentImageIndex = 0;
-    int currentPageIndex = 0;
-    bool hasLeftColumn = false;
-
-    /// Extends displayFirstPageAlone to apply after each spread, not just the cover.
-    bool nextIsAlone = readPageState.displayFirstPageAlone;
-
-    while (currentPageIndex < pageIndex) {
-      bool isSpreadPage = state.isSpreadPage[currentImageIndex];
-
-      if (isSpreadPage && !hasLeftColumn) {
-        currentImageIndex++;
-        currentPageIndex++;
-        nextIsAlone = readPageState.displayFirstPageAlone;
-        continue;
-      }
-
-      if (isSpreadPage && hasLeftColumn) {
-        currentImageIndex++;
-        currentPageIndex += 2;
-        hasLeftColumn = false;
-        nextIsAlone = readPageState.displayFirstPageAlone;
-        continue;
-      }
-
-      if (nextIsAlone && !hasLeftColumn) {
-        currentImageIndex++;
-        currentPageIndex++;
-        nextIsAlone = false;
-        continue;
-      }
-
-      if (hasLeftColumn) {
-        currentImageIndex++;
-        currentPageIndex++;
-        hasLeftColumn = false;
-        continue;
-      }
-
-      currentImageIndex++;
-      hasLeftColumn = true;
-    }
-
-    if (currentPageIndex > pageIndex) {
-      return [currentImageIndex - 1];
-    }
-
-    if (state.isSpreadPage[currentImageIndex]) {
-      return [currentImageIndex];
-    }
-
-    if (currentImageIndex == state.isSpreadPage.length - 1) {
-      return [currentImageIndex];
-    }
-
-    if (state.isSpreadPage[currentImageIndex + 1]) {
-      return [currentImageIndex];
-    }
-
-    if (nextIsAlone && !hasLeftColumn) {
-      return [currentImageIndex];
-    }
-
-    return [currentImageIndex, currentImageIndex + 1];
+    final first = _pageStarts[pageIndex];
+    // The RTL view reverses its copy in place.
+    return _pageStarts[pageIndex + 1] == first + 1 ? [first] : [first, first + 1];
   }
 
-  /// provide a image index, compute we should display this image in which page
+  // Resume positions can outlive the last image of a shorter copy.
   int computePageIndexOfImage(int imageIndex) {
-    int currentImageIndex = 0;
-    int pageIndex = 0;
-    bool hasLeftColumn = false;
-    bool nextIsAlone = readPageState.displayFirstPageAlone;
-
-    while (currentImageIndex < imageIndex) {
-      bool isSpreadPage = state.isSpreadPage[currentImageIndex];
-
-      if (isSpreadPage && !hasLeftColumn) {
-        currentImageIndex++;
-        pageIndex++;
-        nextIsAlone = readPageState.displayFirstPageAlone;
-        continue;
-      }
-
-      if (isSpreadPage && hasLeftColumn) {
-        currentImageIndex++;
-        pageIndex += 2;
-        hasLeftColumn = false;
-        nextIsAlone = readPageState.displayFirstPageAlone;
-        continue;
-      }
-
-      if (nextIsAlone && !hasLeftColumn) {
-        currentImageIndex++;
-        pageIndex++;
-        nextIsAlone = false;
-        continue;
-      }
-
-      if (hasLeftColumn) {
-        currentImageIndex++;
-        pageIndex++;
-        hasLeftColumn = false;
-        continue;
-      }
-
-      currentImageIndex++;
-      hasLeftColumn = true;
+    if (state.pageCount == 0) {
+      return 0;
     }
-
-    if (state.isSpreadPage[imageIndex] && hasLeftColumn) {
-      return pageIndex + 1;
-    }
-
-    return pageIndex;
+    return _imagePages[imageIndex.clamp(0, _imagePages.length - 1)];
   }
 }

@@ -24,6 +24,18 @@ void main() {
     expect(setting.preferredGalleryGroups, isEmpty);
   });
 
+  test('extra scan paths serialize in order as a plain JSON list', () {
+    final setting = DownloadSetting()
+      ..downloadPath = 'download'.obs
+      ..extraGalleryScanPath = ['fixture/b', 'fixture/图 1'].obs
+      ..singleImageSavePath = 'save'.obs;
+
+    final stored = setting.toConfigString();
+    setting.extraGalleryScanPath.add('fixture/new');
+    expect(jsonDecode(stored)['extraGalleryScanPath'], ['fixture/b', 'fixture/图 1']);
+    expect(jsonDecode(setting.toConfigString())['extraGalleryScanPath'], ['fixture/b', 'fixture/图 1', 'fixture/new']);
+  });
+
   test('the gallery limit accepts positive integers and old configs use the existing policy', () {
     final setting = DownloadSetting()
       ..downloadPath = 'download'.obs

@@ -40,7 +40,9 @@ class _RanklistScanStatusState extends State<RanklistScanStatus> {
   Widget build(BuildContext context) {
     final logic = widget.logic;
     final state = logic.state;
-    final cooldown = _secondsUntil(logic.ranklistCooldownUntil);
+    final site = logic.ranklistSiteDeadline;
+    final cooldown = _secondsUntil(site ?? logic.ranklistCooldownUntil);
+    final local = cooldown > 0 && site == null;
     final wait = _secondsUntil(state.ranklistRequestReadyAt);
     // Only this strip ticks. A deadline never issues another request.
     if (TickerMode.valuesOf(context).enabled && (cooldown > 0 || wait > 0)) {
@@ -71,7 +73,7 @@ class _RanklistScanStatusState extends State<RanklistScanStatus> {
     final message = [
       if (filtering) 'rankProgress'.trParams({'pages': pages, 'matches': state.visibleGalleries.length.toString()}),
       if (cooldown > 0)
-        'rankCooldown'.trParams({'seconds': '$cooldown'})
+        (local ? 'rankSavedCooldown' : 'rankCooldown').trParams({'seconds': '$cooldown'})
       else if (waiting)
         wait > 0 ? 'rankRequestIn'.trParams({'seconds': '$wait'}) : 'rankRequestQueued'.tr
       else if (filtering)
@@ -94,6 +96,11 @@ class _RanklistScanStatusState extends State<RanklistScanStatus> {
                 if (filtering && (scanning || status == RanklistFilterStatus.filling))
                   TextButton(onPressed: () => logic.stopRanklistScan(widget.owner), child: Text('rankStopScan'.tr)),
                 Text(message, style: Theme.of(context).textTheme.bodySmall),
+                if (local)
+                  TextButton(
+                    onPressed: busy || waiting || !logic.canRecheckRanklist ? null : () => logic.recheckRanklist(widget.owner),
+                    child: Text('rankRecheck'.tr),
+                  ),
                 if (filtering && !complete && !scanning)
                   TextButton(onPressed: busy || cooldown > 0 ? null : () => logic.startFullRanklistScan(widget.owner), child: Text('rankCheckAll'.tr)),
               ],

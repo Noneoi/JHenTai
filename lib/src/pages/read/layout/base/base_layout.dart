@@ -323,52 +323,41 @@ abstract class BaseLayout extends StatelessWidget {
 
   /// local mode: wait for download service to parse and download
   Widget buildItemInLocalMode(BuildContext context, int index) {
-    return GetBuilder<GalleryDownloadService>(
-      id: '${galleryDownloadService.downloadImageId}::${readPageState.readPageInfo.gid}::$index',
-      builder: (_) {
-        if (readPageState.readPageInfo.mode == ReadMode.downloaded &&
-            (readPageState.currentDownload == null || readPageState.images[index]?.downloadStatus != DownloadStatus.downloaded)) {
-          return SizedBox.fromSize(
-            size: logic.getPlaceHolderSize(index),
-            child: DownloadPagePlaceholder(reader: readPageState, index: index),
-          );
-        }
+    final page = readPageState.readPageInfo;
+    if (index < 0 || index >= page.pageCount || index >= readPageState.imageContainerSizes.length) {
+      return const SizedBox.shrink();
+    }
 
-        if (logic.readPageState.useSuperResolution) {
-          return _buildLocalSuperResolutionImage(context, index);
-        }
-
-        return _buildLocalImage(context, index);
-      },
-    );
-  }
-
-  Widget _buildLocalSuperResolutionImage(BuildContext context, int index) {
-    return GetBuilder<SuperResolutionService>(
-      id: '${SuperResolutionService.superResolutionImageId}::${readPageState.readPageInfo.gid!}::$index',
-      builder: (_) {
-        int gid = readPageState.readPageInfo.gid!;
-        SuperResolutionType type = readPageState.readPageInfo.mode == ReadMode.downloaded ? SuperResolutionType.gallery : SuperResolutionType.archive;
-        if (superResolutionService.get(gid, type)?.imageStatuses[index] != SuperResolutionStatus.success) {
-          return _buildLocalImage(context, index);
-        }
-
-        final enhanced = readPageState.images[index]!.copyWith(
-          path: superResolutionService.computeImageOutputRelativePath(readPageState.images[index]!.path!),
+    Widget buildImage([SuperResolutionService? service]) {
+      final downloaded = page.mode == ReadMode.downloaded;
+      final images = downloaded ? readPageState.currentDownload?.images : readPageState.images;
+      final source = images?.elementAtOrNull(index);
+      final path = source?.path;
+      if (source == null || path == null || path.trim().isEmpty || (downloaded && source.downloadStatus != DownloadStatus.downloaded)) {
+        return SizedBox.fromSize(
+          size: logic.getPlaceHolderSize(index),
+          child: DownloadPagePlaceholder(reader: readPageState, index: index),
         );
-        return _imageMenu(context, index, _buildPageImage(context, index, enhanced));
-      },
+      }
+
+      final enhanced = service != null && readPageLogic.superResolutionStatuses(service)?.elementAtOrNull(index) == SuperResolutionStatus.success
+          ? source.copyWith(path: service.computeImageOutputRelativePath(path))
+          : null;
+      return _imageMenu(context, index, _buildPageImage(context, index, source, enhanced: enhanced));
+    }
+
+    final gid = page.gid;
+    return GetBuilder<GalleryDownloadService>(
+      id: '${galleryDownloadService.downloadImageId}::$gid::$index',
+      builder: (_) => readPageState.useSuperResolution && gid != null && gid > 0
+          ? GetBuilder<SuperResolutionService>(id: '${SuperResolutionService.superResolutionImageId}::$gid::$index', builder: buildImage)
+          : buildImage(),
     );
   }
 
-  Widget _buildLocalImage(BuildContext context, int index) {
-    return _imageMenu(context, index, _buildPageImage(context, index, readPageState.images[index]!));
-  }
-
-  Widget _buildPageImage(BuildContext context, int index, GalleryImage image, {OnlineReaderImageLoad? load}) {
-    final source = readPageState.images[index]!;
+  Widget _buildPageImage(BuildContext context, int index, GalleryImage source, {OnlineReaderImageLoad? load, GalleryImage? enhanced}) {
     final fitted = readPageState.imageContainerSizes[index];
-    Widget build(ReaderMarginCrop? crop, void Function(Object?, Size)? decoded) {
+    Widget build(ReaderMarginCrop? crop, void Function(Object?, Size)? decoded, {bool fallback = false}) {
       final Size container;
       if (crop == null || fitted == null) {
         container = fitted ?? logic.getPlaceHolderSize(index);
@@ -378,7 +367,7 @@ abstract class BaseLayout extends StatelessWidget {
       }
       return EHImage(
         onlineReaderLoad: load,
-        galleryImage: image,
+        galleryImage: fallback ? source : enhanced ?? source,
         readerCrop: crop == null ? null : (bounds: crop.bounds, streamKey: crop.streamKey),
         containerWidth: container.width,
         containerHeight: container.height,
@@ -387,7 +376,12 @@ abstract class BaseLayout extends StatelessWidget {
         pausedWidgetBuilder: load == null ? () => _localFileStatus(context, index, paused: true) : null,
         downloadingWidgetBuilder: load == null ? () => _localFileStatus(context, index, paused: false) : null,
         loadingWidgetBuilder: load == null ? () => _loadingWidgetBuilder(context, index) : null,
-        failedWidgetBuilder: (state) => load == null ? _failedWidgetBuilderForLocalMode(context, index, state) : _failedWidgetBuilder(context, index, state),
+        failedWidgetBuilder: (state) {
+          if (enhanced != null && !fallback) {
+            return build(crop, decoded, fallback: true);
+          }
+          return load == null ? _failedWidgetBuilderForLocalMode(context, index, state) : _failedWidgetBuilder(context, index, state);
+        },
         completedWidgetBuilder: (state) {
           final pixels = state.extendedImageInfo?.image;
           if (decoded != null && pixels != null) {

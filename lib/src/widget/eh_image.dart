@@ -43,7 +43,14 @@ class EHImage extends StatefulWidget {
   final bool clearMemoryCacheWhenDispose;
   final List<BoxShadow>? shadows;
   final bool forceFadeIn;
+  /// An enclosing transition can reveal cached file previews itself and
+  /// provide a shorter fade for files that finish loading during the transition.
+  final Duration? filePreviewFadeDuration;
+  final Object? filePreviewRevision;
   final int? maxBytes;
+
+  /// Only affects asynchronous network images without a Hero or forced fade.
+  final Duration? asyncFadeInDuration;
 
   final LoadingProgressWidgetBuilder? loadingProgressWidgetBuilder;
   final FailedWidgetBuilder? failedWidgetBuilder;
@@ -78,6 +85,9 @@ class EHImage extends StatefulWidget {
     this.clearMemoryCacheWhenDispose = false,
     this.shadows,
     this.forceFadeIn = false,
+    this.asyncFadeInDuration,
+    this.filePreviewFadeDuration,
+    this.filePreviewRevision,
     this.maxBytes,
     this.disableAnimation = false,
     this.animateOnlyWhenVisible = false,
@@ -106,6 +116,9 @@ class EHImage extends StatefulWidget {
     this.clearMemoryCacheWhenDispose = false,
     this.shadows,
     this.forceFadeIn = false,
+    this.asyncFadeInDuration,
+    this.filePreviewFadeDuration,
+    this.filePreviewRevision,
     this.maxBytes,
     this.disableAnimation = false,
     this.animateOnlyWhenVisible = false,
@@ -133,6 +146,7 @@ class _EHImageState extends State<EHImage> {
   late final EHImageAnimationGate _gate = EHImageAnimationGateRegistry.gateFor(_imageKey);
 
   String get _imageKey => widget.galleryImage.path ?? widget.galleryImage.url;
+  bool get _hasHero => widget.heroTag != null && styleSetting.isInMobileLayout;
 
   @override
   void initState() {
@@ -192,7 +206,7 @@ class _EHImageState extends State<EHImage> {
             ? buildNetworkImage(context)
             : buildFileImage(context);
 
-    if (widget.heroTag != null && styleSetting.isInMobileLayout) {
+    if (_hasHero) {
       child = Hero(tag: widget.heroTag!, child: child);
     }
 
@@ -275,7 +289,14 @@ class _EHImageState extends State<EHImage> {
               ),
             );
 
-            return widget.forceFadeIn || !state.wasSynchronouslyLoaded ? child.fadeIn() : child;
+            if (widget.forceFadeIn) {
+              return child.fadeIn();
+            }
+            if (state.wasSynchronouslyLoaded) {
+              return child;
+            }
+            final duration = widget.asyncFadeInDuration;
+            return duration == null || _hasHero ? child.fadeIn() : FadeIn(duration: duration, child: child);
         }
       },
     );
@@ -295,8 +316,8 @@ class _EHImageState extends State<EHImage> {
     final bool isAnimatedFile = lowerPath.endsWith('.webp') || lowerPath.endsWith('.gif');
 
     final ImageProvider provider;
-    if (widget.disableAnimation && isAnimatedFile) {
-      provider = _SingleFrameExtendedFileImageProvider(file);
+    if (widget.disableAnimation && (isAnimatedFile || widget.filePreviewRevision != null)) {
+      provider = _SingleFrameExtendedFileImageProvider(file, revision: widget.filePreviewRevision);
     } else if (widget.animateOnlyWhenVisible && !widget.disableAnimation && (isAnimatedFile || MacosReaderSuperResolution.isSupported)) {
       provider = _GateExtendedFileImageProvider(file, isAnimatedFile ? _gate : null);
     } else {
@@ -333,14 +354,17 @@ class _EHImageState extends State<EHImage> {
               child = ExtendedImageSlidePageHandler(child: child, extendedImageSlidePageState: state.slidePageState);
             }
 
-            return FadeIn(
-              child: Center(
-                child: Container(
-                  decoration: BoxDecoration(boxShadow: widget.shadows, borderRadius: widget.borderRadius),
-                  child: child,
-                ),
+            child = Center(
+              child: Container(
+                decoration: BoxDecoration(boxShadow: widget.shadows, borderRadius: widget.borderRadius),
+                child: child,
               ),
             );
+            final duration = widget.filePreviewFadeDuration;
+            if (duration == null) {
+              return FadeIn(child: child);
+            }
+            return state.wasSynchronouslyLoaded ? child : FadeIn(duration: duration, child: child);
         }
       },
       filterQuality: FilterQuality.medium,
@@ -498,7 +522,15 @@ class _SingleFrameCodec implements ui.Codec {
 }
 
 class _SingleFrameExtendedFileImageProvider extends ExtendedFileImageProvider {
-  const _SingleFrameExtendedFileImageProvider(super.file);
+  const _SingleFrameExtendedFileImageProvider(super.file, {this.revision});
+
+  final Object? revision;
+
+  @override
+  bool operator ==(covariant Object other) => other is _SingleFrameExtendedFileImageProvider && super == other && revision == other.revision;
+
+  @override
+  int get hashCode => Object.hash(super.hashCode, revision);
 
   @override
   Future<ui.Codec> instantiateImageCodec(Uint8List data, ImageDecoderCallback decode) async {

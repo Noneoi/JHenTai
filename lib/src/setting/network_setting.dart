@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'package:collection/collection.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/enum/config_enum.dart';
-import 'package:jhentai/src/network/eh_request.dart';
 
 import '../service/jh_service.dart';
 import '../service/log.dart';
@@ -104,7 +103,7 @@ class NetworkSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCir
   }
 
   Future<void> saveProxy(JProxyType proxyType, String proxyAddress, String? proxyUsername, String? proxyPassword) async {
-    log.debug('saveProxy:$proxyType,$proxyAddress,$proxyUsername,$proxyPassword');
+    log.debug('Save proxy type: $proxyType');
     this.proxyType.value = proxyType;
     this.proxyAddress.value = proxyAddress;
     this.proxyUsername.value = proxyUsername;

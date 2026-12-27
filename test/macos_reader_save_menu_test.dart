@@ -182,7 +182,7 @@ class _ResidentPages extends Fake implements GalleryDownloadInfo {
   final List<GalleryImage?> images;
 
   @override
-  void retainImages({required String owner}) {}
+  Future<void> retainImages({required String owner}) async {}
 
   @override
   GalleryImage? imageAtSync(int serialNo) => images[serialNo];

@@ -1,8 +1,8 @@
-import 'package:flutter/rendering.dart';
 import 'dart:async';
 
 import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/extension/get_logic_extension.dart';
 import 'package:jhentai/src/widget/fade_slide_widget.dart';
@@ -46,155 +46,63 @@ class GroupedList<G, E> extends StatefulWidget {
 }
 
 class _GroupedListState<G, E> extends State<GroupedList<G, E>> {
-  late GroupedListLogic logic;
-
-  late int maxGalleryNum4Animation;
-
-  late ScrollController scrollController;
-
-  late GroupedListController controller;
-
-  final Map<G, bool> _groups = {};
-  Map<G, List<E>> _group2Elements = {};
-
-  final Map<Object, Completer<void>> _deletingElements = {};
+  final logic = GroupedListLogic();
+  late final ScrollController scrollController;
+  late final GroupedListController controller;
+  late Map<G, bool> _groups;
+  final Map<String, Completer<void>> _deletingElements = {};
 
   @override
   void initState() {
     super.initState();
 
-    logic = GroupedListLogic();
-
-    maxGalleryNum4Animation = widget.maxGalleryNum4Animation;
-
-    _initGroupsAndElements(widget);
-
-    if (widget.scrollController == null) {
-      scrollController = ScrollController();
-    } else {
-      scrollController = widget.scrollController!;
-    }
-
-    if (widget.controller == null) {
-      controller = GroupedListController();
-    } else {
-      controller = widget.controller!;
-    }
+    _groups = Map.of(widget.groups);
+    scrollController = widget.scrollController ?? ScrollController();
+    controller = widget.controller ?? GroupedListController<G, E>();
     controller.attach(this);
   }
 
   @override
   void dispose() {
-    super.dispose();
-
     logic.dispose();
     controller.detach();
+    super.dispose();
   }
 
   @override
   void didUpdateWidget(covariant GroupedList<G, E> oldWidget) {
     super.didUpdateWidget(oldWidget);
-
-    maxGalleryNum4Animation = widget.maxGalleryNum4Animation;
-
-    _initGroupsAndElements(widget);
+    _groups = Map.of(widget.groups);
   }
 
   @override
   Widget build(BuildContext context) {
-    // return _buildInListView();
+    // Keep each sliver's snapshot intact while rows animate out.
+    final grouped = widget.elements.groupListsBy(widget.elementGroup);
+    final slivers = <Widget>[];
+    for (final group in _groups.keys) {
+      slivers.add(SliverToBoxAdapter(child: _buildGroup(group, context)));
+      final elements = grouped[group];
+      if (elements != null) {
+        final animate = elements.length <= widget.maxGalleryNum4Animation;
+        slivers.add(SliverList.builder(
+          itemCount: elements.length,
+          itemBuilder: (context, index) => _buildElement(context, elements[index], group, animate),
+        ));
+      }
+    }
 
-    return _buildInCustomScrollView(context);
-  }
-
-  EHWheelSpeedController _buildInListView() {
-    return EHWheelSpeedController(
-      controller: scrollController,
-      child: ListView.builder(
-        controller: scrollController,
-        scrollCacheExtent: ScrollCacheExtent.pixels(200),
-        itemCount: _groups.length + widget.elements.length,
-        itemBuilder: (context, index) {
-          int i = 0;
-          int groupIndex = 0;
-          while (true) {
-            G group = _groups.keys.elementAt(groupIndex);
-
-            if (i == index) {
-              return _buildGroup(group, context);
-            }
-
-            List<E> elements = _group2Elements[group] ?? [];
-
-            if (i + 1 + elements.length > index) {
-              return _buildElement(
-                context,
-                elements[index - i - 1],
-                group,
-                elements.length <= maxGalleryNum4Animation,
-              );
-            }
-
-            i += 1 + elements.length;
-            groupIndex++;
-          }
-        },
-      ),
-    );
-  }
-
-  EHWheelSpeedController _buildInCustomScrollView(BuildContext context) {
     return EHWheelSpeedController(
       controller: scrollController,
       child: CustomScrollView(
         controller: scrollController,
-        scrollCacheExtent: ScrollCacheExtent.pixels(200),
-        slivers: _buildSlivers(context),
+        scrollCacheExtent: const ScrollCacheExtent.pixels(200),
+        slivers: slivers,
       ),
     );
   }
 
-  List<Widget> _buildSlivers(BuildContext context) {
-    List<Widget> slivers = [];
-
-    Map<G, List<E>> group2Elements = widget.elements.groupListsBy<G>((e) => widget.elementGroup(e));
-
-    for (G group in _groups.keys) {
-      slivers.add(_buildGroupSliver(context, group));
-
-      if (group2Elements.containsKey(group)) {
-        slivers.add(_buildElementsSliver(context, group2Elements[group]!, group));
-      }
-    }
-
-    return slivers;
-  }
-
-  Widget _buildGroupSliver(BuildContext context, G group) {
-    return SliverToBoxAdapter(
-      child: _buildGroup(group, context),
-    );
-  }
-
-  Widget _buildElementsSliver(BuildContext context, List<E> elements, G group) {
-    return SliverList(
-      delegate: SliverChildBuilderDelegate(
-        (context, index) {
-          return GetBuilder<GroupedListLogic>(
-            id: 'group::${widget.groupUniqueKey(group)}',
-            global: false,
-            init: logic,
-            builder: (_) {
-              return _buildElement(context, elements[index], group, elements.length <= maxGalleryNum4Animation);
-            },
-          );
-        },
-        childCount: elements.length,
-      ),
-    );
-  }
-
-  GetBuilder<GroupedListLogic> _buildGroup(group, BuildContext context) {
+  GetBuilder<GroupedListLogic> _buildGroup(G group, BuildContext context) {
     return GetBuilder<GroupedListLogic>(
       id: 'group::${widget.groupUniqueKey(group)}',
       global: false,
@@ -207,26 +115,27 @@ class _GroupedListState<G, E> extends State<GroupedList<G, E>> {
   }
 
   Widget _buildElement(BuildContext context, E element, G group, bool enableAnimation) {
+    final elementKey = widget.elementUniqueKey(element);
     return GetBuilder<GroupedListLogic>(
       id: 'group::${widget.groupUniqueKey(group)}',
       global: false,
       init: logic,
       builder: (_) {
         return GetBuilder<GroupedListLogic>(
-          id: 'element::${widget.elementUniqueKey(element)}',
+          id: 'element::$elementKey',
           global: false,
           init: logic,
           builder: (_) {
             bool isOpen = _groups[group] ?? false;
             return FadeSlideWidget(
-              key: ValueKey(widget.elementUniqueKey(element)),
-              show: isOpen && !_deletingElements.containsKey(widget.elementUniqueKey(element)),
+              key: ValueKey(elementKey),
+              show: isOpen && !_deletingElements.containsKey(elementKey),
               enableOpacityTransition: enableAnimation,
               enableSlideTransition: enableAnimation,
               child: widget.elementBuilder(context, group, element, isOpen),
               afterAnimation: (bool show, bool isInit) {
                 if (!show && !isInit) {
-                  _deletingElements.remove(widget.elementUniqueKey(element))?.complete();
+                  _deletingElements.remove(elementKey)?.complete();
                 }
               },
             );
@@ -241,9 +150,6 @@ class _GroupedListState<G, E> extends State<GroupedList<G, E>> {
     String elementKey = widget.elementUniqueKey(element);
     _deletingElements[elementKey] = completer;
 
-    G group = widget.elementGroup(element);
-    _group2Elements[group]!.remove(element);
-
     logic.update(['element::$elementKey']);
     return completer.future;
   }
@@ -255,14 +161,6 @@ class _GroupedListState<G, E> extends State<GroupedList<G, E>> {
     _groups[group] = !_groups[group]!;
     logic.updateSafely(['group::${widget.groupUniqueKey(group)}']);
   }
-
-  void _initGroupsAndElements(GroupedList<G, E> widget) {
-    this._groups.clear();
-    this._group2Elements.clear();
-
-    this._groups.addAll(widget.groups);
-    this._group2Elements = widget.elements.groupListsBy<G>((e) => widget.elementGroup(e));
-  }
 }
 
 class GroupedListController<G, E> {
@@ -271,7 +169,6 @@ class GroupedListController<G, E> {
   _GroupedListState<G, E>? _groupedListState;
 
   void attach(_GroupedListState<G, E> state) {
-    /// todo
     assert(_groupedListState == null);
 
     _groupedListState = state;

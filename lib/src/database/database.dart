@@ -70,6 +70,11 @@ class AppDb extends _$AppDb {
   @override
   int get schemaVersion => 29;
 
+  // PRAGMA user_version can already reflect this build after Drift opens
+  // an older (or newer) database. Never inherit a pre-migration partition.
+  bool _compatibleImagePages = false;
+  bool get compatibleImagePages => _compatibleImagePages;
+
   @override
   MigrationStrategy get migration {
     return MigrationStrategy(
@@ -81,6 +86,12 @@ class AppDb extends _$AppDb {
       },
       beforeOpen: (OpeningDetails details) async {
         log.info('Database version before: ${details.versionBefore}, now: ${details.versionNow}');
+        // createAll includes the index. Skip repair on a downgrade.
+        final from = details.versionBefore;
+        _compatibleImagePages = from == null || from == details.versionNow;
+        if (from != null && from <= details.versionNow) {
+          await _ensureHistoryTimeIndex();
+        }
       },
       onUpgrade: (Migrator m, int from, int to) async {
         log.warning('Database version: $from -> $to');
@@ -213,6 +224,47 @@ class AppDb extends _$AppDb {
         }
       },
     );
+  }
+
+  // The pre-v21 upgrade created only the table. Repair both that path and
+  // already-upgraded libraries outside the required migration transaction.
+  Future<void> _ensureHistoryTimeIndex() async {
+    final table = galleryHistoryV2.actualTableName;
+    final index = idxGh2LastReadTime.entityName;
+    final missing = await customSelect('''
+      SELECT 1 FROM main.sqlite_master
+      WHERE type = 'table' AND name = ?
+        AND NOT EXISTS (SELECT 1 FROM main.sqlite_master WHERE name = ? COLLATE NOCASE)
+    ''', variables: [Variable(table), Variable(index)]).getSingleOrNull();
+    if (missing == null) {
+      return;
+    }
+
+    // Do not modify a partial or unfamiliar history table.
+    final columns = await customSelect('PRAGMA main.table_info($table)').get();
+    final types = {for (final row in columns) row.read<String>('name'): row.read<String>('type')};
+    if (types.length != 3 || types['gid'] != 'INTEGER' || types['jsonBody'] != 'TEXT' || types['lastReadTime'] != 'TEXT') {
+      return;
+    }
+
+    try {
+      // Another connection can finish the repair after the schema check.
+      await customStatement('CREATE INDEX IF NOT EXISTS main.$index ON $table (${galleryHistoryV2.lastReadTime.$name})');
+    } on SqliteException catch (e) {
+      // A failed optional write must not prevent reads. Retry on the next open.
+      if (!const {
+        SqlError.SQLITE_READONLY,
+        SqlError.SQLITE_PERM,
+        SqlError.SQLITE_AUTH,
+        SqlError.SQLITE_FULL,
+        SqlError.SQLITE_BUSY,
+        SqlError.SQLITE_LOCKED,
+        SqlError.SQLITE_CANTOPEN,
+      }.contains(e.resultCode)) {
+        rethrow;
+      }
+      log.warning('Deferred gallery history index creation (SQLite ${e.extendedResultCode})');
+    }
   }
 
   /// Keep queue identity out of the portable download metadata. A restored

@@ -11,6 +11,7 @@ import '../../../config/ui_config.dart';
 import '../../../mixin/scroll_to_top_logic_mixin.dart';
 import '../../../mixin/scroll_to_top_page_mixin.dart';
 import '../../../mixin/scroll_to_top_state_mixin.dart';
+import '../../../widget/mac_workspace_tab.dart';
 import 'desktop_search_page_logic.dart';
 import 'desktop_search_page_state.dart';
 import 'desktop_search_page_tab_logic.dart';
@@ -41,7 +42,7 @@ class DesktopSearchPage extends StatelessWidget with Scroll2TopPageMixin {
         body: SafeArea(
           child: Column(
             children: [
-              buildTabBar().marginOnly(bottom: 8),
+              buildTabBar(context).marginOnly(bottom: 8),
               buildTabView(),
             ],
           ),
@@ -51,11 +52,13 @@ class DesktopSearchPage extends StatelessWidget with Scroll2TopPageMixin {
     );
   }
 
-  Widget buildTabBar() {
+  Widget buildTabBar(BuildContext context) {
     return GetBuilder<DesktopSearchPageLogic>(
       id: logic.tabBarId,
-      builder: (_) => SizedBox(
-        height: UIConfig.desktopSearchTabHeight,
+      builder: (_) => Container(
+        color: usesMacosSearchWorkspace ? Theme.of(context).colorScheme.surfaceContainerLow : null,
+        height: usesMacosSearchWorkspace ? MacWorkspaceTab.stripHeight(context) : UIConfig.desktopSearchTabHeight,
+        padding: usesMacosSearchWorkspace ? const EdgeInsets.all(4) : null,
         child: LayoutBuilder(
           builder: (context, constraints) => Row(
             children: [
@@ -87,7 +90,7 @@ class DesktopSearchPage extends StatelessWidget with Scroll2TopPageMixin {
   }
 
   List<Widget> _buildTabs(BuildContext context) {
-    return state.tabLogics
+    final tabs = state.tabLogics
         .mapIndexed<Widget>(
           (index, tabLogic) => FadeSlideWidget(
             key: ValueKey(tabLogic),
@@ -117,20 +120,23 @@ class DesktopSearchPage extends StatelessWidget with Scroll2TopPageMixin {
             ),
           ),
         )
-        .toList()
-        .joinNewElementIndexed(
-          (index) => _SearchTabDivider(
-            hasLeftTab: index >= 0,
-            hasRightTab: index != state.tabLogics.length - 1,
-            leftTabIsSelected: index == state.currentTabIndex,
-            rightTabIsSelected: index == state.currentTabIndex - 1,
-            selectedColor: UIConfig.desktopSearchTabSelectedBackGroundColor(context),
-            unSelectedColor: UIConfig.desktopSearchTabUnSelectedBackGroundColor(context),
-            backgroundColor: UIConfig.desktopSearchTabDividerBackGroundColor(context),
-          ),
-          joinAtFirst: true,
-          joinAtLast: true,
-        );
+        .toList();
+    if (usesMacosSearchWorkspace) {
+      return tabs;
+    }
+    return tabs.joinNewElementIndexed(
+      (index) => _SearchTabDivider(
+        hasLeftTab: index >= 0,
+        hasRightTab: index != state.tabLogics.length - 1,
+        leftTabIsSelected: index == state.currentTabIndex,
+        rightTabIsSelected: index == state.currentTabIndex - 1,
+        selectedColor: UIConfig.desktopSearchTabSelectedBackGroundColor(context),
+        unSelectedColor: UIConfig.desktopSearchTabUnSelectedBackGroundColor(context),
+        backgroundColor: UIConfig.desktopSearchTabDividerBackGroundColor(context),
+      ),
+      joinAtFirst: true,
+      joinAtLast: true,
+    );
   }
 
   String _tabName(int index, DesktopSearchPageTabLogic tabLogic) {
@@ -193,6 +199,13 @@ class _SearchTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (usesMacosSearchWorkspace) {
+      // Match the scroll step used to reveal a newly selected tab.
+      return SizedBox(
+        width: UIConfig.desktopSearchTabWidth + UIConfig.desktopSearchTabDividerWidth,
+        child: MacWorkspaceTab(title: name, selected: selected, onSelect: onTap, onClose: onDelete, closeKey: closeKey),
+      );
+    }
     final content = Container(
       width: UIConfig.desktopSearchTabWidth,
       decoration: BoxDecoration(
@@ -210,8 +223,6 @@ class _SearchTab extends StatelessWidget {
           ),
           if (onDelete != null)
             IconButton(
-              key: closeKey,
-              tooltip: usesMacosSearchWorkspace ? MaterialLocalizations.of(context).closeButtonTooltip : null,
               onPressed: onDelete,
               icon: Icon(
                 Icons.clear,
@@ -224,13 +235,7 @@ class _SearchTab extends StatelessWidget {
         ],
       ),
     );
-    if (!usesMacosSearchWorkspace) {
-      return GestureDetector(onTap: onTap, child: content);
-    }
-    return Semantics(
-      selected: selected,
-      child: Tooltip(message: name, child: InkWell(onTap: onTap, child: content)),
-    );
+    return GestureDetector(onTap: onTap, child: content);
   }
 }
 

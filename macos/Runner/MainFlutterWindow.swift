@@ -32,16 +32,17 @@ class MainFlutterWindow: NSWindow {
       }
     }
 
+    GalleryLinks.shared.register(with: flutterViewController.engine.binaryMessenger) { [weak self] in
+      self?.showMainWindow()
+    }
+
     let notifications = GalleryDownloadNotifications.shared
     let notificationsChannel = FlutterMethodChannel(
       name: "jhentai/gallery_download_notifications",
       binaryMessenger: flutterViewController.engine.binaryMessenger
     )
     notifications.onOpen = { [weak self] in
-      NSApp.unhide(nil)
-      self?.deminiaturize(nil)
-      self?.makeKeyAndOrderFront(nil)
-      NSApp.activate(ignoringOtherApps: true)
+      self?.showMainWindow()
       notificationsChannel.invokeMethod("openDownloads", arguments: nil)
     }
     notificationsChannel.setMethodCallHandler { call, result in
@@ -141,6 +142,13 @@ class MainFlutterWindow: NSWindow {
     }
 
     super.awakeFromNib()
+  }
+
+  private func showMainWindow() {
+    NSApp.unhide(nil)
+    deminiaturize(nil)
+    makeKeyAndOrderFront(nil)
+    NSApp.activate(ignoringOtherApps: true)
   }
 
   // Match the embedder's integer backing pixels and devicePixelRatio on the rendering view.

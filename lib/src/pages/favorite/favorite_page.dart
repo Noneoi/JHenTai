@@ -8,6 +8,7 @@ import '../../setting/favorite_setting.dart';
 import '../../setting/user_setting.dart';
 import '../../widget/eh_gallery_collection.dart';
 import '../base/base_page.dart';
+import '../base/mac_gallery_scroll_paging.dart';
 import 'favorite_page_logic.dart';
 import 'favorite_page_state.dart';
 import 'mac_favorite_browse.dart';
@@ -34,20 +35,32 @@ class FavoritePage extends BasePage<FavoritePageLogic, FavoritePageState> {
   @override
   FavoritePageState get state => Get.find<FavoritePageLogic>().state;
 
+  // Keep the filter controls in the scrollable list when scaled labels need room.
+  bool _pinTools(BuildContext context) => MediaQuery.sizeOf(context).height >= MediaQuery.textScalerOf(context).scale(440);
+
+  @override
+  Widget? buildMacGalleryTools(BuildContext context) => userSetting.hasLoggedIn() && _pinTools(context) ? MacFavoriteLoadedTools(logic: logic) : null;
+
   @override
   AppBar? buildAppBar(BuildContext context) {
     if (!UIConfig.isMacOS) {
       return super.buildAppBar(context);
     }
     final folder = state.searchConfig.searchFavoriteCategoryIndex;
-    final queryHeight = max(56.0, MediaQuery.textScalerOf(context).scale(18) * 1.5 + 28);
+    final queryHeight = max(44.0, MediaQuery.textScalerOf(context).scale(14) * 1.5 + 24);
     final loggedIn = userSetting.hasLoggedIn();
     final order = state.favoriteSortOrder;
     return AppBar(
       leading: showMenuButton ? buildAppBarMenuButton(context) : null,
-      title: folder == null || folder < 0
-          ? Text('favoriteAllFolders'.tr, maxLines: 1, overflow: TextOverflow.ellipsis)
-          : Obx(() => Text(favoriteSetting.favoriteTagNames.elementAtOrNull(folder) ?? 'favorite'.tr, maxLines: 1, overflow: TextOverflow.ellipsis)),
+      centerTitle: false,
+      toolbarHeight: 46,
+      titleSpacing: showMenuButton ? 0 : 12,
+      titleTextStyle: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+      actionsIconTheme: IconThemeData(size: 20, color: Theme.of(context).colorScheme.onSurfaceVariant),
+      title: MacFavoriteFolderTitle(
+          title: folder == null || folder < 0
+              ? Text('favoriteAllFolders'.tr, maxLines: 1, overflow: TextOverflow.ellipsis)
+              : Obx(() => Text(favoriteSetting.favoriteTagNames.elementAtOrNull(folder) ?? 'favorite'.tr, maxLines: 1, overflow: TextOverflow.ellipsis))),
       actions: [
         IconButton(tooltip: 'jumpToDate'.tr, icon: const Icon(Icons.calendar_today_outlined), onPressed: loggedIn ? logic.handleTapJumpButton : null),
         IconButton(
@@ -60,7 +73,7 @@ class FavoritePage extends BasePage<FavoritePageLogic, FavoritePageState> {
       bottom: PreferredSize(
         preferredSize: Size.fromHeight(queryHeight),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
+          padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
           child: MacFavoriteQueryField(logic: logic, enabled: loggedIn),
         ),
       ),
@@ -74,7 +87,13 @@ class FavoritePage extends BasePage<FavoritePageLogic, FavoritePageState> {
     }
     final scrollView = buildScrollView([
       buildPullDownIndicator(),
-      if (userSetting.hasLoggedIn()) SliverToBoxAdapter(child: MacFavoriteLoadedTools(logic: logic)),
+      if (userSetting.hasLoggedIn())
+        SliverToBoxAdapter(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            if (!_pinTools(context)) Padding(padding: const EdgeInsets.symmetric(horizontal: 10), child: MacFavoriteLoadedTools(logic: logic)),
+            MacFavoriteRange(logic: logic),
+          ]),
+        ),
       if (logic.visibleGalleries.isNotEmpty) Obx(() => buildGallerySliver(context, logic.visibleGalleries, null, decorateCard: decorateCard)),
       SliverToBoxAdapter(
         child: GetBuilder<FavoritePageLogic>(
@@ -85,7 +104,7 @@ class FavoritePage extends BasePage<FavoritePageLogic, FavoritePageState> {
         ),
       ),
     ]);
-    return MacFavoriteScrollPaging(logic: logic, child: scrollView);
+    return MacGalleryScrollPaging(logic: logic, child: scrollView);
   }
 
   @override

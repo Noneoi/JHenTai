@@ -13,6 +13,7 @@ import '../../../widget/eh_image.dart';
 import '../../../widget/eh_thumbnail.dart';
 import '../../../widget/eh_wheel_speed_controller.dart';
 import '../../../widget/loading_state_indicator.dart';
+import '../details_page_logic.dart';
 import 'thumbnail_group_grid.dart';
 import 'thumbnails_page_logic.dart';
 import 'thumbnails_page_state.dart';
@@ -25,21 +26,41 @@ class ThumbnailsPage extends StatefulWidget {
 }
 
 class _ThumbnailsPageState extends State<ThumbnailsPage> {
-  final ThumbnailsPageLogic logic = ThumbnailsPageLogic();
+  ThumbnailsPageLogic? _logic;
 
   @override
-  Widget build(BuildContext context) => PopScope(
-        onPopInvokedWithResult: (didPop, _) {
-          if (didPop) {
-            logic.cancelRequests();
-          }
-        },
-        child: _ThumbnailsView(logic),
-      );
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_logic != null) {
+      return;
+    }
+    final owner = DetailsPageLogic.current;
+    final gallery = owner?.state.galleryDetails;
+    final index = ModalRoute.of(context)?.settings.arguments;
+    if (owner != null && owner.canAccess && gallery != null && index is int) {
+      _logic = ThumbnailsPageLogic(owner, gallery, index);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final logic = _logic;
+    if (logic == null) {
+      return Scaffold(appBar: AppBar(), body: Center(child: Text('getGalleryDetailFailed'.tr)));
+    }
+    return PopScope(
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) {
+          logic.cancelRequests();
+        }
+      },
+      child: _ThumbnailsView(logic),
+    );
+  }
 
   @override
   void dispose() {
-    logic.onDelete();
+    _logic?.onDelete();
     super.dispose();
   }
 }
@@ -86,7 +107,7 @@ class _ThumbnailsView extends StatelessWidget with Scroll2TopPageMixin {
 
   int _firstVisibleGroup() {
     for (final group in state.groups) {
-      final section = GlobalObjectKey(group).currentContext?.findRenderObject();
+      final section = logic.sectionKey(group).currentContext?.findRenderObject();
       if (section is RenderSliver && section.geometry?.visible == true) {
         return group.index;
       }
@@ -129,7 +150,7 @@ class _ThumbnailsView extends StatelessWidget with Scroll2TopPageMixin {
             final waterfall = styleSetting.isInWaterFlowListMode;
             final nextIndex = state.nextIndex;
             Widget section(ThumbnailGroup group) => SliverMainAxisGroup(
-                  key: GlobalObjectKey(group),
+                  key: logic.sectionKey(group),
                   slivers: [
                     SliverToBoxAdapter(
                       child: Row(children: [

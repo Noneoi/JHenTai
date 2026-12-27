@@ -134,7 +134,6 @@ class ReadPageState with ScrollStatusListerState {
     parseImageUrlStates = List.generate(readPageInfo.pageCount, (_) => LoadingState.idle);
     imageContainerSizes = List.generate(readPageInfo.pageCount, (_) => null);
     parseImageUrlErrorMsg = List.generate(readPageInfo.pageCount, (_) => null);
-    parseImageUrlErrorMsg = List.generate(readPageInfo.pageCount, (_) => null);
 
     useSuperResolution = readPageInfo.useSuperResolution;
   }

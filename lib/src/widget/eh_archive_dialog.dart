@@ -45,7 +45,7 @@ class EHArchiveDialog extends StatefulWidget {
   _EHArchiveDialogState createState() => _EHArchiveDialogState();
 }
 
-class _EHArchiveDialogState extends State<EHArchiveDialog> {
+class _EHArchiveDialogState extends State<EHArchiveDialog> with SafeSetStateMixin {
   late String group;
   late List<String> candidates;
   late GalleryArchive archive;
@@ -193,7 +193,7 @@ class _EHArchiveDialogState extends State<EHArchiveDialog> {
         apiAddress: archiveBotSetting.apiAddress.value!,
         apiKey: archiveBotSetting.apiKey.value!,
       );
-      log.info('Check archive bot balance response: $response');
+      log.info('Archive balance check succeeded: ${response.isSuccess}');
 
       if (response.isSuccess) {
         setStateSafely(() {
@@ -201,14 +201,14 @@ class _EHArchiveDialogState extends State<EHArchiveDialog> {
           balance = archiveBotSetting.botType.value.parseBalance(response.data).gp;
         });
       } else {
-        log.error('checkBalanceFailed'.tr, response.errorMessage);
+        log.error('checkBalanceFailed'.tr);
         setStateSafely(() => balanceState = LoadingState.error);
       }
     } on DioException catch (e) {
-      log.error('checkBalanceFailed'.tr, e.errorMsg, e.stackTrace);
+      log.error('checkBalanceFailed'.tr, e.type, e.stackTrace);
       setStateSafely(() => balanceState = LoadingState.error);
     } catch (e) {
-      log.error('checkBalanceFailed'.tr, e.toString(), StackTrace.current);
+      log.error('checkBalanceFailed'.tr, e.runtimeType, StackTrace.current);
       setStateSafely(() => balanceState = LoadingState.error);
     }
   }
@@ -237,10 +237,10 @@ class _EHArchiveDialogState extends State<EHArchiveDialog> {
         botCost = cost * multiplier;
       });
     } on DioException catch (e) {
-      log.error('getBotCostFailed'.tr, e.errorMsg, e.stackTrace);
+      log.error('getBotCostFailed'.tr, e.type, e.stackTrace);
       setStateSafely(() => botCostState = LoadingState.error);
     } catch (e) {
-      log.error('getBotCostFailed'.tr, e.toString(), StackTrace.current);
+      log.error('getBotCostFailed'.tr, e.runtimeType, StackTrace.current);
       setStateSafely(() => botCostState = LoadingState.error);
     }
   }

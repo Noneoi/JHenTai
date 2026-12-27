@@ -40,9 +40,11 @@ void main() {
   });
 
   test('reopened SQLite stores full tag identities and translation snapshots', () async {
+    const circle = TagData(namespace: 'circle', key: 'sample ink', translatedNamespace: '社团', tagName: '示例社团');
     expect(await localTagSubscriptionService.listTags(), isEmpty);
     expect(await localTagSubscriptionService.add(_artist), isTrue);
     expect(await localTagSubscriptionService.add(_group), isTrue);
+    expect(await localTagSubscriptionService.add(circle), isTrue);
     expect(
       await localTagSubscriptionService.add(const TagData(namespace: 'a', key: ' sample ink ', tagName: 'Alternate label')),
       isFalse,
@@ -52,7 +54,11 @@ void main() {
     final reopened = LocalTagSubscriptionService(appDb);
     expect(await reopened.contains(_artist), isTrue);
     expect(await reopened.contains(_group), isTrue);
-    expect(await reopened.listTags(), unorderedEquals([_artist, _group]));
+    expect(await reopened.contains(circle), isTrue);
+    expect(await reopened.listTags(), unorderedEquals([_artist, _group, circle]));
+    expect(await reopened.remove(circle), isTrue);
+    expect(await reopened.contains(circle), isFalse);
+    expect(await reopened.contains(_group), isTrue);
     expect(await reopened.remove(_artist), isTrue);
     expect(await reopened.remove(_artist), isFalse);
     expect(await reopened.contains(_artist), isFalse);

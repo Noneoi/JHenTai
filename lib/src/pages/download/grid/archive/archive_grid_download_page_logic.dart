@@ -1,5 +1,3 @@
-import 'dart:math';
-
 import 'package:get/get.dart';
 import 'package:jhentai/src/extension/get_logic_extension.dart';
 import 'package:jhentai/src/mixin/scroll_to_top_logic_mixin.dart';
@@ -52,11 +50,14 @@ class ArchiveGridDownloadPageLogic extends GetxController
 
   @override
   Future<void> handleRemoveItem(ArchiveDownloadedData archive) async {
+    final selected = bindArchiveAction(archive);
+    final remove = archiveDownloadService.prepareArchiveDeletion(archive.gid, displayed: archive);
     bool confirmed = await confirmDestructiveAction(title: 'delete'.tr + '?');
-    if (!confirmed) {
+    if (!confirmed || selected() == null) {
       return;
     }
-    await archiveDownloadService.deleteArchive(archive.gid).then((_) => super.handleRemoveItem(archive));
+    await remove();
+    super.handleRemoveItem(archive);
     updateGalleryDownloadBadges();
   }
 
@@ -85,37 +86,18 @@ class ArchiveGridDownloadPageLogic extends GetxController
   }
 
   @override
-  Future<void> saveGalleryOrderAfterDrag(int beforeIndex, int afterIndex) async {
-    List<ArchiveDownloadedData> archives = state.currentGalleryObjects.cast();
-
-    /// default order is 0, we must assign current order to the archive first
-    for (int i = 0; i < archives.length; i++) {
-      ArchiveDownloadedData archive = archives[i];
-      ArchiveDownloadInfo archiveDownloadInfo = archiveDownloadService.archiveDownloadInfos[archive.gid]!;
-      archiveDownloadInfo.sortOrder = i;
-    }
-
-    int head = min(beforeIndex, afterIndex);
-    int tail = max(beforeIndex, afterIndex);
-
-    for (int index = head; index <= tail; index++) {
-      ArchiveDownloadInfo archiveDownloadInfo = archiveDownloadService.archiveDownloadInfos[archives[index].gid]!;
-
-      if (index == beforeIndex) {
-        archiveDownloadInfo.sortOrder = afterIndex;
-      } else if (beforeIndex < afterIndex) {
-        archiveDownloadInfo.sortOrder = index - 1;
-      } else {
-        archiveDownloadInfo.sortOrder = index + 1;
-      }
-    }
-
-    await archiveDownloadService.batchUpdateArchiveInDatabase(archives);
-  }
+  Future<void> saveGalleryOrderAfterDrag(int beforeIndex, int afterIndex) =>
+      _saveOrder(archiveDownloadService.updateArchiveOrder(state.galleryObjectsWithGroup(state.currentGroup), beforeIndex, afterIndex));
 
   @override
-  Future<void> saveGroupOrderAfterDrag(int beforeIndex, int afterIndex) {
-    return archiveDownloadService.updateGroupOrder(beforeIndex, afterIndex);
+  Future<void> saveGroupOrderAfterDrag(int beforeIndex, int afterIndex) => _saveOrder(archiveDownloadService.updateGroupOrder(beforeIndex, afterIndex));
+
+  Future<void> _saveOrder(Future<bool> save) async {
+    if (!await save) {
+      // The draggable grid has already moved the tile. Restore the committed order.
+      updateSafely([bodyId]);
+      toast('saveFailed'.tr);
+    }
   }
 
   @override

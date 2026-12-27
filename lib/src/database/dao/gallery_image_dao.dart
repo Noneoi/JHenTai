@@ -1,6 +1,5 @@
 import 'package:drift/drift.dart';
 
-import '../../model/gallery_image.dart';
 import '../database.dart';
 import 'gallery_dao.dart';
 
@@ -36,10 +35,6 @@ class GalleryImageDao {
       a.imageHash == b.imageHash &&
       a.sourceRevision == b.sourceRevision;
 
-  static Future<List<ImageData>> selectImages() {
-    return appDb.select(appDb.image).get();
-  }
-
   static Future<List<ImageData>> selectImagesByGalleryId(int gid, {String? taskId}) {
     if (taskId != null) {
       final db = appDb;
@@ -69,39 +64,6 @@ class GalleryImageDao {
     return row == null ? null : (page: row.readNullable<int>('serialNo') == null ? null : db.image.map(row.data));
   }
 
-  /// Returns cover images (serialNo == 0) for all galleries, keyed by gid.
-  /// Used at startup to populate [GalleryDownloadInfo.coverImage] without
-  /// loading every image into memory.
-  static Future<Map<int, GalleryImage>> selectCoverImages() async {
-    final List<ImageData> rows = await (appDb.select(appDb.image)
-          ..where((tbl) => tbl.serialNo.equals(0) & (tbl.url.equals('').not() | tbl.originalImageUrl.isNotNull())))
-        .get();
-    return {for (final d in rows) d.gid: GalleryImage.fromImageData(d)};
-  }
-
-  /// Returns downloaded-image counts per gid, **only for galleries whose own
-  /// status is not `downloaded`**. Fully-downloaded galleries are skipped
-  /// because [_instantiateFromDB] uses [GalleryDownloadedData.pageCount]
-  /// directly for them — counting their image rows would be wasted work.
-  /// For a library where most galleries are downloaded, this can cut the
-  /// scanned row count by an order of magnitude at startup.
-  static Future<Map<int, int>> selectDownloadedCountsByGid() async {
-    final Expression<int> countExp = appDb.image.serialNo.count();
-    final query = appDb.selectOnly(appDb.image)
-      ..join([
-        innerJoin(appDb.galleryDownloaded, appDb.galleryDownloaded.gid.equalsExp(appDb.image.gid)),
-      ])
-      ..addColumns([appDb.image.gid, countExp])
-      ..where(
-        appDb.image.downloadStatusIndex.equals(4) & appDb.galleryDownloaded.downloadStatusIndex.isNotIn([4]),
-      )
-      ..groupBy([appDb.image.gid]);
-    final List<TypedResult> rows = await query.get();
-    return {
-      for (final row in rows) row.read(appDb.image.gid)!: row.read(countExp)!,
-    };
-  }
-
   static Future<int> insertImage(ImageData image) {
     return appDb.into(appDb.image).insert(image);
   }
@@ -110,13 +72,21 @@ class GalleryImageDao {
     return appDb.into(appDb.image).insertOnConflictUpdate(image);
   }
 
-  /// Batch-insert all images for a gallery in a single transaction. Used by
-  /// `restoreTasks` to persist hundreds of image rows without N round-trips.
-  static Future<void> batchInsertImages(List<ImageData> images) async {
-    if (images.isEmpty) {
-      return;
+  /// Called inside the restore transaction, once per gallery.
+  static Future<void> insertRestoredImages(int gid, List<ImageData> images) async {
+    final db = appDb;
+    if (images.isNotEmpty) {
+      await db.batch((b) => b.insertAll(db.image, images));
     }
-    await appDb.batch((b) => b.insertAll(appDb.image, images));
+    // A trigger can ignore an insert without throwing. Restore starts with
+    // an empty set of rows for this book, so a short batch must roll back.
+    final count = db.image.serialNo.count();
+    final query = db.selectOnly(db.image)
+      ..addColumns([count])
+      ..where(db.image.gid.equals(gid));
+    if ((await query.getSingle()).read(count) != images.length) {
+      throw StateError('Incomplete image restore for gallery $gid');
+    }
   }
 
   static Future<int> updateImage(ImageCompanion image) {

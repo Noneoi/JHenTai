@@ -60,6 +60,11 @@ class SiteRequestGate {
   Completer<void>? _pendingCooldownWrite;
   Duration? _lastEnd;
   _Cooldown? _independentCooldown;
+  _Cooldown? _networkCooldown;
+  _Cooldown? _siteCooldown;
+  int _limitsSeen = 0;
+  // Throttle failed attempts even if the configured request interval is tiny.
+  Duration _nextRecheck = Duration.zero;
   // A late or cancelled response may still establish its own header fallback.
   final _provisionalCooldowns = <String, _Cooldown>{};
   _Cooldown? _cooldown;
@@ -70,9 +75,19 @@ class SiteRequestGate {
         _ => null,
       };
 
+  DateTime? get activeSiteDeadline => switch (_siteCooldown) {
+        final limit? when _elapsed() < limit.expiresAt => limit.error.until,
+        _ => null,
+      };
+
+  bool get canRecheckNetwork =>
+      this is RanklistRequestGate && _networkCooldown != null && activeSiteDeadline == null && activeCooldownUntil != null && _elapsed() >= _nextRecheck;
+
   Future<void> restoreCooldown() async {
     try {
-      _applySavedCooldown(await _cooldownStore?.read());
+      if (_cooldownStore case final store?) {
+        _applySnapshot(await store.snapshot());
+      }
     } catch (error, stack) {
       log.error('Could not restore the $_endpointName cooldown', error, stack);
     }
@@ -95,10 +110,16 @@ class SiteRequestGate {
     required CancelToken cancelToken,
     required Future<Response<T>> Function() send,
     bool allowAfterCooldown = false,
+    Future<void> Function(Response<T>)? validateNetworkRecheck,
     void Function(bool waiting, DateTime? until)? onWaitChanged,
     bool Function()? canStart,
   }) async {
     final cooldownAtStart = _cooldown;
+    final recheck = validateNetworkRecheck != null;
+    final limitsAtStart = _limitsSeen;
+    if (recheck && (_active != null || !canRecheckNetwork)) {
+      throw cooldownAtStart?.error ?? StateError('No network cooldown to recheck');
+    }
     void checkAllowed() {
       if (!cancelToken.isCancelled && canStart?.call() == false) {
         cancelToken.cancel();
@@ -107,7 +128,11 @@ class SiteRequestGate {
         throw cancelToken.cancelError!;
       }
       final cooldown = _cooldown;
-      if (cooldown != null && (!allowAfterCooldown || cooldown != cooldownAtStart || _elapsed() < cooldown.expiresAt)) {
+      if (cooldown == null) {
+        return;
+      }
+      final blocked = recheck ? _limitsSeen != limitsAtStart || activeSiteDeadline != null : !allowAfterCooldown || _elapsed() < cooldown.expiresAt;
+      if (cooldown != cooldownAtStart || blocked) {
         throw cooldown.error;
       }
     }
@@ -119,12 +144,14 @@ class SiteRequestGate {
       checkAllowed();
     }
     final active = _active = Completer<void>();
+    final store = _cooldownStore;
     DateTime? acknowledged;
     try {
-      if (cooldownAtStart != null && _cooldownStore != null) {
+      if (!recheck && cooldownAtStart != null && store != null) {
         await restoreCooldown();
         checkAllowed();
       }
+      CooldownSnapshot? before;
       final lastEnd = _lastEnd;
       while (true) {
         final interval = _currentTiming.requestInterval;
@@ -134,16 +161,21 @@ class SiteRequestGate {
         } else {
           onWaitChanged?.call(false, null);
           checkAllowed();
+          // Keep the old gate closed through parsing. Re-read other processes'
+          // deadlines after pacing, then check for timing edits during the read.
+          if (recheck && store != null) {
+            before = await store.snapshot();
+            _applySnapshot(before);
+            checkAllowed();
+          }
           if (lastEnd == null || _remaining(lastEnd, _currentTiming.requestInterval) <= Duration.zero) {
             break;
           }
         }
       }
-      acknowledged = cooldownUntil;
-      if (acknowledged != null) {
-        _independentCooldown = null;
-        _provisionalCooldowns.clear();
-        _cooldown = null;
+      if (!recheck && cooldownAtStart != null) {
+        acknowledged = cooldownUntil;
+        _clearCooldown();
       }
 
       Response<T> response;
@@ -153,6 +185,9 @@ class SiteRequestGate {
         } finally {
           // Pace from transport completion or cancellation, before inspecting the response.
           _lastEnd = _elapsed();
+          if (recheck) {
+            _nextRecheck = _lastEnd! + const Duration(seconds: 30);
+          }
         }
       } on DioException catch (error) {
         final failedResponse = error.response;
@@ -161,7 +196,7 @@ class SiteRequestGate {
             await write;
           }
         }
-        if (_cooldown case final cooldown? when !cancelToken.isCancelled) {
+        if (_cooldown case final cooldown? when !cancelToken.isCancelled && (!recheck || _limitsSeen != limitsAtStart)) {
           throw cooldown.error;
         }
         rethrow;
@@ -172,12 +207,29 @@ class SiteRequestGate {
       if (_observeCompletedResponse(response) case final write?) {
         await write;
       }
+      if (validateNetworkRecheck != null) {
+        checkAllowed();
+        if (response.statusCode != HttpStatus.ok) {
+          throw cooldownAtStart!.error;
+        }
+        await validateNetworkRecheck(response);
+        checkAllowed();
+        if (before != null) {
+          try {
+            await store!.acknowledgeRecheck(before, checkAllowed);
+          } catch (_) {
+            await restoreCooldown();
+            rethrow;
+          }
+          checkAllowed();
+        }
+        _clearCooldown();
+      }
       if (_cooldown case final cooldown?) {
         throw cooldown.error;
       }
       return response;
     } finally {
-      final store = _cooldownStore;
       final resumedDeadline = acknowledged;
       if (store != null && resumedDeadline != null && _cooldown == null) {
         await _persistCooldown(() => store.acknowledge(resumedDeadline));
@@ -269,21 +321,30 @@ class SiteRequestGate {
     final ban = warning == null ? null : _parseBanExpiry(warning, now);
     final header = retryAfterDeadline(retryAfter, now);
     final until = ban != null && ban.isAfter(now) && (header == null || ban.isAfter(header)) ? ban : header;
+    final network = this is RanklistRequestGate &&
+        status != 429 &&
+        headerObservation == null &&
+        response.headers[HttpHeaders.retryAfterHeader] == null &&
+        warning != null &&
+        _ipWarning.hasMatch(warning);
     if (until != null) {
-      return _recordLimit(now, until, replaceProvisionalId: headerObservation?.provisionalId);
+      return _recordLimit(now, until, network: network, replaceProvisionalId: headerObservation?.provisionalId);
     }
     if (headerObservation == null && (warning != null || status == 429 || status == 503)) {
-      return _recordLimit(now, null);
+      return _recordLimit(now, null, network: network);
     }
     return null;
   }
 
-  Future<void>? _recordLimit(DateTime now, DateTime? until, {String? provisionalId, String? replaceProvisionalId}) {
+  Future<void>? _recordLimit(DateTime now, DateTime? until, {bool network = false, String? provisionalId, String? replaceProvisionalId}) {
+    _limitsSeen++;
     final duration = until?.difference(now) ?? _currentTiming.fallbackCooldown;
     final deadline = until ?? _deadlineAfter(now, duration);
     final cooldown = (error: SiteRequestCooldown(deadline), expiresAt: _elapsed() + duration);
-    final previous = _independentCooldown;
-    if (provisionalId != null) {
+    final previous = network ? _networkCooldown : _independentCooldown;
+    if (network) {
+      _networkCooldown = _laterCooldown(previous, cooldown);
+    } else if (provisionalId != null) {
       _provisionalCooldowns[provisionalId] = cooldown;
     } else {
       _independentCooldown = _laterCooldown(previous, cooldown);
@@ -298,23 +359,35 @@ class SiteRequestGate {
       return null;
     }
     if (replaceProvisionalId != null) {
-      return _persistCooldown(() async => _applySavedCooldown(await store.resolveProvisional(replaceProvisionalId, deadline)));
+      return _persistCooldown(() async => _applySnapshot(await store.resolveProvisionalSnapshot(replaceProvisionalId, deadline)));
     }
-    if (provisionalId != null || previous == null || deadline.isAfter(previous.error.until)) {
-      return _persistCooldown(() => store.extend(deadline, provisionalId: provisionalId));
+    if (network || provisionalId != null || previous == null || deadline.isAfter(previous.error.until)) {
+      return _persistCooldown(() => store.extend(deadline, provisionalId: provisionalId, siteLimit: !network));
     }
     return null;
   }
 
-  void _applySavedCooldown(DateTime? until) {
-    final previous = cooldownUntil;
-    if (until != null && (previous == null || until.isAfter(previous))) {
-      final remaining = until.difference(_now());
-      // An expired record still requires a user action to resume.
-      final expiresAt = _elapsed() + (remaining > Duration.zero ? remaining : Duration.zero);
-      _independentCooldown = _laterCooldown(_independentCooldown, (error: SiteRequestCooldown(until), expiresAt: expiresAt));
-      _updateCooldown();
+  void _applySnapshot(CooldownSnapshot saved) {
+    _networkCooldown = _restore(_networkCooldown, saved.network);
+    _independentCooldown = _restore(_independentCooldown, saved.site);
+    _updateCooldown();
+  }
+
+  _Cooldown? _restore(_Cooldown? previous, DateTime? until) {
+    if (until == null || (previous != null && !until.isAfter(previous.error.until))) {
+      return previous;
     }
+    final remaining = until.difference(_now());
+    // An expired record still requires a user action to resume.
+    final expiresAt = _elapsed() + (remaining > Duration.zero ? remaining : Duration.zero);
+    return _laterCooldown(previous, (error: SiteRequestCooldown(until), expiresAt: expiresAt));
+  }
+
+  void _clearCooldown() {
+    _independentCooldown = null;
+    _networkCooldown = null;
+    _provisionalCooldowns.clear();
+    _updateCooldown();
   }
 
   void _updateCooldown() {
@@ -322,7 +395,8 @@ class SiteRequestGate {
     for (final provisional in _provisionalCooldowns.values) {
       cooldown = _laterCooldown(cooldown, provisional);
     }
-    _cooldown = cooldown;
+    _siteCooldown = cooldown;
+    _cooldown = _networkCooldown == null ? cooldown : _laterCooldown(cooldown, _networkCooldown!);
   }
 
   Future<void> _persistCooldown(Future<void> Function() write) async {
@@ -367,6 +441,7 @@ final _latestDate = DateTime.fromMillisecondsSinceEpoch(RanklistSetting.maxMilli
 DateTime _deadlineAfter(DateTime now, Duration delay) =>
     now.microsecondsSinceEpoch > _latestDate.microsecondsSinceEpoch - delay.inMicroseconds ? _latestDate : now.add(delay);
 
+final _ipWarning = RegExp(r'^(your|this) ip address ', caseSensitive: false);
 final _warningPattern = RegExp(
   r'you are opening pages too fast\b|(?:your|this) ip address (?:has been|is) temporarily banned\b|'
   r'(?:your|this) ip address (?:has been|is) banned for excessive page\s*loads?\b',

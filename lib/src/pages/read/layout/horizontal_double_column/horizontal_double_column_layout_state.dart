@@ -4,9 +4,7 @@ import 'package:flutter/cupertino.dart';
 
 class HorizontalDoubleColumnLayoutState {
   late PageController pageController;
-
-  late int pageCount;
-  
-  late List<bool> isSpreadPage;
-  Completer<void> isSpreadPageCompleter = Completer();
+  int pageCount = 0;
+  List<bool> isSpreadPage = const [];
+  final Completer<void> isSpreadPageCompleter = Completer();
 }

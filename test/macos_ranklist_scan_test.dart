@@ -26,6 +26,39 @@ import 'fixtures/ranklist_screen.dart';
 void main() {
   final macOS = TargetPlatformVariant.only(TargetPlatform.macOS);
 
+  for (final locale in const [Locale('en', 'US'), Locale('zh', 'CN'), Locale('zh', 'TW'), Locale('ko', 'KR'), Locale('pt', 'BR'), Locale('ru', 'RU')]) {
+    testWidgets('saved IP wait offers one paced page on a narrow $locale screen', (tester) async {
+      final now = tester.binding.clock.now;
+      final start = now();
+      final gate = RanklistRequestGate(now: now, elapsed: () => now().difference(start));
+      await expectLater(
+        gate.request<String>(
+          cancelToken: CancelToken(),
+          send: () async => Response(
+            requestOptions: RequestOptions(path: '/toplist.php'),
+            statusCode: 200,
+            data: 'Your IP address is temporarily banned. Try again in 62660 seconds.',
+          ),
+        ),
+        throwsA(isA<RanklistCooldown>()),
+      );
+      final logic = await pumpRanklistFixture(tester,
+          locale: locale, width: 320, scale: 1.2, fixture: FixtureRanklistLogic(gate: gate, now: now, rowsOnPage: (_, page) => [(1, 'Atlas', '')]));
+      final button = find.widgetWithText(TextButton, 'rankRecheck'.tr);
+      expect('rankRecheck'.tr, isNot('rankRecheck'));
+      expect(find.textContaining('62660'), findsOneWidget);
+      await tapRankControl(tester, button);
+      expect(tester.widget<TextButton>(button).onPressed, isNull);
+      expect(logic.requests, isEmpty);
+      await tester.pump(const Duration(seconds: 5));
+      await pumpRankFrames(tester);
+      await tester.pump(const Duration(seconds: 60));
+      expect(button, findsNothing);
+      expect(logic.requests, [(RanklistType.day, 0)]);
+      expect(logic.automaticLoadPaused, isTrue);
+    }, variant: macOS);
+  }
+
   testWidgets('draft text, IME revisions, duplicate and invalid conditions never fetch a page', (tester) async {
     final logic = await pumpRanklistFixture(tester);
     final field = find.byType(TextField);
@@ -246,6 +279,7 @@ void main() {
     expect(logic.requests.map((r) => r.$2), [0, 1]);
     expect(logic.state.filterStatus, RanklistFilterStatus.cooldown);
     expect(find.textContaining('rankCooldown'.trParams({'seconds': '8'})), findsOneWidget);
+    expect(find.widgetWithText(TextButton, 'rankRecheck'.tr), findsNothing);
     final button = find.widgetWithText(TextButton, 'rankCheckAll'.tr);
     expect(tester.widget<TextButton>(button).onPressed, isNull);
     await tester.pump(const Duration(seconds: 9));

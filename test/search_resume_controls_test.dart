@@ -245,7 +245,8 @@ void main() {
           for (final tag in tags) {
             await pumpOperation(tester, localTagSubscriptionService.add(tag));
           }
-          await click(find.byTooltip('localTagSubscriptions'.tr));
+          await click(find.widgetWithIcon(IconButton, Icons.local_offer_outlined));
+          expect(rightRouting.current, Routes.quickSearch);
           await pumpUntil(tester, () => find.byType(CheckboxListTile).hitTestable().evaluate().length == 2);
           expect(find.byType(LocalTagSubscriptionsPage), findsOneWidget);
           for (final tag in tags) {

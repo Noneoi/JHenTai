@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:args/args.dart';
 import 'package:clipboard/clipboard.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/model/gallery_image_page_url.dart';
 import 'package:jhentai/src/model/gallery_url.dart';
@@ -15,6 +16,7 @@ import 'package:jhentai/src/pages/layout/mobile_v2/mobile_layout_page_v2.dart';
 import 'package:jhentai/src/pages/layout/mobile_v2/mobile_layout_page_v2_logic.dart';
 import 'package:jhentai/src/pages/layout/tablet_v2/tablet_layout_page_v2.dart';
 import 'package:jhentai/src/service/gallery_download/mac_download_notification_service.dart';
+import 'package:jhentai/src/service/mac_gallery_links.dart';
 import 'package:jhentai/src/service/windows_service.dart';
 import 'package:jhentai/src/setting/style_setting.dart';
 import 'package:jhentai/src/setting/user_setting.dart';
@@ -23,6 +25,7 @@ import 'package:jhentai/src/utils/toast_util.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 import 'package:window_manager/window_manager.dart';
 
+import '../config/ui_config.dart';
 import '../mixin/window_widget_mixin.dart';
 import '../mixin/login_required_logic_mixin.dart';
 import '../model/jh_layout.dart';
@@ -30,6 +33,7 @@ import '../routes/routes.dart';
 import '../setting/advanced_setting.dart';
 import '../utils/route_util.dart';
 import '../utils/snack_util.dart';
+import 'mac_gallery_navigation.dart';
 
 const int left = 1;
 const int right = 2;
@@ -60,6 +64,7 @@ class _HomePageState extends State<HomePage> with LoginRequiredMixin, WindowList
   String? _lastDetectedText;
 
   late final AppLifecycleListener _listener;
+  MacGalleryNavigation? _galleryNavigation;
   bool _checkingDownloadNotification = false;
   bool _checkDownloadNotificationAgain = false;
   int? _revealedHomeForRequest;
@@ -72,10 +77,14 @@ class _HomePageState extends State<HomePage> with LoginRequiredMixin, WindowList
     initToast(context);
     _initSharingIntent();
     _handleUrlInClipBoard();
+    if (UIConfig.isMacOS) {
+      _galleryNavigation = MacGalleryNavigation(context, showLoginToast);
+    }
     _initLaunchArguments();
 
     _listener = AppLifecycleListener(onResume: () {
       _handleUrlInClipBoard();
+      _galleryNavigation?.wake();
       _scheduleDownloadNotificationOpen();
     });
     if (macDownloadNotificationService.isListening) {
@@ -96,6 +105,7 @@ class _HomePageState extends State<HomePage> with LoginRequiredMixin, WindowList
   @override
   void didChangeMetrics() {
     relayout();
+    _galleryNavigation?.wake();
     if (macDownloadNotificationService.hasBufferedOpenRequest) {
       _scheduleDownloadNotificationOpen();
     }
@@ -104,6 +114,7 @@ class _HomePageState extends State<HomePage> with LoginRequiredMixin, WindowList
   @override
   void dispose() {
     _stopWatchingDownloadTab();
+    _galleryNavigation?.dispose();
     WidgetsBinding.instance.removeObserver(this);
     macDownloadNotificationService.openRequests.removeListener(_scheduleDownloadNotificationOpen);
     super.dispose();
@@ -265,11 +276,12 @@ class _HomePageState extends State<HomePage> with LoginRequiredMixin, WindowList
     } else {
       macDownloadNotificationService.cancelOpenRequest();
     }
+    _galleryNavigation?.wake();
   }
 
   @override
   Widget build(BuildContext context) {
-    return buildWindow(
+    final layout = buildWindow(
       child: NotificationListener<DownloadTabMounted>(
         onNotification: (_) {
           if (macDownloadNotificationService.hasBufferedOpenRequest) {
@@ -296,6 +308,39 @@ class _HomePageState extends State<HomePage> with LoginRequiredMixin, WindowList
         ),
       ),
     );
+    // Include the window's neutral keyboard focus even when the selected
+    // bottom destination has no focusable content (e.g. signed out).
+    if (!UIConfig.isMacOS) {
+      return layout;
+    }
+    return Focus(canRequestFocus: false, onKeyEvent: _onBottomBarKey, child: layout);
+  }
+
+  KeyEventResult _onBottomBarKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent ||
+        styleSetting.actualLayout != LayoutMode.mobileV2 ||
+        !Get.isRegistered<MobileLayoutPageV2Logic>() ||
+        ModalRoute.isCurrentOf(context) != true ||
+        ModalRoute.of(context)!.willHandlePopInternally ||
+        FocusManager.instance.primaryFocus?.context?.findAncestorStateOfType<EditableTextState>() != null) {
+      return KeyEventResult.ignored;
+    }
+    final logic = Get.find<MobileLayoutPageV2Logic>();
+    if (logic.state.pinnedIndex == null) {
+      return KeyEventResult.ignored;
+    }
+    final keyboard = HardwareKeyboard.instance;
+    if (logic.state.selectedDestination == 3 && const SingleActivator(LogicalKeyboardKey.escape).accepts(event, keyboard)) {
+      logic.handleTapNavigationBarButton(0);
+      return KeyEventResult.handled;
+    }
+    const digits = [LogicalKeyboardKey.digit1, LogicalKeyboardKey.digit2, LogicalKeyboardKey.digit3, LogicalKeyboardKey.digit4];
+    final index = digits.indexOf(event.logicalKey);
+    if (index >= 0 && SingleActivator(digits[index], meta: true).accepts(event, keyboard)) {
+      logic.handleTapNavigationBarButton(index);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
   }
 
   /// Listen to share or open urls/text coming from outside the app while the app is in the memory or is closed
@@ -382,15 +427,30 @@ class _HomePageState extends State<HomePage> with LoginRequiredMixin, WindowList
       return;
     }
 
-    log.info('Launch arguments: $launchArguments');
+    final url = _parseGalleryUrlArgument();
+    if (UIConfig.isMacOS) {
+      launchArguments = [];
+    }
+    if (url == null) {
+      return;
+    }
+    if (UIConfig.isMacOS) {
+      final gallery = MacGalleryLinks.parseAddress(url);
+      if (gallery != null) {
+        macGalleryLinks.enqueue(gallery);
+        return;
+      }
+      // Keep single-image launch arguments separate from the gallery-only
+      // system scheme. Never extract a link embedded in an untrusted URL.
+      final image = url.startsWith('https://') ? GalleryImagePageUrl.fromHref(url) : null;
+      if (image != null && image.gid > 0 && image.pageNo > 0) {
+        _galleryNavigation!.launchImage(image);
+      }
+      return;
+    }
 
     /// Defer to after the first frame so that the navigator is ready.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      String? url = _parseGalleryUrlArgument();
-      if (url == null) {
-        return;
-      }
-
       GalleryUrl? galleryUrl = GalleryUrl.tryParse(url);
       if (galleryUrl != null) {
         if (!galleryUrl.isEH && !userSetting.hasLoggedIn()) {
@@ -423,11 +483,10 @@ class _HomePageState extends State<HomePage> with LoginRequiredMixin, WindowList
     String? url;
     try {
       url = parser.parse(launchArguments)['gallery'];
-    } on ArgParserException catch (e) {
+    } on ArgParserException {
       /// Flutter injects engine flags (e.g. `--enable-dart-profiling`) into the
       /// argument list in debug mode, which ArgParser rejects. Tolerate unknown
       /// options by falling back to a manual scan.
-      log.warning('Failed to parse launch arguments, fallback to manual scan', e);
       for (int i = 0; i < launchArguments.length; i++) {
         String arg = launchArguments[i];
         if ((arg == '-g' || arg == '--gallery') && i + 1 < launchArguments.length) {

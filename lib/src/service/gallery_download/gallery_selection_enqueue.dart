@@ -502,8 +502,6 @@ class _GalleryDownloadFields {
         category: category,
         pageCount: pageCount!,
         galleryUrl: url.url,
-        uploader: uploader,
-        publishTime: publishTime,
         languageAbbreviation: LocaleConsts.language2Abbreviation[language]?.toLowerCase(),
         tagDatas: tags,
         rating: rating,

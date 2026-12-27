@@ -7,8 +7,9 @@ import 'package:get/get.dart';
 import '../../../model/active_search_filter.dart';
 import '../../../model/search_config.dart';
 import '../../../routes/routes.dart';
-import '../../../service/quick_search_service.dart';
 import '../../../utils/route_util.dart';
+import '../../../widget/mac_gallery_query.dart';
+import '../quick_search/quick_search_actions.dart';
 import '../search_name_dialog.dart';
 import '../search_resume_controls.dart';
 import '../search_page_navigation.dart';
@@ -123,7 +124,6 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
   @override
   Widget build(BuildContext context) {
     final filters = ActiveSearchFilter.fromConfig(logic.state.searchConfig);
-    final count = logic.state.totalCount;
     return Focus(
       focusNode: logic.workspaceFocus,
       onKeyEvent: _handleKey,
@@ -131,7 +131,7 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
+            padding: const EdgeInsets.fromLTRB(10, 0, 6, 4),
             child: _toolbar(context, filters.length),
           ),
           Expanded(
@@ -142,20 +142,6 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     if (filters.isNotEmpty) _filterRow(context, filters),
-                    if (count != null || logic.canChoosePublishDateOrder)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
-                        child: Wrap(
-                          alignment: count == null ? WrapAlignment.end : WrapAlignment.spaceBetween,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          spacing: 12,
-                          children: [
-                            if (count != null)
-                              Text(count.toPrintString(), key: const ValueKey('macos-search-count'), style: Theme.of(context).textTheme.bodySmall),
-                            if (logic.canChoosePublishDateOrder) _publishOrderMenu(context),
-                          ],
-                        ),
-                      ),
                     Expanded(key: const ValueKey('macos-search-results'), child: widget.results),
                   ],
                 ),
@@ -167,56 +153,6 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
             ),
           ),
         ],
-      ),
-    );
-  }
-
-  Widget _publishOrderMenu(BuildContext context) {
-    final current = logic.state.searchConfig.publishDateOrder;
-    final labels = {
-      PublishDateOrder.newestFirst: 'searchNewestPublished'.tr,
-      PublishDateOrder.oldestFirst: 'searchOldestPublished'.tr,
-    };
-    final theme = Theme.of(context);
-    return Semantics(
-      button: true,
-      child: PopupMenuButton<PublishDateOrder>(
-        key: const ValueKey('macos-search-publish-order'),
-        tooltip: 'searchPublishOrder'.tr,
-        position: PopupMenuPosition.under,
-        requestFocus: true,
-        onOpened: _dismiss,
-        onSelected: logic.changePublishDateOrder,
-        itemBuilder: (_) => [
-          for (final order in PublishDateOrder.values)
-            PopupMenuItem(
-              key: ValueKey(order == PublishDateOrder.newestFirst ? 'macos-search-publish-newest' : 'macos-search-publish-oldest'),
-              value: order,
-              child: Semantics(
-                selected: order == current,
-                child: Row(
-                  children: [
-                    SizedBox(width: 20, child: order == current ? const Icon(Icons.check, size: 18) : null),
-                    const SizedBox(width: 8),
-                    Flexible(child: Text(labels[order]!)),
-                  ],
-                ),
-              ),
-            ),
-        ],
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 32),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 6),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Flexible(child: Text(labels[current]!, style: theme.textTheme.labelMedium?.copyWith(color: theme.colorScheme.primary))),
-                Icon(Icons.arrow_drop_down, size: 18, color: theme.colorScheme.primary),
-              ],
-            ),
-          ),
-        ),
       ),
     );
   }
@@ -235,12 +171,14 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
           padding: const EdgeInsets.symmetric(horizontal: 8),
         ),
         onPressed: logic.handleTapFilterButton,
-        child: logic.searchFiltersSuspended
-            ? Tooltip(
-                message: 'searchFiltersPaused'.tr,
-                child: Row(mainAxisSize: MainAxisSize.min, children: [const Icon(Icons.pause, size: 14), Text(filterLabel)]),
-              )
-            : Text(filterLabel),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          if (logic.searchFiltersSuspended)
+            Tooltip(message: 'searchFiltersPaused'.tr, child: const Icon(Icons.pause, size: 18))
+          else
+            const Icon(Icons.filter_alt_outlined, size: 18),
+          const SizedBox(width: 4),
+          Flexible(child: Text(filterLabel)),
+        ]),
       ),
       PopupMenuButton<VoidCallback>(
         key: const ValueKey('macos-search-more'),
@@ -258,16 +196,13 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
           _menuItem(_SearchAction.date, Icons.calendar_month_outlined, 'jumpToDate'.tr),
           _menuItem(_SearchAction.manage, Icons.bookmarks_outlined, 'manageQuickSearches'.tr),
         ],
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-          child: Text('searchMoreActions'.tr, style: Theme.of(context).textTheme.labelLarge),
-        ),
+        icon: const Icon(Icons.more_horiz, size: 20),
       ),
     ];
     return LayoutBuilder(
       builder: (_, constraints) {
         final actions = Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: buttons);
-        if (constraints.maxWidth < MediaQuery.textScalerOf(context).scale(215)) {
+        if (constraints.maxWidth < MediaQuery.textScalerOf(context).scale(268)) {
           return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [_input(context), actions]);
         }
         return Row(children: [Expanded(child: _input(context)), const SizedBox(width: 4), ...buttons]);
@@ -276,8 +211,6 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
   }
 
   Widget _input(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    const iconConstraints = BoxConstraints.tightFor(width: 34, height: 36);
     return ValueListenableBuilder<TextEditingValue>(
       valueListenable: logic.draftController,
       builder: (_, value, __) => TextField(
@@ -288,30 +221,13 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
         textInputAction: TextInputAction.search,
         style: Theme.of(context).textTheme.bodyMedium,
         textAlignVertical: TextAlignVertical.center,
-        decoration: InputDecoration(
-          hintText: 'search'.tr,
-          isDense: true,
-          contentPadding: const EdgeInsets.symmetric(vertical: 8),
-          border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-          enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: colors.outlineVariant)),
-          prefixIconConstraints: iconConstraints,
-          suffixIconConstraints: iconConstraints,
-          prefixIcon: IconButton(
-            key: const ValueKey('macos-search-submit'),
-            tooltip: 'search'.tr,
-            padding: EdgeInsets.zero,
-            icon: const Icon(Icons.search, size: 20),
-            onPressed: logic.submitDraft,
-          ),
-          suffixIcon: value.text.isEmpty
-              ? null
-              : IconButton(
-                  key: const ValueKey('macos-search-clear'),
-                  tooltip: 'clearKey'.tr,
-                  padding: EdgeInsets.zero,
-                  icon: const Icon(Icons.cancel_outlined, size: 18),
-                  onPressed: () => _fillDraft(''),
-                ),
+        decoration: macGalleryQueryDecoration(
+          context,
+          hint: 'search'.tr,
+          submitKey: const ValueKey('macos-search-submit'),
+          clearKey: const ValueKey('macos-search-clear'),
+          onSubmit: logic.submitDraft,
+          onClear: value.text.isEmpty ? null : () => _fillDraft(''),
         ),
         onTap: () => logic.suggestionsOpen.value = true,
         onChanged: (_) => logic.suggestionsOpen.value = true,
@@ -445,7 +361,7 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
           confirmKey: const ValueKey('macos-search-save-confirm'),
         ));
         if (name != null && mounted && !logic.isClosed) {
-          await quickSearchService.addQuickSearch(name, snapshot);
+          await saveQuickSearch(name, snapshot);
         }
       case _SearchAction.image:
         await logic.handleFileSearch();
@@ -458,6 +374,78 @@ class _MacosSearchWorkspaceState extends State<MacosSearchWorkspace> {
       case _SearchAction.manage:
         toRoute(Routes.quickSearch);
     }
+  }
+}
+
+class MacSearchResultTools extends StatelessWidget {
+  const MacSearchResultTools({super.key, required this.logic});
+
+  final DesktopSearchPageTabLogic logic;
+
+  @override
+  Widget build(BuildContext context) {
+    final count = logic.state.totalCount;
+    final theme = Theme.of(context);
+    return Wrap(
+      spacing: 12,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        if (count != null)
+          Text(count.toPrintString(),
+              key: const ValueKey('macos-search-count'), style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+        if (logic.canChoosePublishDateOrder) _publishOrderMenu(context),
+      ],
+    );
+  }
+
+  Widget _publishOrderMenu(BuildContext context) {
+    final current = logic.state.searchConfig.publishDateOrder;
+    final labels = {
+      PublishDateOrder.newestFirst: 'searchNewestPublished'.tr,
+      PublishDateOrder.oldestFirst: 'searchOldestPublished'.tr,
+    };
+    final theme = Theme.of(context);
+    return Semantics(
+      button: true,
+      child: PopupMenuButton<PublishDateOrder>(
+        key: const ValueKey('macos-search-publish-order'),
+        tooltip: 'searchPublishOrder'.tr,
+        position: PopupMenuPosition.under,
+        requestFocus: true,
+        onOpened: logic.dismissSuggestions,
+        onSelected: logic.changePublishDateOrder,
+        itemBuilder: (_) => [
+          for (final order in PublishDateOrder.values)
+            PopupMenuItem(
+              key: ValueKey(order == PublishDateOrder.newestFirst ? 'macos-search-publish-newest' : 'macos-search-publish-oldest'),
+              value: order,
+              child: Semantics(
+                selected: order == current,
+                child: Row(
+                  children: [
+                    SizedBox(width: 20, child: order == current ? const Icon(Icons.check, size: 18) : null),
+                    const SizedBox(width: 8),
+                    Flexible(child: Text(labels[order]!)),
+                  ],
+                ),
+              ),
+            ),
+        ],
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 32),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(child: Text(labels[current]!, style: theme.textTheme.labelLarge?.copyWith(color: theme.colorScheme.onSurfaceVariant))),
+                const Icon(Icons.arrow_drop_down, size: 18),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 

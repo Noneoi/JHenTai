@@ -8,6 +8,7 @@ import 'package:get/get.dart';
 import '../../model/gallery.dart';
 import '../../model/jh_layout.dart';
 import '../../network/eh_request.dart';
+import '../../routes/routes.dart';
 import '../../service/gallery_download/gallery_download_service.dart';
 import '../../setting/download_setting.dart';
 import '../../setting/style_setting.dart';
@@ -25,9 +26,10 @@ typedef _SelectedRow = ({Gallery row, GalleryDownloadCandidate snapshot});
 typedef _LayoutDraft = ({LayoutMode layout, int epoch, int credentials, Map<int, _SelectedRow> rows});
 
 class MacGallerySelectionPicker extends StatefulWidget {
-  const MacGallerySelectionPicker({super.key, required this.logic, required this.results});
+  const MacGallerySelectionPicker({super.key, required this.logic, this.tools, required this.results});
 
   final BasePageLogic logic;
+  final Widget? tools;
   final Widget Function(GalleryCardBuilder? decorateCard) results;
 
   @override
@@ -282,18 +284,30 @@ class _MacGallerySelectionPickerState extends State<MacGallerySelectionPicker> {
     await _submit(session, selection.values.map((row) => row.snapshot));
   }
 
-  Future<void> _favorites() async {
+  Future<void> _favorites({bool remove = false}) async {
     final session = _session;
     if (session == null || _selected.isEmpty || _report != null || _dialog != null || _choosingFavorites || _operation != null || !_validSelection(session)) {
       return;
     }
     _choosingFavorites = true;
     try {
-      final finished = await showGalleryFavorites(context, logic: logic, singleCard: false, selection: [
-        for (final entry in _selected.entries)
-          (row: entry.value.row, address: entry.value.snapshot.galleryUrl, title: entry.value.snapshot.title, position: entry.key),
-      ]);
-      if (mounted && _session == session && finished) {
+      final finished = await showGalleryFavorites(
+        context,
+        logic: logic,
+        initialAction: remove ? GalleryFavoriteAction.remove : null,
+        selection: [
+          for (final entry in _selected.entries)
+            (row: entry.value.row, address: entry.value.snapshot.galleryUrl, title: entry.value.snapshot.title, position: entry.key),
+        ],
+      );
+      if (mounted && _session == session && finished != null) {
+        // Confirmed removals leave the folder. Keep only remaining checks for a new confirmation.
+        if (finished == GalleryFavoriteAction.remove && logic.state.route == Routes.favorite) {
+          _pruneMissingRows();
+          if (_selected.isNotEmpty) {
+            return;
+          }
+        }
         _end();
       }
     } finally {
@@ -348,7 +362,7 @@ class _MacGallerySelectionPickerState extends State<MacGallerySelectionPicker> {
           checked: selected,
           label: '${row.title} · GID ${row.gid}',
           child: Material(
-            color: Colors.transparent,
+            color: selected ? colors.primary.withValues(alpha: .09) : Colors.transparent,
             child: InkWell(
               key: ValueKey('gallery-download-row-$position-${row.gid}'),
               onTap: () => _toggle(position, row),
@@ -368,6 +382,25 @@ class _MacGallerySelectionPickerState extends State<MacGallerySelectionPicker> {
     ]);
   }
 
+  Widget _selectionAction(String key, String label, IconData icon, VoidCallback action, {bool compact = false}) {
+    final onPressed = _selected.isEmpty ? null : action;
+    if (compact) {
+      return IconButton(key: ValueKey(key), tooltip: label.tr, icon: Icon(icon), onPressed: onPressed);
+    }
+    return TextButton.icon(key: ValueKey(key), icon: Icon(icon), label: Text(label.tr), onPressed: onPressed);
+  }
+
+  Widget _selectionButton(bool favorites, bool compact) {
+    const key = ValueKey('gallery-download-select');
+    final label = (favorites ? 'selectFavorites' : 'selectGalleries').tr;
+    final start = logic.state.refreshState == LoadingState.loading ? null : _start;
+    const icon = Icon(Icons.checklist_rounded, size: 20);
+    if (compact) {
+      return IconButton(key: key, onPressed: start, tooltip: label, icon: icon);
+    }
+    return TextButton.icon(key: key, onPressed: start, icon: icon, label: Text(label));
+  }
+
   void _stop() {
     final token = _operation;
     if (token != null && !token.isCancelled) {
@@ -382,6 +415,7 @@ class _MacGallerySelectionPickerState extends State<MacGallerySelectionPicker> {
     final report = _report;
     final busy = _operation != null;
     final close = MaterialLocalizations.of(context).closeButtonTooltip;
+    final favorites = logic.state.route == Routes.favorite;
     return CallbackShortcuts(
       bindings: {
         if (session != null) const SingleActivator(LogicalKeyboardKey.escape): busy ? _stop : _end,
@@ -390,45 +424,41 @@ class _MacGallerySelectionPickerState extends State<MacGallerySelectionPicker> {
         focusNode: _focus,
         skipTraversal: true,
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          if (session != null || logic.visibleGalleries.isNotEmpty)
+          if (!busy && report == null && (widget.tools != null || session == null && logic.visibleGalleries.isNotEmpty))
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final compact = widget.tools != null && constraints.maxWidth < MediaQuery.textScalerOf(context).scale(favorites ? 400 : 300);
+                  return Row(children: [
+                    if (widget.tools case final tools?) Expanded(child: tools),
+                    if (session == null && logic.visibleGalleries.isNotEmpty)
+                      ConstrainedBox(
+                        constraints: BoxConstraints(maxWidth: widget.tools == null ? constraints.maxWidth : constraints.maxWidth * .45),
+                        child: _selectionButton(favorites, compact),
+                      ),
+                  ]);
+                },
+              ),
+            ),
+          if (session != null)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 8),
               child: LayoutBuilder(
                   builder: (_, constraints) => Wrap(spacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
-                        if (session == null)
-                          TextButton.icon(
-                            key: const ValueKey('gallery-download-select'),
-                            onPressed: logic.state.refreshState == LoadingState.loading ? null : _start,
-                            icon: const Icon(Icons.checklist),
-                            label: Text('selectGalleries'.tr),
-                          )
-                        else if (busy) ...[
+                        if (busy) ...[
                           const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2)),
                           Text('addingToDownloads'.tr),
                           TextButton(onPressed: _operation!.isCancelled ? null : _stop, child: Text('stopUnsubmittedDownloads'.tr)),
                         ] else ...[
                           if (report == null) ...[
                             Text('downloadSelectedCount'.trParams({'count': '${_selected.length}'})),
-                            TextButton.icon(
-                              key: const ValueKey('gallery-download-confirm'),
-                              onPressed: _selected.isEmpty ? null : _confirm,
-                              icon: const Icon(Icons.file_download_outlined),
-                              label: Text('download'.tr),
-                            ),
-                            if (constraints.maxWidth < 520)
-                              IconButton(
-                                key: const ValueKey('gallery-manage-favorites'),
-                                tooltip: 'manageFavorites'.tr,
-                                icon: const Icon(Icons.favorite_border),
-                                onPressed: _selected.isEmpty ? null : _favorites,
-                              )
-                            else
-                              TextButton.icon(
-                                key: const ValueKey('gallery-manage-favorites'),
-                                icon: const Icon(Icons.favorite_border),
-                                label: Text('manageFavorites'.tr),
-                                onPressed: _selected.isEmpty ? null : _favorites,
-                              ),
+                            _selectionAction('gallery-download-confirm', 'download', Icons.file_download_outlined, _confirm,
+                                compact: favorites && constraints.maxWidth < 520),
+                            _selectionAction('gallery-manage-favorites', 'manageFavorites', Icons.favorite_border, _favorites,
+                                compact: constraints.maxWidth < 520),
+                            if (favorites)
+                              _selectionAction('gallery-remove-favorites', 'batchRemoveFavorites', Icons.heart_broken_outlined, () => _favorites(remove: true)),
                           ] else
                             Text('downloadQueueResults'.tr, style: Theme.of(context).textTheme.titleSmall),
                           IconButton(tooltip: close, onPressed: _end, icon: const Icon(Icons.close)),

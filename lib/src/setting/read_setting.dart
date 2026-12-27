@@ -9,6 +9,7 @@ import 'package:jhentai/src/service/log.dart';
 
 import '../service/jh_service.dart';
 import '../service/macos_reader_super_resolution.dart';
+import 'setting_values.dart';
 
 ReadSetting readSetting = ReadSetting();
 
@@ -20,6 +21,8 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
   final readerBackground = ReaderBackground.black.obs;
   final readerImageBrightness = 100.obs;
   final trimReaderMargins = false.obs;
+  // Older versions displayed 8 but saved 7. Keep existing spacing until edited.
+  static const imageSpaces = [0, 2, 4, 6, 7, 8, 10];
   RxInt imageSpace = 6.obs;
   RxBool showThumbnails = true.obs;
   RxBool showScrollBar = true.obs;
@@ -51,6 +54,7 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
   RxDouble autoModeInterval = 2.0.obs;
   Rx<AutoModeStyle> autoModeStyle = AutoModeStyle.turnPage.obs;
   Rx<TurnPageMode> turnPageMode = TurnPageMode.adaptive.obs;
+  static const preloadChoices = [0, 1, 2, 3, 5, 8, 10];
   RxInt preloadDistance = 1.obs;
   RxInt preloadDistanceLocal = GetPlatform.isIOS ? 3.obs : 8.obs;
   RxInt preloadPageCount = 1.obs;
@@ -62,6 +66,8 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
       (GetPlatform.isDesktop || PlatformDispatcher.instance.views.first.physicalSize.width / PlatformDispatcher.instance.views.first.devicePixelRatio >= 600)
           ? false.obs
           : true.obs;
+  // The reader multiplies this by 1024 to obtain a signed 64-bit byte count.
+  static const maxImageKilobyteLimit = 0x1fffffffffffff;
   RxInt maxImageKilobyte = (1024 * 5).obs;
   final autoUpscaleReaderPages = false.obs;
   final readerUpscaleWidthLimit = MacosReaderSuperResolution.defaultWidthLimit.obs;
@@ -90,110 +96,93 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
       d == ReadDirection.right2leftDoubleColumn ||
       d == ReadDirection.right2leftList;
 
-  bool get isInListReadDirection {
-    if (enableOrientationSpecificReadDirection.isTrue && GetPlatform.isMobile) {
-      return isListDirection(portraitReadDirection.value) || isListDirection(landscapeReadDirection.value);
-    }
-    return isListDirection(readDirection.value);
-  }
+  bool get usesOrientationSpecificDirection => GetPlatform.isMobile && enableOrientationSpecificReadDirection.value;
 
-  bool get isEveryInListReadDirection {
-    if (enableOrientationSpecificReadDirection.isTrue && GetPlatform.isMobile) {
-      return isListDirection(portraitReadDirection.value) && isListDirection(landscapeReadDirection.value);
-    }
-    return isListDirection(readDirection.value);
-  }
+  bool _anyDirection(bool Function(ReadDirection) matches) => usesOrientationSpecificDirection
+      ? matches(portraitReadDirection.value) || matches(landscapeReadDirection.value)
+      : matches(readDirection.value);
 
-  bool get isInSinglePageReadDirection {
-    if (enableOrientationSpecificReadDirection.isTrue && GetPlatform.isMobile) {
-      return isSinglePageDirection(portraitReadDirection.value) || isSinglePageDirection(landscapeReadDirection.value);
-    }
-    return isSinglePageDirection(readDirection.value);
-  }
-
-  bool get isInFitWidthReadDirection {
-    if (enableOrientationSpecificReadDirection.isTrue && GetPlatform.isMobile) {
-      return isFitWidthDirection(portraitReadDirection.value) || isFitWidthDirection(landscapeReadDirection.value);
-    }
-    return isFitWidthDirection(readDirection.value);
-  }
-
-  bool get isInDoubleColumnReadDirection {
-    if (enableOrientationSpecificReadDirection.isTrue && GetPlatform.isMobile) {
-      return isDoubleColumnDirection(portraitReadDirection.value) || isDoubleColumnDirection(landscapeReadDirection.value);
-    }
-    return isDoubleColumnDirection(readDirection.value);
-  }
-
-  bool get isInRight2LeftDirection {
-    if (enableOrientationSpecificReadDirection.isTrue && GetPlatform.isMobile) {
-      return isRight2LeftDirection(portraitReadDirection.value) || isRight2LeftDirection(landscapeReadDirection.value);
-    }
-    return isRight2LeftDirection(readDirection.value);
-  }
+  bool get isInListReadDirection => _anyDirection(isListDirection);
+  bool get isEveryInListReadDirection => usesOrientationSpecificDirection
+      ? isListDirection(portraitReadDirection.value) && isListDirection(landscapeReadDirection.value)
+      : isListDirection(readDirection.value);
+  bool get isInSinglePageReadDirection => _anyDirection(isSinglePageDirection);
+  bool get isInFitWidthReadDirection => _anyDirection(isFitWidthDirection);
+  bool get isInDoubleColumnReadDirection => _anyDirection(isDoubleColumnDirection);
+  bool get isInRight2LeftDirection => _anyDirection(isRight2LeftDirection);
 
   @override
   ConfigEnum get configEnum => ConfigEnum.readSetting;
 
   @override
   void applyBeanConfig(String configString) {
-    Map map = jsonDecode(configString);
+    final map = decodeSettings(configString);
+    if (map == null) {
+      return;
+    }
 
-    enableImmersiveMode.value = map['enableImmersiveMode'];
-    keepScreenAwakeWhenReading.value = map['keepScreenAwakeWhenReading'] ?? keepScreenAwakeWhenReading.value;
-    enableCustomReadBrightness.value = map['enableCustomReadBrightness'] ?? enableCustomReadBrightness.value;
-    customBrightness.value = map['customBrightness'] ?? customBrightness.value;
+    enableImmersiveMode.restore(map['enableImmersiveMode']);
+    keepScreenAwakeWhenReading.restore(map['keepScreenAwakeWhenReading']);
+    enableCustomReadBrightness.restore(map['enableCustomReadBrightness']);
+    customBrightness.restore(boundedSetting(map['customBrightness'], 0, 100));
     readerBackground.value = ReaderBackground.values.asNameMap()[map['readerBackground']] ?? ReaderBackground.black;
-    final brightness = map['readerImageBrightness'];
-    readerImageBrightness.value = brightness is int ? brightness.clamp(0, 100) : 100;
+    readerImageBrightness.value = boundedSetting(map['readerImageBrightness'], 0, 100) ?? 100;
     trimReaderMargins.value = map['trimReaderMargins'] == true;
-    imageSpace.value = map['imageSpace'] ?? imageSpace.value;
-    showThumbnails.value = map['showThumbnails'] ?? showThumbnails.value;
-    showScrollBar.value = map['showScrollBar'] ?? showScrollBar.value;
-    showStatusInfo.value = map['showStatusInfo'] ?? showStatusInfo.value;
-    enablePageTurnByVolumeKeys.value = map['enablePageTurnByVolumeKeys'] ?? enablePageTurnByVolumeKeys.value;
-    enablePageTurnAnime.value = map['enablePageTurnAnime'];
-    enableDoubleTapToScaleUp.value = map['enableDoubleTapToScaleUp'] ?? enableDoubleTapToScaleUp.value;
+    imageSpace.restore(map['imageSpace'], choices: imageSpaces);
+    showThumbnails.restore(map['showThumbnails']);
+    showScrollBar.restore(map['showScrollBar']);
+    showStatusInfo.restore(map['showStatusInfo']);
+    enablePageTurnByVolumeKeys.restore(map['enablePageTurnByVolumeKeys']);
+    enablePageTurnAnime.restore(map['enablePageTurnAnime']);
+    enableDoubleTapToScaleUp.restore(map['enableDoubleTapToScaleUp']);
     final factor = map['doubleTapZoomFactor'];
     doubleTapZoomFactor.value = factor is num && doubleTapZoomFactors.contains(factor) ? factor.toDouble() : defaultDoubleTapZoomFactor;
     wheelZoomModifier.value = ReaderWheelZoomModifier.values.asNameMap()[map['wheelZoomModifier']] ?? ReaderWheelZoomModifier.control;
     holdToZoom.value = map['holdToZoom'] == true;
     singlePageStartCorner.value = ReaderStartCorner.values.asNameMap()[map['singlePageStartCorner']] ?? ReaderStartCorner.automatic;
-    enableTapDragToScaleUp.value = map['enableTapDragToScaleUp'] ?? enableTapDragToScaleUp.value;
-    enableBottomMenu.value = map['enableBottomMenu'] ?? enableBottomMenu.value;
-    enableAutoSwitchGallery.value = map['enableAutoSwitchGallery'] ?? enableAutoSwitchGallery.value;
-    autoModeInterval.value = map['autoModeInterval'] ?? autoModeInterval.value;
-    autoModeStyle.value = AutoModeStyle.values[map['autoModeStyle'] ?? AutoModeStyle.scroll.index];
-    deviceDirection.value = DeviceDirection.values[map['deviceDirection'] ?? DeviceDirection.followSystem.index];
-    readDirection.value = ReadDirection.values[map['readDirection']];
-    notchOptimization.value = map['notchOptimization'] ?? notchOptimization.value;
-    imageRegionWidthRatio.value = map['imageRegionWidthRatio'] ?? imageRegionWidthRatio.value;
-    portraitImageRegionWidthRatio.value = map['portraitImageRegionWidthRatio'] ?? map['imageRegionWidthRatio'] ?? portraitImageRegionWidthRatio.value;
-    landscapeImageRegionWidthRatio.value = map['landscapeImageRegionWidthRatio'] ?? map['imageRegionWidthRatio'] ?? landscapeImageRegionWidthRatio.value;
-    tapZoneConfigJson.value = map['tapZoneConfig'] ?? TapZoneConfig.classic().toJsonString();
+    enableTapDragToScaleUp.restore(map['enableTapDragToScaleUp']);
+    enableBottomMenu.restore(map['enableBottomMenu']);
+    enableAutoSwitchGallery.restore(map['enableAutoSwitchGallery']);
+    final interval = map['autoModeInterval'];
+    if (interval is num && interval.isFinite) {
+      autoModeInterval.value = interval.clamp(0.5, 19.5).toDouble();
+    }
+    autoModeStyle.value = indexedSetting(AutoModeStyle.values, map['autoModeStyle']) ?? AutoModeStyle.scroll;
+    deviceDirection.value = indexedSetting(DeviceDirection.values, map['deviceDirection']) ?? DeviceDirection.followSystem;
+    notchOptimization.restore(map['notchOptimization']);
+    final tapZone = map['tapZoneConfig'];
+    tapZoneConfigJson.value = tapZone is String ? tapZone : TapZoneConfig.classic().toJsonString();
     _cachedTapZoneConfig = null;
-    useThirdPartyViewer.value = map['useThirdPartyViewer'] ?? useThirdPartyViewer.value;
-    thirdPartyViewerPath.value = map['thirdPartyViewerPath'];
-    turnPageMode.value = TurnPageMode.values[map['turnPageMode']];
-    preloadDistance.value = map['preloadDistance'];
-    preloadDistanceLocal.value = map['preloadDistanceLocal'] ?? preloadDistanceLocal.value;
-    preloadPageCount.value = map['preloadPageCount'];
-    preloadPageCountLocal.value = map['preloadPageCountLocal'] ?? preloadPageCountLocal.value;
-    displayFirstPageAlone.value = map['displayFirstPageAlone'] ?? displayFirstPageAlone.value;
-    portraitDisplayFirstPageAlone.value = map['portraitDisplayFirstPageAlone'] ?? map['displayFirstPageAlone'] ?? portraitDisplayFirstPageAlone.value;
-    landscapeDisplayFirstPageAlone.value = map['landscapeDisplayFirstPageAlone'] ?? map['displayFirstPageAlone'] ?? landscapeDisplayFirstPageAlone.value;
-    enableMaxImageKilobyte.value = map['enableMaxImageKilobyte'] ?? enableMaxImageKilobyte.value;
-    maxImageKilobyte.value = map['maxImageKilobyte'] ?? maxImageKilobyte.value;
+    useThirdPartyViewer.restore(map['useThirdPartyViewer']);
+    thirdPartyViewerPath.restore(map['thirdPartyViewerPath']);
+    turnPageMode.restore(indexedSetting(TurnPageMode.values, map['turnPageMode']));
+    preloadDistance.restore(map['preloadDistance'], choices: preloadChoices);
+    preloadDistanceLocal.restore(map['preloadDistanceLocal'], choices: preloadChoices);
+    preloadPageCount.restore(map['preloadPageCount'], choices: preloadChoices);
+    preloadPageCountLocal.restore(map['preloadPageCountLocal'], choices: preloadChoices);
+    enableMaxImageKilobyte.restore(map['enableMaxImageKilobyte']);
+    maxImageKilobyte.restore(boundedSetting(map['maxImageKilobyte'], 1, maxImageKilobyteLimit));
     autoUpscaleReaderPages.value = map['autoUpscaleReaderPages'] == true;
     final widthLimit = map['readerUpscaleWidthLimit'];
     readerUpscaleWidthLimit.value = widthLimit is int && MacosReaderSuperResolution.widthLimits.contains(widthLimit)
         ? widthLimit
         : MacosReaderSuperResolution.defaultWidthLimit;
-    enableOrientationSpecificReadDirection.value = map['enableOrientationSpecificReadDirection'] ?? enableOrientationSpecificReadDirection.value;
-    autoDetectWebtoon.value = map['autoDetectWebtoon'] ?? autoDetectWebtoon.value;
-    /// On first load, migrate existing readDirection to both portrait and landscape
-    portraitReadDirection.value = ReadDirection.values[map['portraitReadDirection'] ?? map['readDirection']];
-    landscapeReadDirection.value = ReadDirection.values[map['landscapeReadDirection'] ?? map['readDirection']];
+    enableOrientationSpecificReadDirection.restore(map['enableOrientationSpecificReadDirection']);
+    autoDetectWebtoon.restore(map['autoDetectWebtoon']);
+
+    // Legacy settings shared a single direction, width and cover-page mode.
+    final direction = indexedSetting(ReadDirection.values, map['readDirection']);
+    readDirection.restore(direction);
+    portraitReadDirection.restore(indexedSetting(ReadDirection.values, map['portraitReadDirection']) ?? direction);
+    landscapeReadDirection.restore(indexedSetting(ReadDirection.values, map['landscapeReadDirection']) ?? direction);
+    final ratio = boundedSetting(map['imageRegionWidthRatio'], 1, 100);
+    imageRegionWidthRatio.restore(ratio);
+    portraitImageRegionWidthRatio.restore(boundedSetting(map['portraitImageRegionWidthRatio'], 1, 100) ?? ratio);
+    landscapeImageRegionWidthRatio.restore(boundedSetting(map['landscapeImageRegionWidthRatio'], 1, 100) ?? ratio);
+    final alone = map['displayFirstPageAlone'];
+    displayFirstPageAlone.restore(alone);
+    portraitDisplayFirstPageAlone.restore(map['portraitDisplayFirstPageAlone'] ?? alone);
+    landscapeDisplayFirstPageAlone.restore(map['landscapeDisplayFirstPageAlone'] ?? alone);
   }
 
   @override
@@ -256,116 +245,52 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
   @override
   void doAfterBeanReady() {}
 
-  Future<void> saveEnableImmersiveMode(bool value) async {
-    log.debug('saveEnableImmersiveMode:$value');
-    enableImmersiveMode.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveEnableImmersiveMode(bool value) => enableImmersiveMode.saveFor(this, value, message: 'saveEnableImmersiveMode:$value');
 
-  Future<void> saveKeepScreenAwakeWhenReading(bool value) async {
-    log.debug('saveKeepScreenAwakeWhenReading:$value');
-    keepScreenAwakeWhenReading.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveKeepScreenAwakeWhenReading(bool value) =>
+      keepScreenAwakeWhenReading.saveFor(this, value, message: 'saveKeepScreenAwakeWhenReading:$value');
 
-  Future<void> saveEnableCustomReadBrightness(bool value) async {
-    log.debug('saveEnableCustomReadBrightness:$value');
-    enableCustomReadBrightness.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveEnableCustomReadBrightness(bool value) =>
+      enableCustomReadBrightness.saveFor(this, value, message: 'saveEnableCustomReadBrightness:$value');
 
-  Future<void> saveCustomBrightness(int value) async {
-    log.debug('saveCustomBrightness:$value');
-    customBrightness.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveCustomBrightness(int value) => customBrightness.saveFor(this, value.clamp(0, 100), message: 'saveCustomBrightness:$value');
 
-  Future<void> saveReaderBackground(ReaderBackground value) async {
-    readerBackground.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveReaderBackground(ReaderBackground value) => readerBackground.saveFor(this, value);
 
-  Future<void> saveReaderImageBrightness(int value) async {
-    readerImageBrightness.value = value.clamp(0, 100);
-    await saveBeanConfig();
-  }
+  Future<void> saveReaderImageBrightness(int value) => readerImageBrightness.saveFor(this, value.clamp(0, 100));
 
-  Future<void> saveTrimReaderMargins(bool value) async {
-    trimReaderMargins.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveTrimReaderMargins(bool value) => trimReaderMargins.saveFor(this, value);
 
-  Future<void> saveImageSpace(int value) async {
-    log.debug('saveImageSpace:$value');
-    imageSpace.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveImageSpace(int value) => imageSpace.saveFor(this, value, choices: imageSpaces, message: 'saveImageSpace:$value');
 
-  Future<void> saveShowThumbnails(bool value) async {
-    log.debug('saveShowThumbnails:$value');
-    showThumbnails.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveShowThumbnails(bool value) => showThumbnails.saveFor(this, value, message: 'saveShowThumbnails:$value');
 
-  Future<void> saveShowScrollBar(bool value) async {
-    log.debug('saveShowScrollBar:$value');
-    showScrollBar.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveShowScrollBar(bool value) => showScrollBar.saveFor(this, value, message: 'saveShowScrollBar:$value');
 
-  Future<void> saveShowStatusInfo(bool value) async {
-    log.debug('saveShowStatusInfo:$value');
-    showStatusInfo.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveShowStatusInfo(bool value) => showStatusInfo.saveFor(this, value, message: 'saveShowStatusInfo:$value');
 
   Future<void> saveAutoModeInterval(double value) async {
-    log.debug('saveAutoModeInterval:$value');
-    autoModeInterval.value = value;
-    await saveBeanConfig();
+    if (value.isFinite) {
+      await autoModeInterval.saveFor(this, value.clamp(0.5, 19.5).toDouble(), message: 'saveAutoModeInterval:$value');
+    }
   }
 
-  Future<void> saveAutoModeStyle(AutoModeStyle value) async {
-    log.debug('saveAutoModeStyle:${value.name}');
-    autoModeStyle.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveAutoModeStyle(AutoModeStyle value) => autoModeStyle.saveFor(this, value, message: 'saveAutoModeStyle:${value.name}');
 
-  Future<void> saveDeviceDirection(DeviceDirection value) async {
-    log.debug('saveDeviceDirection:${value.name}');
-    deviceDirection.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveDeviceDirection(DeviceDirection value) => deviceDirection.saveFor(this, value, message: 'saveDeviceDirection:${value.name}');
 
-  Future<void> saveReadDirection(ReadDirection value) async {
-    log.debug('saveReadDirection:${value.name}');
-    readDirection.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveReadDirection(ReadDirection value) => readDirection.saveFor(this, value, message: 'saveReadDirection:${value.name}');
 
-  Future<void> saveNotchOptimization(bool value) async {
-    log.debug('saveNotchOptimization:$value');
-    notchOptimization.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveNotchOptimization(bool value) => notchOptimization.saveFor(this, value, message: 'saveNotchOptimization:$value');
 
-  Future<void> saveImageRegionWidthRatio(int value) async {
-    log.debug('saveImageRegionWidthRatio:$value');
-    imageRegionWidthRatio.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveImageRegionWidthRatio(int value) =>
+      imageRegionWidthRatio.saveFor(this, value.clamp(1, 100), message: 'saveImageRegionWidthRatio:$value');
 
-  Future<void> savePortraitImageRegionWidthRatio(int value) async {
-    log.debug('savePortraitImageRegionWidthRatio:$value');
-    portraitImageRegionWidthRatio.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> savePortraitImageRegionWidthRatio(int value) =>
+      portraitImageRegionWidthRatio.saveFor(this, value.clamp(1, 100), message: 'savePortraitImageRegionWidthRatio:$value');
 
-  Future<void> saveLandscapeImageRegionWidthRatio(int value) async {
-    log.debug('saveLandscapeImageRegionWidthRatio:$value');
-    landscapeImageRegionWidthRatio.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveLandscapeImageRegionWidthRatio(int value) =>
+      landscapeImageRegionWidthRatio.saveFor(this, value.clamp(1, 100), message: 'saveLandscapeImageRegionWidthRatio:$value');
 
   TapZoneConfig? _cachedTapZoneConfig;
 
@@ -385,176 +310,83 @@ class ReadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCircle
     }
   }
 
-  Future<void> saveTapZoneConfig(TapZoneConfig value) async {
-    log.debug('saveTapZoneConfig:${value.toJsonString()}');
+  Future<void> saveTapZoneConfig(TapZoneConfig value) {
     _cachedTapZoneConfig = value;
-    tapZoneConfigJson.value = value.toJsonString();
-    await saveBeanConfig();
+    final json = value.toJsonString();
+    return tapZoneConfigJson.saveFor(this, json, message: 'saveTapZoneConfig:$json');
   }
 
-  Future<void> saveUseThirdPartyViewer(bool value) async {
-    log.debug('saveUseThirdPartyViewer:$value');
-    useThirdPartyViewer.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveUseThirdPartyViewer(bool value) => useThirdPartyViewer.saveFor(this, value, message: 'saveUseThirdPartyViewer:$value');
 
-  Future<void> saveThirdPartyViewerPath(String? value) async {
-    log.debug('saveThirdPartyViewerPath:$value');
-    thirdPartyViewerPath.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveThirdPartyViewerPath(String? value) => thirdPartyViewerPath.saveFor(this, value, message: 'saveThirdPartyViewerPath:$value');
 
-  Future<void> saveEnablePageTurnByVolumeKeys(bool value) async {
-    log.debug('saveEnablePageTurnByVolumeKeys:$value');
-    enablePageTurnByVolumeKeys.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveEnablePageTurnByVolumeKeys(bool value) =>
+      enablePageTurnByVolumeKeys.saveFor(this, value, message: 'saveEnablePageTurnByVolumeKeys:$value');
 
-  Future<void> saveEnablePageTurnAnime(bool value) async {
-    log.debug('saveEnablePageTurnAnime:$value');
-    enablePageTurnAnime.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveEnablePageTurnAnime(bool value) => enablePageTurnAnime.saveFor(this, value, message: 'saveEnablePageTurnAnime:$value');
 
-  Future<void> saveEnableDoubleTapToScaleUp(bool value) async {
-    log.debug('saveEnableDoubleTapToScaleUp:$value');
-    enableDoubleTapToScaleUp.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveEnableDoubleTapToScaleUp(bool value) =>
+      enableDoubleTapToScaleUp.saveFor(this, value, message: 'saveEnableDoubleTapToScaleUp:$value');
 
-  Future<void> saveDoubleTapZoomFactor(double value) async {
-    doubleTapZoomFactor.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveDoubleTapZoomFactor(double value) => doubleTapZoomFactor.saveFor(this, value, choices: doubleTapZoomFactors);
 
-  Future<void> saveWheelZoomModifier(ReaderWheelZoomModifier value) async {
-    wheelZoomModifier.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveWheelZoomModifier(ReaderWheelZoomModifier value) => wheelZoomModifier.saveFor(this, value);
 
-  Future<void> saveHoldToZoom(bool value) async {
-    holdToZoom.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveHoldToZoom(bool value) => holdToZoom.saveFor(this, value);
 
-  Future<void> saveSinglePageStartCorner(ReaderStartCorner value) async {
-    singlePageStartCorner.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveSinglePageStartCorner(ReaderStartCorner value) => singlePageStartCorner.saveFor(this, value);
 
-  Future<void> saveEnableTapDragToScaleUp(bool value) async {
-    log.debug('saveEnableTapDragToScaleUp:$value');
-    enableTapDragToScaleUp.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveEnableTapDragToScaleUp(bool value) =>
+      enableTapDragToScaleUp.saveFor(this, value, message: 'saveEnableTapDragToScaleUp:$value');
 
-  Future<void> saveEnableBottomMenu(bool value) async {
-    log.debug('saveEnableBottomMenu:$value');
-    enableBottomMenu.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveEnableBottomMenu(bool value) => enableBottomMenu.saveFor(this, value, message: 'saveEnableBottomMenu:$value');
 
-  Future<void> saveEnableAutoSwitchGallery(bool value) async {
-    log.debug('saveEnableAutoSwitchGallery:$value');
-    enableAutoSwitchGallery.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveEnableAutoSwitchGallery(bool value) =>
+      enableAutoSwitchGallery.saveFor(this, value, message: 'saveEnableAutoSwitchGallery:$value');
 
-  Future<void> saveTurnPageMode(TurnPageMode value) async {
-    log.debug('saveTurnPageMode:${value.name}');
-    turnPageMode.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveTurnPageMode(TurnPageMode value) => turnPageMode.saveFor(this, value, message: 'saveTurnPageMode:${value.name}');
 
-  Future<void> savePreloadDistance(int value) async {
-    log.debug('savePreloadDistance:$value');
-    preloadDistance.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> savePreloadDistance(int value) =>
+      preloadDistance.saveFor(this, value, choices: preloadChoices, message: 'savePreloadDistance:$value');
 
-  Future<void> savePreloadDistanceLocal(int value) async {
-    log.debug('savePreloadDistanceLocal:$value');
-    preloadDistanceLocal.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> savePreloadDistanceLocal(int value) =>
+      preloadDistanceLocal.saveFor(this, value, choices: preloadChoices, message: 'savePreloadDistanceLocal:$value');
 
-  Future<void> savePreloadPageCount(int value) async {
-    log.debug('savePreloadPageCount:$value');
-    preloadPageCount.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> savePreloadPageCount(int value) =>
+      preloadPageCount.saveFor(this, value, choices: preloadChoices, message: 'savePreloadPageCount:$value');
 
-  Future<void> savePreloadPageCountLocal(int value) async {
-    log.debug('savePreloadPageCountLocal:$value');
-    preloadPageCountLocal.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> savePreloadPageCountLocal(int value) =>
+      preloadPageCountLocal.saveFor(this, value, choices: preloadChoices, message: 'savePreloadPageCountLocal:$value');
 
-  Future<void> saveDisplayFirstPageAlone(bool value) async {
-    log.debug('saveDisplayFirstPageAlone:$value');
-    displayFirstPageAlone.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveDisplayFirstPageAlone(bool value) => displayFirstPageAlone.saveFor(this, value, message: 'saveDisplayFirstPageAlone:$value');
 
-  Future<void> savePortraitDisplayFirstPageAlone(bool value) async {
-    log.debug('savePortraitDisplayFirstPageAlone:$value');
-    portraitDisplayFirstPageAlone.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> savePortraitDisplayFirstPageAlone(bool value) =>
+      portraitDisplayFirstPageAlone.saveFor(this, value, message: 'savePortraitDisplayFirstPageAlone:$value');
 
-  Future<void> saveLandscapeDisplayFirstPageAlone(bool value) async {
-    log.debug('saveLandscapeDisplayFirstPageAlone:$value');
-    landscapeDisplayFirstPageAlone.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveLandscapeDisplayFirstPageAlone(bool value) =>
+      landscapeDisplayFirstPageAlone.saveFor(this, value, message: 'saveLandscapeDisplayFirstPageAlone:$value');
 
-  Future<void> saveEnableMaxImageKilobyte(bool value) async {
-    log.debug('saveEnableMaxImageKilobyte:$value');
-    enableMaxImageKilobyte.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveEnableMaxImageKilobyte(bool value) =>
+      enableMaxImageKilobyte.saveFor(this, value, message: 'saveEnableMaxImageKilobyte:$value');
 
-  Future<void> saveMaxImageKilobyte(int value) async {
-    log.debug('saveMaxImageKilobyte:$value');
-    maxImageKilobyte.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveMaxImageKilobyte(int value) =>
+      maxImageKilobyte.saveFor(this, value.clamp(1, maxImageKilobyteLimit), message: 'saveMaxImageKilobyte:$value');
 
-  Future<void> saveAutoUpscaleReaderPages(bool value) async {
-    autoUpscaleReaderPages.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveAutoUpscaleReaderPages(bool value) => autoUpscaleReaderPages.saveFor(this, value);
 
-  Future<void> saveReaderUpscaleWidthLimit(int value) async {
-    if (MacosReaderSuperResolution.widthLimits.contains(value)) {
-      readerUpscaleWidthLimit.value = value;
-      await saveBeanConfig();
-    }
-  }
+  Future<void> saveReaderUpscaleWidthLimit(int value) =>
+      readerUpscaleWidthLimit.saveFor(this, value, choices: MacosReaderSuperResolution.widthLimits);
 
-  Future<void> saveEnableOrientationSpecificReadDirection(bool value) async {
-    log.debug('saveEnableOrientationSpecificReadDirection:$value');
-    enableOrientationSpecificReadDirection.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveEnableOrientationSpecificReadDirection(bool value) =>
+      enableOrientationSpecificReadDirection.saveFor(this, value, message: 'saveEnableOrientationSpecificReadDirection:$value');
 
-  Future<void> saveAutoDetectWebtoon(bool value) async {
-    log.debug('saveAutoDetectWebtoon:$value');
-    autoDetectWebtoon.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveAutoDetectWebtoon(bool value) => autoDetectWebtoon.saveFor(this, value, message: 'saveAutoDetectWebtoon:$value');
 
-  Future<void> savePortraitReadDirection(ReadDirection value) async {
-    log.debug('savePortraitReadDirection:${value.name}');
-    portraitReadDirection.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> savePortraitReadDirection(ReadDirection value) =>
+      portraitReadDirection.saveFor(this, value, message: 'savePortraitReadDirection:${value.name}');
 
-  Future<void> saveLandscapeReadDirection(ReadDirection value) async {
-    log.debug('saveLandscapeReadDirection:${value.name}');
-    landscapeReadDirection.value = value;
-    await saveBeanConfig();
-  }
+  Future<void> saveLandscapeReadDirection(ReadDirection value) =>
+      landscapeReadDirection.saveFor(this, value, message: 'saveLandscapeReadDirection:${value.name}');
 }
 
 enum DeviceDirection { followSystem, landscape, portrait }

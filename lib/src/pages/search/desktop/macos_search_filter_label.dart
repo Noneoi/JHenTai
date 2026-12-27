@@ -59,21 +59,11 @@ String macosSearchLanguageName(String language) {
 }
 
 String _categoryLabel(SearchConfig config) {
-  final categories = {
-    'Doujinshi': config.includeDoujinshi,
-    'Manga': config.includeManga,
-    'Image Set': config.includeImageSet,
-    'Game CG': config.includeGameCg,
-    'Artist CG': config.includeArtistCG,
-    'Cosplay': config.includeCosplay,
-    'Non-H': config.includeNonH,
-    'Asian Porn': config.includeAsianPorn,
-    'Western': config.includeWestern,
-    'Misc': config.includeMisc,
-  };
   final included = <String>[];
   final excluded = <String>[];
-  categories.forEach((name, enabled) => (enabled ? included : excluded).add(name.tr));
+  for (final category in SearchCategory.values) {
+    (category.isIncluded(config) ? included : excluded).add(category.name.tr);
+  }
   if (excluded.isNotEmpty && excluded.length < included.length) {
     return 'searchExceptCategories'.trParams({'categories': excluded.join(' / ')});
   }

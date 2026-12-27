@@ -47,8 +47,30 @@ class EHGalleryCategoryTag extends StatelessWidget {
         child: Text(
           category,
           overflow: TextOverflow.ellipsis,
-          style: enabled ? textStyle : textStyle.copyWith(color: UIConfig.galleryCategoryTagDisabledTextColor(context)),
+          // An unselected filter is still tappable.
+          style: enabled || onTap != null ? textStyle : textStyle.copyWith(color: UIConfig.galleryCategoryTagDisabledTextColor(context)),
         ),
+      ),
+    );
+  }
+}
+
+class MacGalleryCategory extends StatelessWidget {
+  final String category;
+
+  final double fontSize;
+
+  const MacGalleryCategory({super.key, required this.category, this.fontSize = 11});
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return IntrinsicWidth(
+      child: EHGalleryCategoryTag(
+        category: category,
+        color: (UIConfig.galleryCategoryColor[category] ?? colors.primary).withValues(alpha: 0.16),
+        textStyle: TextStyle(fontSize: fontSize, height: 1.2, color: colors.onSurface, fontWeight: FontWeight.w500),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
       ),
     );
   }

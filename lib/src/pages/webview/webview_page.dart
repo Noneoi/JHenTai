@@ -14,7 +14,7 @@ class WebviewPage extends StatefulWidget {
   _WebviewPageState createState() => _WebviewPageState();
 }
 
-class _WebviewPageState extends State<WebviewPage> {
+class _WebviewPageState extends State<WebviewPage> with SafeSetStateMixin {
   late final String title;
   late final Function? pageStartedCallback;
   late final Function? pageFinishedCallback;

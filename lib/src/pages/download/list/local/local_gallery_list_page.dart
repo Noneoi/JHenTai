@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_slidable/flutter_slidable.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/service/local_gallery_service.dart';
-import 'package:jhentai/src/widget/fade_slide_widget.dart';
 import 'package:jhentai/src/widget/loading_state_indicator.dart';
 import 'package:path/path.dart' as p;
 
@@ -96,41 +95,20 @@ class LocalGalleryListPage extends StatelessWidget with Scroll2TopPageMixin {
                 padding: const EdgeInsets.only(bottom: 80),
                 itemCount: logic.computeItemCount(),
                 itemBuilder: (context, index) {
-                  if (logic.isAtRootPath) {
-                    return rootDirectoryItemBuilder(context, index);
+                  if (!logic.isAtRootPath) {
+                    if (index == 0) {
+                      return parentDirectoryItemBuilder(context);
+                    }
+                    index--;
                   }
-
-                  if (index == 0) {
-                    return parentDirectoryItemBuilder(context);
-                  }
-
-                  index--;
-
-                  if (index < logic.computeCurrentDirectoryCount()) {
-                    return childDirectoryItemBuilder(context, index);
-                  }
-
-                  return galleryItemBuilder(context, index - logic.computeCurrentDirectoryCount());
+                  final folders = logic.computeCurrentDirectoryCount();
+                  return index < folders ? childDirectoryItemBuilder(context, index) : galleryItemBuilder(context, index - folders);
                 },
               ),
             ),
           ),
         ),
       ),
-    );
-  }
-
-  Widget rootDirectoryItemBuilder(BuildContext context, int index) {
-    String childPath = logic.computeChildPath(index);
-
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () => logic.pushRoute(childPath),
-      child: _buildDirectory(
-        context,
-        logic.isAtRootPath ? childPath : p.relative(childPath, from: state.currentPath),
-        Icons.folder_special,
-      ).marginAll(5),
     );
   }
 
@@ -151,7 +129,7 @@ class LocalGalleryListPage extends StatelessWidget with Scroll2TopPageMixin {
       child: _buildDirectory(
         context,
         logic.isAtRootPath ? childPath : p.relative(childPath, from: state.currentPath),
-        Icons.folder_open,
+        logic.isAtRootPath ? Icons.folder_special : Icons.folder_open,
       ).marginAll(5),
     );
   }
@@ -181,23 +159,12 @@ class LocalGalleryListPage extends StatelessWidget with Scroll2TopPageMixin {
     LocalGallery gallery = localGalleryService.path2GalleryDir[state.currentPath]![index];
 
     return Slidable(
-      key: Key(gallery.title),
+      key: ValueKey(gallery.path),
       endActionPane: _buildEndActionPane(context, gallery),
       child: GestureDetector(
         onSecondaryTapDown: (details) => logic.showBottomSheet(gallery, context, position: details.globalPosition),
         onLongPressStart: (details) => logic.showBottomSheet(gallery, context, position: details.globalPosition),
-        child: FadeSlideWidget(
-          show: !state.removedGalleryTitles.contains(gallery.title),
-          child: _buildGallery(gallery, context).marginAll(5),
-          afterAnimation: (bool show, bool isInit) {
-            if (!show && !isInit) {
-              Get.engine.addPostFrameCallback(
-                (_) => localGalleryService.deleteGallery(gallery, state.currentPath),
-              );
-              state.removedGalleryTitles.remove(gallery.title);
-            }
-          },
-        ),
+        child: _buildGallery(gallery, context).marginAll(5),
       ),
     );
   }

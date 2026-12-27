@@ -34,26 +34,25 @@ class DesktopLayoutPage extends StatelessWidget {
 
   Widget _leftTabBar(BuildContext context) {
     return Material(
-      child: Container(
-        color: UIConfig.backGroundColor(context),
+      color: UIConfig.isMacOS ? Theme.of(context).colorScheme.surfaceContainerLow : UIConfig.backGroundColor(context),
 
-        /// tab bar touches the left screen edge, e.g. display cutout in landscape
-        child: SafeArea(
-          top: false,
-          bottom: false,
-          right: false,
-          child: SizedBox(
-            width: UIConfig.desktopLeftTabBarWidth,
-            child: GetBuilder<DesktopLayoutPageLogic>(
-              id: logic.tabBarId,
-              builder: (_) => ScrollConfiguration(
-                behavior: UIConfig.scrollBehaviourWithoutScrollBarWithMouse,
-                child: ListView.builder(
-                  controller: state.leftTabBarScrollController,
-                  itemCount: state.icons.length,
-                  itemExtent: UIConfig.desktopLeftTabBarItemHeight,
-                  itemBuilder: _tabBarIcon,
-                ),
+      /// tab bar touches the left screen edge, e.g. display cutout in landscape
+      child: SafeArea(
+        top: false,
+        bottom: false,
+        right: false,
+        child: SizedBox(
+          width: UIConfig.desktopLeftTabBarWidth,
+          child: GetBuilder<DesktopLayoutPageLogic>(
+            id: logic.tabBarId,
+            builder: (_) => ScrollConfiguration(
+              behavior: UIConfig.scrollBehaviourWithoutScrollBarWithMouse,
+              child: ListView.builder(
+                controller: state.leftTabBarScrollController,
+                itemCount: state.icons.length,
+                padding: UIConfig.isMacOS ? const EdgeInsets.symmetric(vertical: 6) : null,
+                itemExtent: UIConfig.desktopLeftTabBarItemHeight,
+                itemBuilder: _tabBarIcon,
               ),
             ),
           ),
@@ -62,7 +61,62 @@ class DesktopLayoutPage extends StatelessWidget {
     );
   }
 
+  Widget _macTabBarIcon(BuildContext context, int index) {
+    final item = state.icons[index];
+    final selected = state.selectedTabIndex == index;
+    final colors = Theme.of(context).colorScheme;
+    final label = item.name.name.tr;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+      child: Semantics(
+        selected: selected,
+        child: IconButton(
+          onPressed: () => logic.handleTapTabBarButton(index),
+          style: IconButton.styleFrom(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
+            backgroundColor: selected ? colors.primaryContainer : Colors.transparent,
+            foregroundColor: selected ? colors.onPrimaryContainer : colors.onSurfaceVariant,
+            hoverColor: colors.onSurface.withValues(alpha: 0.07),
+            focusColor: colors.primary.withValues(alpha: 0.16),
+            iconSize: 22,
+          ),
+          icon: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              selected ? Icon(item.selectedIcon.icon) : item.unselectedIcon,
+              const SizedBox(height: 3),
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 116),
+                    child: Text(
+                      label,
+                      maxLines: 2,
+                      textAlign: TextAlign.center,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        height: 1.1,
+                        fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                        color: selected ? colors.onPrimaryContainer : colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _tabBarIcon(BuildContext context, int index) {
+    if (UIConfig.isMacOS) {
+      return _macTabBarIcon(context, index);
+    }
     return MouseRegion(
       onEnter: (_) => logic.updateHoveringTabIndex(index),
       onExit: (_) => logic.updateHoveringTabIndex(null),

@@ -2,29 +2,54 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 
 import '../enum/config_enum.dart';
 import '../service/local_config_service.dart';
 import '../setting/network_setting.dart';
 import '../utils/cookie_util.dart';
+import 'eh_cache_manager.dart' show CacheResponse, EHCacheManager;
+
+typedef SessionGuard = bool Function();
+
+/// Cookies private to one login, including its verification requests.
+/// Nothing here can update the live jar or a configuration row.
+final class LoginCookies {
+  final values = [Cookie('nw', '1'), Cookie('datatags', '1')];
+
+  void accept(List<Cookie> incoming) {
+    EHCookieManager.filter(incoming);
+    values.removeWhere((old) => incoming.any((c) => c.name == old.name));
+    values.addAll(incoming);
+  }
+}
 
 class EHCookieManager extends Interceptor {
   static const anonymousRequestExtraKey = 'ehAnonymousRequest';
   static const preserveCookieJarExtraKey = 'ehPreserveCookieJar';
+  static const sessionGuardKey = 'ehSessionGuard';
+  static const loginKey = 'ehLogin';
+
+  bool _current(RequestOptions options) => (options.extra[sessionGuardKey] as bool Function()?)?.call() ?? true;
   final LocalConfigService localConfigService;
   final void Function() onAccountChanged;
   final void Function(bool accountChanged) onFavoriteSessionChanged;
+  final SessionGuard Function()? captureSession;
+  final bool Function()? accountInvalid;
+  // Profile numbers are local to the selected site. Changing sp within
+  // that list does not change the account which owns the list.
+  Object _accessRevision = Object();
+  Object get accessRevision => _accessRevision;
+  Future<bool> Function(String value, SessionGuard current, bool refreshKey, void Function() publish)? commitResponse;
 
   List<Cookie> cookies = [Cookie('nw', '1'), Cookie('datatags', '1')];
 
-  EHCookieManager(this.localConfigService, {required this.onAccountChanged, required this.onFavoriteSessionChanged});
+  EHCookieManager(this.localConfigService, {required this.onAccountChanged, required this.onFavoriteSessionChanged, this.captureSession, this.accountInvalid});
 
   (String?, String?) get _account => (
         cookies.where((cookie) => cookie.name == 'ipb_member_id').firstOrNull?.value,
         cookies.where((cookie) => cookie.name == 'ipb_pass_hash').firstOrNull?.value,
       );
-
-  String? get _exAccess => cookies.where((cookie) => cookie.name == 'igneous').firstOrNull?.value;
 
   bool matchesAccount(int? memberId, String? passHash) {
     final (cookieId, cookieHash) = _account;
@@ -33,53 +58,143 @@ class EHCookieManager extends Interceptor {
         int.tryParse(cookieId ?? '') == memberId && passHash == cookieHash;
   }
 
-  void _notifySessionChange((String?, String?) previousAccount, String? previousExAccess) {
-    final changedAccount = _account != previousAccount;
+  void _notifySessionChange(Set<String> changed) {
+    final changedAccount = changed.contains('ipb_member_id') || changed.contains('ipb_pass_hash');
+    if (changedAccount || changed.contains('igneous')) {
+      _accessRevision = Object();
+    }
     if (changedAccount) {
       onAccountChanged();
     }
-    if (changedAccount || _exAccess != previousExAccess) {
+    if (changedAccount || changed.contains('igneous') || changed.contains('sp')) {
       onFavoriteSessionChanged(changedAccount);
     }
   }
 
-  Future<void> initCookies() async {
-    String? string = await localConfigService.read(configKey: ConfigEnum.ehCookie);
-    if (string != null) {
-      List list = jsonDecode(string);
-      cookies.addAll(list.cast<String>().map(Cookie.fromSetCookieValue).toList());
+  static List<Cookie> decode(String? value) {
+    if (value == null) {
+      return [];
     }
+    final raw = jsonDecode(value) as List;
+    return raw.cast<String>().map(Cookie.fromSetCookieValue).toList();
   }
 
-  Future<void> replaceCookies(List<Cookie> cookies) async {
-    final previousAccount = _account;
-    final previousExAccess = _exAccess;
-    this.cookies.removeWhere((cookie) => cookies.any((c) => c.name == cookie.name));
-    this.cookies.addAll(cookies);
-    _notifySessionChange(previousAccount, previousExAccess);
+  Future<void> initCookies() async {
+    String? string = await localConfigService.read(configKey: ConfigEnum.ehCookie);
+    cookies.addAll(decode(string));
+  }
 
-    List<Cookie> storeCookies = List.from(this.cookies)..removeWhere((cookie) => cookie.name == 'nw' || cookie.name == 'datatags');
-    await localConfigService.write(configKey: ConfigEnum.ehCookie, value: jsonEncode(storeCookies.map((cookie) => cookie.toString()).toList()));
+  Set<String> _changes(List<Cookie> incoming) {
+    // Requests send all values, including duplicates. Compare each name in
+    // wire order before treating an entire passive update as redundant.
+    List<String> values(List<Cookie> source, String name) => [for (final c in source) if (c.name == name) c.value];
+    final names = {for (final cookie in incoming) cookie.name};
+    return {for (final name in names) if (!listEquals(values(cookies, name), values(incoming, name))) name};
+  }
+
+  Future<void> replaceCookies(List<Cookie> incoming, {bool passive = false}) async {
+    final changed = _changes(incoming);
+    if (passive && changed.isEmpty) {
+      return;
+    }
+    cookies.removeWhere((cookie) => incoming.any((c) => c.name == cookie.name));
+    cookies.addAll(incoming);
+    _notifySessionChange(changed);
+
+    await _persistCookies();
   }
 
   Future<void> removeCookies(List<String> cookieNames) async {
-    final previousAccount = _account;
-    final previousExAccess = _exAccess;
-    cookies.removeWhere((cookie) => cookieNames.any((name) => cookie.name == name));
-    _notifySessionChange(previousAccount, previousExAccess);
+    final removed = {for (final c in cookies) if (cookieNames.contains(c.name)) c.name};
+    cookies.removeWhere((cookie) => removed.contains(cookie.name));
+    _notifySessionChange(removed);
 
-    List<Cookie> storeCookies = List.from(cookies)..removeWhere((cookie) => cookie.name == 'nw' || cookie.name == 'datatags');
-    await localConfigService.write(configKey: ConfigEnum.ehCookie, value: jsonEncode(storeCookies.map((cookie) => cookie.toString()).toList()));
+    await _persistCookies();
+  }
+
+  static Iterable<Cookie> persistentCookies(List<Cookie> source) => source.where((cookie) => cookie.name != 'nw' && cookie.name != 'datatags');
+
+  static String encode(List<Cookie> source) => jsonEncode([for (final cookie in persistentCookies(source)) cookie.toString()]);
+
+  void publish(List<Cookie> next) {
+    final removed = cookies.where((old) => !next.any((c) => c.name == old.name));
+    final changed = {..._changes(next), for (final c in removed) c.name};
+    cookies = List.of(next);
+    _notifySessionChange(changed);
+  }
+
+  // Keep the in-memory change synchronous. Order whole-jar writes with
+  // login and logout even if the previous write is still awaiting SQLite.
+  Future<void> _persistCookies() {
+    final saved = encode(cookies);
+    return localConfigService.withConfigEdit(ConfigEnum.ehCookie, () async {
+      await localConfigService.write(configKey: ConfigEnum.ehCookie, value: saved);
+    });
+  }
+
+  // A live response from a displaced process must not replace the jar of
+  // its successor. Rebuild from the latest jar inside the existing queue.
+  Future<void> saveResponse(List<Cookie> incoming, SessionGuard valid, void Function() accepted) {
+    filter(incoming);
+    if (incoming.isEmpty || _changes(incoming).isEmpty) {
+      return Future.value();
+    }
+    return localConfigService.withConfigEdit(ConfigEnum.ehCookie, () async {
+      if (!valid()) {
+        throw StateError('Cookie session changed');
+      }
+      final changed = _changes(incoming);
+      if (changed.isEmpty) {
+        return;
+      }
+      final before = List.of(cookies);
+      // Do not reorder credentials repeated verbatim alongside an sk
+      // rotation. _changes compares every value of each name in wire order.
+      final edits = incoming.where((c) => changed.contains(c.name)).toList();
+      final next = [...cookies.where((c) => !changed.contains(c.name)), ...edits];
+      bool current() => valid() && listEquals(before, cookies);
+      final refreshKey = edits.length == 1 && edits.single.name == 'sk' && edits.single.value.isNotEmpty;
+      void publish() {
+        // A cancellation after COMMIT can stop delivery, but the same
+        // client's next edit must start from the committed jar.
+        if (!listEquals(before, cookies)) {
+          throw StateError('Cookie jar replaced');
+        }
+        final deliver = valid();
+        cookies = next;
+        _notifySessionChange(changed);
+        if (!deliver) {
+          throw StateError('Cookie response superseded');
+        }
+        accepted();
+      }
+
+      if (!await commitResponse!(encode(next), current, refreshKey, publish)) {
+        throw StateError('Cookie update declined');
+      }
+    });
   }
 
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
     try {
-      if (options.extra[anonymousRequestExtraKey] == true) {
+      final anonymous = options.extra[anonymousRequestExtraKey] == true;
+      final attach = !anonymous && networkSetting.allHostAndIPs.contains(options.uri.host);
+      if (attach && captureSession != null && options.extra[preserveCookieJarExtraKey] != true && !options.extra.containsKey(EHCacheManager.detailGuardKey)) {
+        options.extra.putIfAbsent(sessionGuardKey, captureSession!);
+      }
+      // Check immediately before adding credentials, after any queued work.
+      final invalid = attach && options.extra[loginKey] is! LoginCookies && accountInvalid?.call() == true;
+      if (invalid || !_current(options) || !EHCacheManager.acceptsDetail(options)) {
+        handler.reject(DioException.requestCancelled(requestOptions: options, reason: 'Account changed'));
+        return;
+      }
+      if (anonymous) {
         options.headers.removeWhere((key, _) =>
             key.toLowerCase() == HttpHeaders.cookieHeader || key.toLowerCase() == HttpHeaders.authorizationHeader);
-      } else if (networkSetting.allHostAndIPs.contains(options.uri.host)) {
-        options.headers[HttpHeaders.cookieHeader] = CookieUtil.parse2String(cookies);
+      } else if (attach) {
+        final login = options.extra[loginKey];
+        options.headers[HttpHeaders.cookieHeader] = CookieUtil.parse2String(login is LoginCookies ? login.values : cookies);
       }
       handler.next(options);
     } on Exception catch (e, stackTrace) {
@@ -89,46 +204,94 @@ class EHCookieManager extends Interceptor {
   }
 
   @override
-  void onResponse(Response response, ResponseInterceptorHandler handler) {
+  void onResponse(Response response, ResponseInterceptorHandler handler) async {
     try {
-      if (response.requestOptions.extra[anonymousRequestExtraKey] != true && response.requestOptions.extra[preserveCookieJarExtraKey] != true) {
-        _saveEHCookies(response);
+      final options = response.requestOptions;
+      if (options.cancelToken?.cancelError case final error?) {
+        return handler.reject(error, true);
+      }
+      if (!EHCacheManager.acceptsDetail(options)) {
+        return handler.reject(DioException.requestCancelled(requestOptions: options, reason: 'Detail session changed'), true);
+      }
+      // A cache hit re-enters this interceptor. A live 304 can set cookies.
+      if (response.extra[CacheResponse.extraKey] == null &&
+          _current(options) &&
+          options.extra[anonymousRequestExtraKey] != true &&
+          options.extra[preserveCookieJarExtraKey] != true &&
+          response.headers[HttpHeaders.setCookieHeader] != null &&
+          networkSetting.allHostAndIPs.contains(options.uri.host)) {
+        final incoming = _responseCookies(response);
+        if (options.extra[loginKey] case final LoginCookies login) {
+          login.accept(incoming);
+          return handler.next(response);
+        }
+        final passive = options.extra[loginKey] != true;
+        // A valid Set-Cookie may itself rotate the generation. Distinguish
+        // that from a second change while persisting the accepted response.
+        var accepted = captureSession?.call();
+        if (commitResponse != null && passive) {
+          final started = accepted!;
+          await saveResponse(incoming, () => started() && options.cancelToken?.isCancelled != true, () => accepted = captureSession!());
+        } else {
+          final pending = storeEHCookies(incoming, passive: passive);
+          accepted = captureSession?.call();
+          await pending;
+        }
+        if (accepted != null && options.extra.containsKey(EHCacheManager.detailGuardKey)) {
+          if (!accepted!()) {
+            return handler.reject(DioException.requestCancelled(requestOptions: options, reason: 'Detail session changed'), true);
+          }
+          // Only this response's own authorized update can advance its
+          // delivery guard. The cache write still uses the original guard.
+          response.extra[EHCacheManager.detailGuardKey] = accepted;
+        }
       }
       handler.next(response);
-    } on Exception catch (e, s) {
-      final err = DioException(requestOptions: response.requestOptions, error: e, stackTrace: s);
-      return handler.reject(err, true);
+    } catch (e, s) {
+      if (response.requestOptions.cancelToken?.cancelError case final error?) {
+        return handler.reject(error, true);
+      }
+      // Neither a parser exception nor a database error may expose cookies.
+      return handler.reject(DioException(requestOptions: response.requestOptions, error: e.runtimeType, stackTrace: s), true);
     }
   }
 
-  Future<void> storeEHCookies(List<Cookie> cookies) async {
+  static void filter(List<Cookie> cookies) {
     /// https://github.com/Ehviewer-Overhauled/Ehviewer/issues/873
     cookies.removeWhere((cookie) => cookie.name == '__utmp');
     cookies.removeWhere((cookie) => cookie.name == 'igneous' && cookie.value == 'mystery');
-    await replaceCookies(cookies);
+  }
+
+  Future<void> storeEHCookies(List<Cookie> cookies, {bool passive = false}) async {
+    filter(cookies);
+    if (cookies.isNotEmpty) {
+      await replaceCookies(cookies, passive: passive);
+    }
   }
 
   Future<bool> removeAllCookies({required bool clearImmediately}) async {
-    final deletion = localConfigService.delete(configKey: ConfigEnum.ehCookie);
+    final deletion = localConfigService.withConfigEdit(ConfigEnum.ehCookie, () => localConfigService.delete(configKey: ConfigEnum.ehCookie));
     if (!clearImmediately) {
       await deletion;
     }
-    final previousAccount = _account;
-    final previousExAccess = _exAccess;
+    final removed = {for (final c in cookies) c.name};
     cookies = [Cookie('nw', '1'), Cookie('datatags', '1')];
-    _notifySessionChange(previousAccount, previousExAccess);
+    _notifySessionChange(removed);
     return deletion;
   }
 
-  Future<void> _saveEHCookies(Response response) async {
-    List<String>? cookieStrs = response.headers[HttpHeaders.setCookieHeader];
-    if (cookieStrs == null) {
-      return;
+  List<Cookie> _responseCookies(Response response) {
+    final incoming = <Cookie>[];
+    for (final header in response.headers[HttpHeaders.setCookieHeader]!) {
+      try {
+        final cookie = Cookie.fromSetCookieValue(header);
+        incoming.add(Cookie(cookie.name, cookie.value));
+      } on HttpException {
+        continue;
+      } on FormatException {
+        continue;
+      }
     }
-
-    if (networkSetting.allHostAndIPs.contains(response.requestOptions.uri.host)) {
-      List<Cookie> cookies = cookieStrs.map(Cookie.fromSetCookieValue).map((cookie) => Cookie(cookie.name, cookie.value)).toList();
-      await storeEHCookies(cookies);
-    }
+    return incoming;
   }
 }

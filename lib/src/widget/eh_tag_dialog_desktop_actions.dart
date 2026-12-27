@@ -1,36 +1,23 @@
 import 'package:flutter/material.dart';
-import 'package:get/get.dart';
-import 'package:jhentai/src/config/ui_config.dart';
-import 'package:jhentai/src/widget/loading_state_indicator.dart';
 
-class EHTagDialogDesktopActions extends StatelessWidget {
-  final bool? currentVote;
-  final LoadingState voteUpState;
-  final LoadingState voteDownState;
-  final LoadingState addWatchedTagState;
-  final LoadingState addHiddenTagState;
-  final ({int tagSetNo, bool watched, bool hidden})? tagInfo;
+import '../enum/loading_state.dart';
+import 'eh_tag_dialog_actions.dart';
 
-  final VoidCallback onVoteUp;
-  final VoidCallback onVoteDown;
-  final VoidCallback onFollow;
-  final VoidCallback onHide;
-  final VoidCallback onGotoTagSets;
-
+class EHTagDialogDesktopActions extends EHTagDialogActions {
   const EHTagDialogDesktopActions({
-    Key? key,
-    required this.currentVote,
-    required this.voteUpState,
-    required this.voteDownState,
-    required this.addWatchedTagState,
-    required this.addHiddenTagState,
-    required this.tagInfo,
-    required this.onVoteUp,
-    required this.onVoteDown,
-    required this.onFollow,
-    required this.onHide,
-    required this.onGotoTagSets,
-  }) : super(key: key);
+    super.key,
+    required super.currentVote,
+    required super.voteUpState,
+    required super.voteDownState,
+    required super.addWatchedTagState,
+    required super.addHiddenTagState,
+    required super.tagInfo,
+    required super.onVoteUp,
+    required super.onVoteDown,
+    required super.onFollow,
+    required super.onHide,
+    required super.onGotoTagSets,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -39,112 +26,33 @@ class EHTagDialogDesktopActions extends StatelessWidget {
       child: Wrap(
         alignment: WrapAlignment.spaceEvenly,
         crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          _ActionButton(
-            activeIcon: Icons.thumb_up,
-            inactiveIcon: Icons.thumb_up_outlined,
-            label: 'tagActionAccurate'.tr,
-            active: currentVote == true,
-            state: voteUpState,
-            tooltip: 'tagActionVoteUpTooltip'.tr,
-            onTap: onVoteUp,
-          ),
-          _ActionButton(
-            activeIcon: Icons.thumb_down,
-            inactiveIcon: Icons.thumb_down_outlined,
-            label: 'tagActionInaccurate'.tr,
-            active: currentVote == false,
-            state: voteDownState,
-            tooltip: 'tagActionVoteDownTooltip'.tr,
-            onTap: onVoteDown,
-          ),
-          // A tag can only be in one state on EH: once watched, the hide button is
-          // redundant (and vice versa), so only show the inactive-state action.
-          if (tagInfo?.hidden != true)
-            _ActionButton(
-              activeIcon: Icons.favorite,
-              inactiveIcon: Icons.favorite_border,
-              label: 'tagActionFollow'.tr,
-              active: tagInfo?.watched == true,
-              state: addWatchedTagState,
-              tooltip: tagInfo?.watched == true ? '${'watched'.tr} · #${tagInfo!.tagSetNo}' : 'tagActionFollowHint'.tr,
-              onTap: onFollow,
-            ),
-          if (tagInfo?.watched != true)
-            _ActionButton(
-              activeIcon: Icons.visibility_off,
-              inactiveIcon: Icons.visibility_off_outlined,
-              label: 'tagActionHide'.tr,
-              active: tagInfo?.hidden == true,
-              state: addHiddenTagState,
-              tooltip: tagInfo?.hidden == true ? '${'hidden'.tr} · #${tagInfo!.tagSetNo}' : 'tagActionHideHint'.tr,
-              onTap: onHide,
-            ),
-          _ActionButton(
-            activeIcon: Icons.settings,
-            inactiveIcon: Icons.settings_outlined,
-            label: 'tagActionTagSets'.tr,
-            active: false,
-            state: LoadingState.idle,
-            tooltip: 'tagActionTagSetsHint'.tr,
-            onTap: onGotoTagSets,
-          ),
-        ],
+        children: [for (final action in actions) _button(context, action)],
       ),
     );
   }
-}
 
-class _ActionButton extends StatelessWidget {
-  final IconData activeIcon;
-  final IconData inactiveIcon;
-  final String label;
-  final bool active;
-  final LoadingState state;
-  final String? tooltip;
-  final VoidCallback onTap;
-
-  const _ActionButton({
-    required this.activeIcon,
-    required this.inactiveIcon,
-    required this.label,
-    required this.active,
-    required this.state,
-    this.tooltip,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    Color color = active ? UIConfig.tagDialogLikedButtonColor(context) : UIConfig.tagDialogButtonColor(context);
-
-    Widget icon;
-    if (state == LoadingState.loading) {
-      icon = const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2));
-    } else {
-      icon = _PulseIcon(
-        trigger: state == LoadingState.success,
-        child: Icon(active ? activeIcon : inactiveIcon, size: 20),
-      );
-    }
-
-    Widget button = TextButton(
-      onPressed: onTap,
-      style: TextButton.styleFrom(
-        foregroundColor: color,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          icon,
-          const SizedBox(height: 4),
-          Text(label, style: const TextStyle(fontSize: 12)),
-        ],
+  Widget _button(BuildContext context, TagDialogAction action) {
+    return Tooltip(
+      message: action.tooltip,
+      child: TextButton(
+        onPressed: action.onTap,
+        style: TextButton.styleFrom(
+          foregroundColor: action.color(context),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (action.state == LoadingState.loading)
+              const SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2))
+            else
+              _PulseIcon(trigger: action.state == LoadingState.success, child: Icon(action.icon, size: 20)),
+            const SizedBox(height: 4),
+            Text(action.label, style: const TextStyle(fontSize: 12)),
+          ],
+        ),
       ),
     );
-
-    return tooltip == null ? button : Tooltip(message: tooltip!, child: button);
   }
 }
 
@@ -161,6 +69,11 @@ class _PulseIcon extends StatefulWidget {
 class _PulseIconState extends State<_PulseIcon> with SingleTickerProviderStateMixin {
   late final AnimationController _controller = AnimationController(vsync: this, duration: const Duration(milliseconds: 400));
 
+  late final _scale = TweenSequence<double>([
+    TweenSequenceItem(tween: Tween(begin: 1.0, end: 1.3), weight: 50),
+    TweenSequenceItem(tween: Tween(begin: 1.3, end: 1.0), weight: 50),
+  ]).animate(_controller.drive(CurveTween(curve: Curves.easeInOut)));
+
   @override
   void didUpdateWidget(_PulseIcon oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -176,13 +89,5 @@ class _PulseIconState extends State<_PulseIcon> with SingleTickerProviderStateMi
   }
 
   @override
-  Widget build(BuildContext context) {
-    return ScaleTransition(
-      scale: TweenSequence<double>([
-        TweenSequenceItem(tween: Tween(begin: 1.0, end: 1.3), weight: 50),
-        TweenSequenceItem(tween: Tween(begin: 1.3, end: 1.0), weight: 50),
-      ]).animate(CurvedAnimation(parent: _controller, curve: Curves.easeInOut)),
-      child: widget.child,
-    );
-  }
+  Widget build(BuildContext context) => ScaleTransition(scale: _scale, child: widget.child);
 }

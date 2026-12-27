@@ -55,3 +55,23 @@ String detailPageHtml(GalleryUrl gallery, {int pages = 5, int group = 0, int? re
     <div id="gdt" class="gt">$thumbs</div>
   ''';
 }
+
+/// Inert markup for the two different kinds of sidebar links.
+String detailWithPetitions(GalleryUrl gallery) {
+  final origin = Uri.parse(gallery.url).origin;
+  final html = detailPageHtml(gallery, pages: 12)
+      .replaceFirst('<a href="${gallery.url}">Gallery', '<a href="${gallery.url}?report=select">Report Gallery')
+      .replaceFirst(
+        '<p></p><p></p></div>',
+        '<p></p><p></p><p><a href="${gallery.url}?act=expunge">Petition to Expunge</a></p>'
+            '<p><a id="renamelink" href="#" onclick="return pop_ren()">Petition to Rename</a></p></div>',
+      );
+  return '''
+<script>
+var base_url = "$origin/";
+var popbase = base_url+"gallerypopups.php?gid=${gallery.gid}&t=${gallery.token}&act=";
+function pop_ren(){return popUp(popbase+"rename",675,415);}
+</script>
+$html
+''';
+}

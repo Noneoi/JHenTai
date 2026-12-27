@@ -26,7 +26,7 @@ class EHDownloadHHDialog extends StatefulWidget {
   State<EHDownloadHHDialog> createState() => _EHDownloadHHDialogState();
 }
 
-class _EHDownloadHHDialogState extends State<EHDownloadHHDialog> {
+class _EHDownloadHHDialogState extends State<EHDownloadHHDialog> with SafeSetStateMixin {
   late GalleryHHInfo hhInfo;
   LoadingState loadingState = LoadingState.idle;
 

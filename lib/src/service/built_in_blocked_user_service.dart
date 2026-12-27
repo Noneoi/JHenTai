@@ -18,6 +18,7 @@ typedef EHUser = ({int userId, String name});
 
 class BuiltInBlockedUserService with JHLifeCircleBeanWithConfigStorage implements JHLifeCircleBean, ExtraBlockRuleProvider {
   final RxList<EHUser> _blockedUsers = RxList();
+  Map<String, List<LocalBlockRule>> _rules = const {};
 
   List<EHUser> get blockedUsers => _blockedUsers.toList();
 
@@ -28,11 +29,27 @@ class BuiltInBlockedUserService with JHLifeCircleBeanWithConfigStorage implement
   List<JHLifeCircleBean> get initDependencies => super.initDependencies..addAll([localBlockRuleService]);
 
   @override
-  void applyBeanConfig(String configString) {
-    List list = jsonDecode(configString);
-    if (list.isNotEmpty) {
-      _blockedUsers.value = list.map((map) => (userId: map['userId'] as int, name: map['name'] as String)).toList();
+  void applyBeanConfig(String configString) => _replaceUsers(jsonDecode(configString));
+
+  void _replaceUsers(List rows) {
+    final users = rows.map((row) => (userId: row['userId'] as int, name: row['name'] as String)).toList();
+    final rules = <String, List<LocalBlockRule>>{};
+
+    // Each ID or exact name is an alternative, including when a comment has no ID.
+    void add(LocalBlockAttributeEnum attribute, String expression) {
+      rules['${attribute.name}:$expression'] = [
+        LocalBlockRule(target: target, attribute: attribute, pattern: LocalBlockPatternEnum.equal, expression: expression),
+      ];
     }
+
+    for (final user in users) {
+      add(LocalBlockAttributeEnum.userId, user.userId.toString());
+      if (user.name.isNotEmpty) {
+        add(LocalBlockAttributeEnum.userName, user.name);
+      }
+    }
+    _rules = rules;
+    _blockedUsers.value = users;
   }
 
   @override
@@ -71,37 +88,15 @@ class BuiltInBlockedUserService with JHLifeCircleBeanWithConfigStorage implement
     int version = map['version'] as int;
     int formatVersion = map['formatVersion'] as int;
     String updateTime = map['updateTime'] as String;
-    List<EHUser> users = (map['blockedUsers'] as List).map((map) => (userId: map['userId'] as int, name: map['name'] as String)).toList();
+    _replaceUsers(map['blockedUsers'] as List);
 
-    log.info('Built-in blocked user data loaded, version: $version, formatVersion: $formatVersion, updateTime: $updateTime, user count: ${users.length}');
-
-    _blockedUsers.value = users;
-
-    saveBeanConfig();
+    log.info('Built-in blocked user data loaded, version: $version, formatVersion: $formatVersion, updateTime: $updateTime, user count: ${_blockedUsers.length}');
+    await saveBeanConfig();
   }
 
   @override
   LocalBlockTargetEnum get target => LocalBlockTargetEnum.comment;
 
   @override
-  Map<String, List<LocalBlockRule>> get extraGroupedRules => preferenceSetting.useBuiltInBlockedUsers.isTrue
-      ? {
-          'userIdGroup': _blockedUsers
-              .map((user) => LocalBlockRule(
-                    target: LocalBlockTargetEnum.comment,
-                    attribute: LocalBlockAttributeEnum.userId,
-                    pattern: LocalBlockPatternEnum.equal,
-                    expression: user.userId.toString(),
-                  ))
-              .toList(),
-          'nameGroup': _blockedUsers
-              .map((user) => LocalBlockRule(
-                    target: LocalBlockTargetEnum.comment,
-                    attribute: LocalBlockAttributeEnum.userName,
-                    pattern: LocalBlockPatternEnum.equal,
-                    expression: user.name,
-                  ))
-              .toList(),
-        }
-      : {};
+  Map<String, List<LocalBlockRule>> get extraGroupedRules => preferenceSetting.useBuiltInBlockedUsers.isTrue ? _rules : const {};
 }

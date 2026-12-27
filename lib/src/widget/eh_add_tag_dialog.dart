@@ -79,10 +79,10 @@ class EHAddTagDialog extends StatelessWidget {
           textAlignVertical: TextAlignVertical.center,
           controller: TextEditingController.fromValue(
             TextEditingValue(
-              text: state.keyword ?? '',
+              text: state.keyword,
 
               /// make cursor stay at last letter
-              selection: TextSelection.fromPosition(TextPosition(offset: state.keyword.length ?? 0)),
+              selection: TextSelection.collapsed(offset: state.keyword.length),
             ),
           ),
           onChanged: (text) {
@@ -155,53 +155,6 @@ class EHAddTagDialog extends StatelessWidget {
         ),
       ).enableMouseDrag(withScrollBar: true),
     );
-  }
-
-  RichText highlightKeyword(BuildContext context, String rawText, String currentKeyword, bool isSubTitle) {
-    List<TextSpan> children = <TextSpan>[];
-
-    List<int> matchIndexes = currentKeyword.allMatches(rawText).map((match) => match.start).toList();
-
-    int indexHandling = 0;
-    for (int index in matchIndexes) {
-      if (index > indexHandling) {
-        children.add(
-          TextSpan(
-            text: rawText.substring(indexHandling, index),
-            style: TextStyle(
-              fontSize: isSubTitle ? UIConfig.searchPageSuggestionSubTitleTextSize : UIConfig.searchPageSuggestionTitleTextSize,
-              color: isSubTitle ? UIConfig.searchPageSuggestionSubTitleColor(context) : UIConfig.searchPageSuggestionTitleColor(context),
-            ),
-          ),
-        );
-      }
-
-      children.add(
-        TextSpan(
-          text: currentKeyword,
-          style: TextStyle(
-            fontSize: isSubTitle ? UIConfig.searchPageSuggestionSubTitleTextSize : UIConfig.searchPageSuggestionTitleTextSize,
-            color: UIConfig.searchPageSuggestionHighlightColor,
-          ),
-        ),
-      );
-
-      indexHandling = index + currentKeyword.length;
-    }
-
-    if (rawText.length > indexHandling) {
-      children.add(
-        TextSpan(
-          text: rawText.substring(indexHandling, rawText.length),
-          style: TextStyle(
-            fontSize: isSubTitle ? UIConfig.searchPageSuggestionSubTitleTextSize : UIConfig.searchPageSuggestionTitleTextSize,
-            color: isSubTitle ? UIConfig.searchPageSuggestionSubTitleColor(context) : UIConfig.searchPageSuggestionTitleColor(context),
-          ),
-        ),
-      );
-    }
-
-    return RichText(text: TextSpan(children: children));
   }
 }
 

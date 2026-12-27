@@ -29,11 +29,22 @@ class PathService with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
   Future<void> doInitBean() async {
     await Future.wait([
       getTemporaryDirectory().then((value) => tempDir = value),
-      getApplicationDocumentsDirectory().then((value) => appDocDir = value).catchError((error) => null),
-      getApplicationSupportDirectory().then((value) => appSupportDir = value).catchError((error) => null),
-      getExternalStorageDirectory().then((value) => externalStorageDir = value).catchError((error) => null),
-      getDownloadsDirectory().then((value) => systemDownloadDir = value).catchError((error) => null),
+      _optional(getApplicationDocumentsDirectory()).then((value) => appDocDir = value),
+      _optional(getApplicationSupportDirectory()).then((value) => appSupportDir = value),
+      _optional(getExternalStorageDirectory()).then((value) => externalStorageDir = value),
+      _optional(getDownloadsDirectory()).then((value) => systemDownloadDir = value),
     ]);
+  }
+
+  // A provider can omit an optional directory or reject the lookup on this platform.
+  static Future<Directory?> _optional(Future<Directory?> lookup) async {
+    try {
+      return await lookup;
+    } on UnsupportedError {
+      return null;
+    } on Exception {
+      return null;
+    }
   }
 
   @override
@@ -43,12 +54,9 @@ class PathService with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
     if (Platform.isAndroid && externalStorageDir != null) {
       return externalStorageDir!;
     }
-    if (GetPlatform.isWindows && appSupportDir != null) {
+    if ((GetPlatform.isWindows || GetPlatform.isLinux) && appSupportDir != null) {
       return appSupportDir!;
     }
-    if (GetPlatform.isLinux && appSupportDir != null) {
-      return appSupportDir!;
-    }
-    return appDocDir ?? appSupportDir ?? systemDownloadDir!;
+    return appDocDir ?? appSupportDir ?? systemDownloadDir ?? (throw MissingPlatformDirectoryException('No persistent app directory available'));
   }
 }

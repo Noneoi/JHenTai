@@ -20,7 +20,7 @@ class _StagedGalleryImage {
 
   _StagedGalleryImage._(this.root, this.destination, this._name, this._file, this._album, this._fd, this._previous);
 
-  static _StagedGalleryImage open(String root, String destination) {
+  static _StagedGalleryImage open(String root, String destination, {_RepairDirectoryId? existingAlbum}) {
     final name = '${FileUtil.galleryDownloadStagingPrefix}$_session-${_sequence++}.part';
     if (!io.Platform.isMacOS) {
       final file = io.File(path.join(root, name))..createSync(exclusive: true);
@@ -28,7 +28,8 @@ class _StagedGalleryImage {
     }
 
     _requireMountedDownloadVolume(root);
-    final album = _openAlbum(path.dirname(destination));
+    // A speculative write must not recreate a directory deleted by a peer.
+    final album = existingAlbum == null ? _openAlbum(path.dirname(destination)) : _RepairDirectory.open(path.dirname(destination), expected: existingAlbum);
     var fd = -1;
     try {
       final previous = _repairPosix.fileAt(album._fd, path.basename(destination), regular: true);

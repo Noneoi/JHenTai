@@ -194,6 +194,19 @@ JHenTai.exe -g "https://e-hentai.org/s/abcdef1234/123456-0"
 - MacOS에서는 인수를 전달하려면 app bundle 내부의 실행 파일을 직접 실행해야 합니다, 예:
   `/Applications/JHenTai.app/Contents/MacOS/JHenTai -g <url>` (Finder에서 더블클릭 시에는 인수가 전달되지 않습니다).
 
+### 실행 중인 macOS 앱에서 갤러리 열기
+
+`jhentai://open?url=` 뒤에 `e-hentai.org` 또는 `exhentai.org`의 HTTPS 갤러리 주소 하나를 퍼센트 인코딩하여 넣으세요.
+아래 예시의 가상 번호와 토큰을 원하는 갤러리의 값으로 바꾸세요. EX는 로그인이 필요합니다.
+
+```sh
+open 'jhentai://open?url=https%3A%2F%2Fe-hentai.org%2Fg%2F1234567%2Fabcdef1234%2F'
+```
+
+앱이 꺼져 있으면 macOS가 실행합니다. 잠금, 읽기, 텍스트 편집 또는 대화 상자가 끝난 뒤 링크가 열립니다.
+같은 갤러리는 기존 탭에서 열립니다. 최근 서로 다른 요청 8개까지 메모리에 보관하며 외부 링크로 연 탭이 8개이면
+그중 하나를 닫아야 다음 갤러리가 열립니다.
+
 ## Dart 주요 종속성
 
 - [get](https://pub.flutter-io.cn/packages/get): 종속성 관리, 상태 관리, l18n, NoSQL

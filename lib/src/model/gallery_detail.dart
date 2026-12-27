@@ -10,8 +10,24 @@ import 'gallery_tag.dart';
 import 'gallery_thumbnail.dart';
 import 'thumbnail_group.dart';
 
+/// The page can offer these actions even when there are no pending votes.
+enum GalleryPetition {
+  rename,
+  expunge;
+
+  String get labelKey => this == rename ? 'viewRenamePetition' : 'viewExpungePetition';
+
+  static String popupPath(GalleryUrl gallery) => 'gallerypopups.php?gid=${gallery.gid}&t=${gallery.token}&act=';
+
+  Uri address(GalleryUrl gallery) => switch (this) {
+        rename => Uri.parse('${Uri.parse(gallery.url).origin}/${popupPath(gallery)}rename'),
+        expunge => Uri.parse('${gallery.url}?act=expunge'),
+      };
+}
+
 class GalleryDetail {
   final GalleryUrl galleryUrl;
+  final Set<GalleryPetition> petitions;
   String rawTitle;
   String? japaneseTitle;
   String category;
@@ -26,7 +42,11 @@ class GalleryDetail {
   int? favoriteTagIndex;
   String? favoriteTagName;
 
-  int favoriteCount;
+  /// The source detail explicitly offered to add a favorite when it was parsed.
+  final bool showsAddToFavorites;
+
+  /// Null if the detail page did not supply a recognizable site-wide count.
+  final int? favoriteCount;
   String language;
 
   /// null for disowned gallery
@@ -63,6 +83,7 @@ class GalleryDetail {
 
   GalleryDetail({
     required this.galleryUrl,
+    this.petitions = const {},
     required this.rawTitle,
     this.japaneseTitle,
     required this.category,
@@ -74,6 +95,7 @@ class GalleryDetail {
     required this.ratingCount,
     this.favoriteTagIndex,
     this.favoriteTagName,
+    this.showsAddToFavorites = false,
     required this.favoriteCount,
     required this.language,
     this.uploader,

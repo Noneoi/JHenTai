@@ -18,21 +18,15 @@ class LogListPage extends StatefulWidget {
 }
 
 class _LogListPageState extends State<LogListPage> {
-  List<File> logs = [];
+  final scrollController = ScrollController();
+  late Future<List<File>> logs = _loadLogs();
 
-  ScrollController scrollController = ScrollController();
+  Future<List<File>> _loadLogs() async => (await log.listLogs())..sort((a, b) => b.path.compareTo(a.path));
 
-  @override
-  void initState() {
-    super.initState();
-
-    if (log.logDirPath != null) {
-      Directory logDir = Directory(log.logDirPath!);
-      if (logDir.existsSync()) {
-        logs = logDir.listSync().whereType<File>().toList();
-        logs.sort((a, b) => b.path.compareTo(a.path));
-      }
-    }
+  void _reload() {
+    setState(() {
+      logs = _loadLogs();
+    });
   }
 
   @override
@@ -45,16 +39,37 @@ class _LogListPageState extends State<LogListPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(centerTitle: true, title: Text('logList'.tr)),
-      body: EHWheelSpeedController(
-        controller: scrollController,
-        child: ListView(
-          controller: scrollController,
-          children: logs
-              .map(
-                (log) => ListTile(title: Text(basename(log.path)), onTap: () => toRoute(Routes.log, arguments: log)),
-              )
-              .toList(),
-        ).withListTileTheme(context).enableMouseDrag(withScrollBar: true),
+      body: FutureBuilder<List<File>>(
+        future: logs,
+        builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return Center(child: IconButton(icon: const Icon(Icons.refresh), onPressed: _reload));
+          }
+          final files = snapshot.data;
+          if (files == null) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          return EHWheelSpeedController(
+            controller: scrollController,
+            child: ListView.builder(
+              controller: scrollController,
+              itemCount: files.length,
+              itemBuilder: (context, index) {
+                final file = files[index];
+                return ListTile(
+                  title: Text(basename(file.path)),
+                  onTap: () {
+                    if (log.isLogFile(file)) {
+                      toRoute(Routes.log, arguments: file);
+                    } else {
+                      _reload();
+                    }
+                  },
+                );
+              },
+            ).withListTileTheme(context).enableMouseDrag(withScrollBar: true),
+          );
+        },
       ),
     );
   }

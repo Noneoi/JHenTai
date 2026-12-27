@@ -18,6 +18,7 @@ import '../model/gallery_tag.dart';
 import 'eh_gallery_category_tag.dart';
 import 'eh_gallery_list_card_.dart';
 import 'eh_image.dart';
+import 'gallery_favorite_total.dart';
 import 'gallery_library_badges.dart';
 
 class EHGalleryWaterFlowCard extends StatelessWidget {
@@ -27,7 +28,8 @@ class EHGalleryWaterFlowCard extends StatelessWidget {
   final ListMode listMode;
   final CardCallback handleTapCard;
   final GalleryCoverBuilder? decorateCover;
-  final Widget? favoriteButton;
+  final Widget? quickAction;
+  final bool hasMultipleQuickActions;
   final CardContextMenuCallback? handleLongPressCard;
   final CardContextMenuCallback? handleSecondaryTapCard;
 
@@ -39,7 +41,8 @@ class EHGalleryWaterFlowCard extends StatelessWidget {
     required this.listMode,
     required this.handleTapCard,
     this.decorateCover,
-    this.favoriteButton,
+    this.quickAction,
+    this.hasMultipleQuickActions = false,
     this.handleLongPressCard,
     this.handleSecondaryTapCard,
   }) : super(key: key);
@@ -56,6 +59,8 @@ class EHGalleryWaterFlowCard extends StatelessWidget {
 
   Widget _buildCard(BuildContext context) {
     Widget child = Card(
+      elevation: UIConfig.isMacOS ? 0 : null,
+      clipBehavior: UIConfig.isMacOS ? Clip.antiAlias : null,
       child: listMode == ListMode.waterfallFlowSmall
           ? _buildSmallCard(context)
           : listMode == ListMode.waterfallFlowMedium
@@ -88,13 +93,27 @@ class EHGalleryWaterFlowCard extends StatelessWidget {
         _buildCover(context),
         if (UIConfig.isMacOS)
           PositionedDirectional(
-            start: 4,
-            end: 4,
-            bottom: 4,
-            child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-              Flexible(child: FittedBox(fit: BoxFit.scaleDown, child: GalleryLibraryBadges(key: ValueKey(gallery.gid), gid: gallery.gid, onCover: true))),
-              Flexible(child: FittedBox(fit: BoxFit.scaleDown, child: _buildLanguageChip())),
-            ]),
+            start: 0,
+            end: 0,
+            bottom: 0,
+            child: DecoratedBox(
+              decoration: const BoxDecoration(
+                gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Colors.transparent, Colors.black54]),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(7, 18, 7, 6),
+                child: Row(crossAxisAlignment: CrossAxisAlignment.end, mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                  Flexible(
+                    flex: 2,
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      FittedBox(fit: BoxFit.scaleDown, child: GalleryLibraryBadges(key: ValueKey(gallery.gid), gid: gallery.gid, onCover: true)),
+                      FittedBox(fit: BoxFit.scaleDown, child: GalleryFavoriteTotalLabel(address: gallery.galleryUrl, compact: true, onCover: true)),
+                    ]),
+                  ),
+                  Flexible(child: FittedBox(fit: BoxFit.scaleDown, child: _buildLanguageChip())),
+                ]),
+              ),
+            ),
           )
         else
           Positioned(bottom: 4, right: 4, child: _buildLanguageChip()),
@@ -125,8 +144,9 @@ class EHGalleryWaterFlowCard extends StatelessWidget {
         Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (UIConfig.isMacOS) _buildTitle().marginOnly(bottom: 6),
             _buildRatingAndDetails(context),
-            _buildTitle().marginOnly(top: 4, left: 2),
+            if (!UIConfig.isMacOS) _buildTitle().marginOnly(top: 4, left: 2),
             if (gallery.tags.isNotEmpty) _buildTags().marginOnly(top: 4),
           ],
         ).paddingOnly(bottom: 6, left: 6, right: 6)
@@ -143,11 +163,30 @@ class EHGalleryWaterFlowCard extends StatelessWidget {
       else if (downloaded)
         _buildDownloadIcon().marginOnly(right: big ? 0 : 2),
       if (gallery.isFavorite) _buildFavoriteIcon().marginOnly(left: big ? 2 : 0, right: big ? 0 : 2),
-      if (big) _buildCategory().marginOnly(left: 4, right: 4),
+      if (big && !UIConfig.isMacOS) _buildCategory().marginOnly(left: 4, right: 4),
       if (big && gallery.language != null) _buildLanguage().marginOnly(right: 2),
       if (gallery.pageCount != null) _buildPageCount(),
     ];
-    if (decorateCover == null && !UIConfig.isMacOS) {
+    if (UIConfig.isMacOS) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        OverflowBar(
+          alignment: MainAxisAlignment.spaceBetween,
+          children: [
+            if (big) MacGalleryCategory(category: gallery.category) else rating,
+            Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: details),
+          ],
+        ),
+        const SizedBox(height: 3),
+        OverflowBar(
+          alignment: MainAxisAlignment.spaceBetween,
+          children: [
+            if (big) rating,
+            GalleryFavoriteTotalLabel(address: gallery.galleryUrl, compact: true),
+          ],
+        ),
+      ]);
+    }
+    if (decorateCover == null) {
       return Row(children: [rating, const Spacer(), ...details]);
     }
     return OverflowBar(
@@ -189,9 +228,9 @@ class EHGalleryWaterFlowCard extends StatelessWidget {
           ),
         );
         final decorated = decorateCover?.call(gallery, cover) ?? cover;
-        if (favoriteButton case final button?) {
-          if ((decorateCover != null && constraints.maxWidth < 88) || fittedSizes.destination.height < 56) {
-            // A short cover or a dense grid has no free corner beside its download and badges.
+        if (quickAction case final button?) {
+          if (((decorateCover != null || hasMultipleQuickActions) && constraints.maxWidth < 88) || fittedSizes.destination.height < 56) {
+            // Let actions wrap above short or narrow covers without clipping them or covering badges.
             return Column(crossAxisAlignment: CrossAxisAlignment.end, children: [button, decorated]);
           }
           return Stack(children: [decorated, PositionedDirectional(top: 4, end: 4, child: button)]);
@@ -203,15 +242,24 @@ class EHGalleryWaterFlowCard extends StatelessWidget {
 
   Widget _buildLanguageChip() {
     final language = LocaleConsts.language2Abbreviation[gallery.language] ?? '';
+    final color = UIConfig.galleryCategoryColor[gallery.category] ?? Colors.grey;
+    if (UIConfig.isMacOS && language.isEmpty && rank == null) {
+      return const SizedBox.shrink();
+    }
     return Container(
-      decoration: BoxDecoration(color: UIConfig.galleryCategoryColor[gallery.category]!, borderRadius: BorderRadius.circular(12)),
+      decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(12)),
       padding: const EdgeInsets.symmetric(horizontal: 4),
       constraints: const BoxConstraints(minWidth: 12),
       child: Center(
         child: Text(
           rank == null ? language : ['#$rank', if (language.isNotEmpty) language].join(' · '),
-          semanticsLabel: rank == null ? null : ['rankPosition'.trParams({'rank': '$rank'}), if (language.isNotEmpty) language].join(', '),
-          style: TextStyle(fontSize: 9, color: UIConfig.waterFallFlowCardLanguageChipTextColor(UIConfig.galleryCategoryColor[gallery.category]!)),
+          semanticsLabel: rank == null
+              ? null
+              : [
+                  'rankPosition'.trParams({'rank': '$rank'}),
+                  if (language.isNotEmpty) language
+                ].join(', '),
+          style: TextStyle(fontSize: 9, color: UIConfig.waterFallFlowCardLanguageChipTextColor(color)),
         ),
       ),
     );

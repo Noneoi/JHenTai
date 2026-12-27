@@ -15,25 +15,56 @@ enum SearchType {
 
 enum PublishDateOrder { newestFirst, oldestFirst }
 
+/// Dialog order differs from the site's exclusion bits. Keep both tied to
+/// the original mutable fields used by stored searches and copyWith.
+class SearchCategory {
+  SearchCategory._(this.name, this.mask, this.isIncluded, this._setIncluded);
+
+  final String name;
+  final int mask;
+  final bool Function(SearchConfig) isIncluded;
+  final void Function(SearchConfig, bool) _setIncluded;
+
+  static final values = List<SearchCategory>.unmodifiable([
+    SearchCategory._('Doujinshi', 2, (c) => c.includeDoujinshi, (c, on) => c.includeDoujinshi = on),
+    SearchCategory._('Manga', 4, (c) => c.includeManga, (c, on) => c.includeManga = on),
+    SearchCategory._('Image Set', 32, (c) => c.includeImageSet, (c, on) => c.includeImageSet = on),
+    SearchCategory._('Game CG', 16, (c) => c.includeGameCg, (c, on) => c.includeGameCg = on),
+    SearchCategory._('Artist CG', 8, (c) => c.includeArtistCG, (c, on) => c.includeArtistCG = on),
+    SearchCategory._('Cosplay', 64, (c) => c.includeCosplay, (c, on) => c.includeCosplay = on),
+    SearchCategory._('Non-H', 256, (c) => c.includeNonH, (c, on) => c.includeNonH = on),
+    SearchCategory._('Asian Porn', 128, (c) => c.includeAsianPorn, (c, on) => c.includeAsianPorn = on),
+    SearchCategory._('Western', 512, (c) => c.includeWestern, (c, on) => c.includeWestern = on),
+    SearchCategory._('Misc', 1, (c) => c.includeMisc, (c, on) => c.includeMisc = on),
+  ]);
+
+  void toggle(SearchConfig config) => _setIncluded(config, !isIncluded(config));
+
+  void selectOnly(SearchConfig config) {
+    config.disableAllCategories();
+    _setIncluded(config, true);
+  }
+}
+
 @JsonSerializable()
 class SearchConfig {
   static const searchTextEditorKey = 'searchTextEditor';
 
-  SearchType searchType = SearchType.gallery;
+  SearchType searchType;
 
   /// The displayed order for ordinary gallery searches.
   PublishDateOrder publishDateOrder;
 
-  bool includeDoujinshi = true;
-  bool includeManga = true;
-  bool includeArtistCG = true;
-  bool includeGameCg = true;
-  bool includeWestern = true;
-  bool includeNonH = true;
-  bool includeImageSet = true;
-  bool includeCosplay = true;
-  bool includeAsianPorn = true;
-  bool includeMisc = true;
+  bool includeDoujinshi;
+  bool includeManga;
+  bool includeArtistCG;
+  bool includeGameCg;
+  bool includeWestern;
+  bool includeNonH;
+  bool includeImageSet;
+  bool includeCosplay;
+  bool includeAsianPorn;
+  bool includeMisc;
 
   String? keyword;
 
@@ -43,17 +74,17 @@ class SearchConfig {
 
   String? language;
 
-  bool onlySearchExpungedGalleries = false;
-  bool onlyShowGalleriesWithTorrents = false;
+  bool onlySearchExpungedGalleries;
+  bool onlyShowGalleriesWithTorrents;
 
   int? pageAtLeast;
   int? pageAtMost;
 
-  int minimumRating = 1;
+  int minimumRating;
 
-  bool disableFilterForLanguage = false;
-  bool disableFilterForUploader = false;
-  bool disableFilterForTags = false;
+  bool disableFilterForLanguage;
+  bool disableFilterForUploader;
+  bool disableFilterForTags;
 
   /// Favorite search
   int? searchFavoriteCategoryIndex;
@@ -112,63 +143,37 @@ class SearchConfig {
     this.searchFavoriteCategoryIndex,
   });
 
-  void enableAllCategories() {
-    includeDoujinshi = true;
-    includeManga = true;
-    includeArtistCG = true;
-    includeGameCg = true;
-    includeWestern = true;
-    includeNonH = true;
-    includeImageSet = true;
-    includeCosplay = true;
-    includeAsianPorn = true;
-    includeMisc = true;
+  void enableAllCategories() => _setAllCategories(true);
+
+  void disableAllCategories() => _setAllCategories(false);
+
+  void _setAllCategories(bool enabled) {
+    for (final category in SearchCategory.values) {
+      category._setIncluded(this, enabled);
+    }
   }
-  
-  void disableAllCategories() {
-    includeDoujinshi = false;
-    includeManga = false;
-    includeArtistCG = false;
-    includeGameCg = false;
-    includeWestern = false;
-    includeNonH = false;
-    includeImageSet = false;
-    includeCosplay = false;
-    includeAsianPorn = false;
-    includeMisc = false;
+
+  int _computeFCats() {
+    var mask = 0;
+    for (final category in SearchCategory.values) {
+      if (!category.isIncluded(this)) {
+        mask |= category.mask;
+      }
+    }
+    return mask;
   }
 
   /// Starts an ordinary search with just the chosen gallery category.
   SearchConfig? forGalleryCategory(String category) {
+    final selected = SearchCategory.values.firstWhereOrNull((item) => item.name == category);
+    if (selected == null) {
+      return null;
+    }
     final result = searchType == SearchType.gallery || searchType == SearchType.watched
         ? copyWith(searchType: SearchType.gallery)
         : SearchConfig(keyword: keyword, tags: tags?.toList(), language: language);
     result.searchFavoriteCategoryIndex = null;
-    result.disableAllCategories();
-    switch (category) {
-      case 'Doujinshi':
-        result.includeDoujinshi = true;
-      case 'Manga':
-        result.includeManga = true;
-      case 'Artist CG':
-        result.includeArtistCG = true;
-      case 'Game CG':
-        result.includeGameCg = true;
-      case 'Western':
-        result.includeWestern = true;
-      case 'Non-H':
-        result.includeNonH = true;
-      case 'Image Set':
-        result.includeImageSet = true;
-      case 'Cosplay':
-        result.includeCosplay = true;
-      case 'Asian Porn':
-        result.includeAsianPorn = true;
-      case 'Misc':
-        result.includeMisc = true;
-      default:
-        return null;
-    }
+    selected.selectOnly(result);
     return result;
   }
 
@@ -380,41 +385,6 @@ class SearchConfig {
         tags: tags?.where((tag) => tag.namespace.isEmpty).toList(),
         searchFavoriteCategoryIndex: searchFavoriteCategoryIndex,
       );
-
-  int _computeFCats() {
-    int fCats = 0;
-    if (!includeMisc) {
-      fCats += 1;
-    }
-    if (!includeDoujinshi) {
-      fCats += 2;
-    }
-    if (!includeManga) {
-      fCats += 4;
-    }
-    if (!includeArtistCG) {
-      fCats += 8;
-    }
-    if (!includeGameCg) {
-      fCats += 16;
-    }
-    if (!includeImageSet) {
-      fCats += 32;
-    }
-    if (!includeCosplay) {
-      fCats += 64;
-    }
-    if (!includeAsianPorn) {
-      fCats += 128;
-    }
-    if (!includeNonH) {
-      fCats += 256;
-    }
-    if (!includeWestern) {
-      fCats += 512;
-    }
-    return fCats;
-  }
 
   factory SearchConfig.fromJson(Map<String, dynamic> json) {
     var keyword = json["keyword"] as String?;
