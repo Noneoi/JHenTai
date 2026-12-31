@@ -137,6 +137,8 @@ class GalleryThumbnailGroups {
     int defaultGroupSize,
     Future<DetailPageInfo?> Function(int index, {required bool refresh}) fetch, {
     bool refreshMissing = false,
+    Future<DetailPageInfo?> Function(int index)? resolveGap,
+    bool Function()? accept,
     void Function(ThumbnailGroup, DetailPageInfo)? onLoaded,
   }) async {
     for (var search = 0; search < 2; search++) {
@@ -163,14 +165,21 @@ class GalleryThumbnailGroups {
           covering = group;
         }
       }
+      // An advertised range can lack just this original. Revisit that
+      // group without treating the gap as evidence of a new layout.
+      final gap = search == 0 && covering != null && low <= covering.index && covering.index <= high ? resolveGap : null;
+      // If another owner replaced the layout, a past gap no longer
+      // justifies restarting from group zero. Preserve explicit refreshes
+      // and the normal search for conflicting ranges.
+      final force = refreshMissing && (resolveGap == null || (covering != null && gap == null));
       if (covering != null) {
-        if (!refreshMissing) {
+        if (!force && gap == null) {
           return null;
         }
         guess = covering.index;
       }
 
-      final recheck = refreshMissing && search == 0;
+      final recheck = force && search == 0;
       final conflictingBounds = low > high;
       if (conflictingBounds || (recheck && covering == null && _groupCount != null)) {
         low = 0;
@@ -183,11 +192,12 @@ class GalleryThumbnailGroups {
         final cached = this[index];
         var group = cached;
         var layoutChanged = false;
-        if (cached?.range == null || recheck || conflictingBounds) {
+        final revisit = gap != null && covering?.index == index;
+        if (cached?.range == null || recheck || conflictingBounds || revisit) {
           final revision = _layoutRevision;
-          final refresh = refreshMissing || conflictingBounds || revision > 0 || search > 0;
-          final info = await fetch(index, refresh: refresh);
-          if (info == null || info.pageCount <= 0) {
+          final refresh = force || conflictingBounds || revision > 0 || search > 0;
+          final info = revisit ? await gap(index) : await fetch(index, refresh: refresh);
+          if (info == null || info.pageCount <= 0 || accept?.call() == false) {
             return null;
           }
           if (revision != _layoutRevision) {

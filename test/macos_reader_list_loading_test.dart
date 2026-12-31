@@ -36,7 +36,7 @@ void main() {
     addTearDown(() => readSetting = previous);
   });
 
-  testWidgets('other reader sources keep the original clamping physics', (tester) async {
+  testWidgets('sources without an active online window keep the original clamping physics', (tester) async {
     for (final mode in [ReadMode.online, ReadMode.archive, ReadMode.downloaded]) {
       expect(readerListPhysics(reader(mode)), same(const ClampingScrollPhysics()));
     }
@@ -44,6 +44,7 @@ void main() {
 
   testWidgets('other platforms keep the original local list physics', (tester) async {
     expect(readerListPhysics(reader()), same(const ClampingScrollPhysics()));
+    expect(readerListPhysics(reader(ReadMode.online), onlineWindow: (_) => true), same(const ClampingScrollPhysics()));
   }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
   testWidgets('longer local preloads keep the stock physics when the preference changes', (tester) async {
@@ -132,6 +133,24 @@ void main() {
     expect(deferred(-6000), isTrue);
     expect(physics.applyBoundaryConditions(metrics, -10), -10);
     expect(physics.applyBoundaryConditions(metrics, 12010), 10);
+
+    final online = reader(ReadMode.online)..updateVisibleImageIndices([3, 4]);
+    final allowed = <int>{};
+    final active = readerListPhysics(online, onlineWindow: allowed.contains).applyTo(const AlwaysScrollableScrollPhysics());
+    bool wait(double velocity) => active.recommendDeferredLoading(velocity, metrics, context);
+    expect(wait(3000), isTrue);
+    allowed.add(5);
+    expect(wait(3000), isFalse);
+    expect(wait(-3000), isTrue);
+    online.updateVisibleImageIndices([5, 6]);
+    expect(wait(-3000), isFalse);
+    expect(wait(6000), isTrue);
+    online.updateVisibleImageIndices([5, 12]);
+    expect(wait(3000), isTrue);
+    for (final distance in [2, 3, 5, 8, 10]) {
+      readSetting.preloadDistance.value = distance;
+      expect(readerListPhysics(online, onlineWindow: allowed.contains), same(const ClampingScrollPhysics()));
+    }
   }, variant: macOS);
 
   for (final (axis, reverse) in [(Axis.horizontal, false), (Axis.horizontal, true), (Axis.vertical, false)]) {

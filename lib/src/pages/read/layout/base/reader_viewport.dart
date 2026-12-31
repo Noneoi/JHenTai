@@ -66,6 +66,32 @@ class ReaderViewport {
     return null;
   }
 
+  // The indexed list lays out at least two screens on either side for
+  // jumps. Use its actual cells, including unfitted placeholders, for the
+  // smaller online preload window. Never infer a screen from a page count.
+  Set<int> listPreloadWindow(ScrollPosition position, int screens) {
+    final extent = position.viewportDimension;
+    final margin = extent * screens;
+    final vertical = position.axis == Axis.vertical;
+    final indices = <int>{};
+    for (final page in _mountedPages) {
+      if (!page.attached || !page.hasSize || Scrollable.maybeOf(page.context)?.position != position) {
+        continue;
+      }
+      final viewport = RenderAbstractViewport.maybeOf(page);
+      if (viewport == null) {
+        continue;
+      }
+      final offset = page.localToGlobal(Offset.zero, ancestor: viewport);
+      final start = vertical ? offset.dy : offset.dx;
+      final end = start + (vertical ? page.size.height : page.size.width);
+      if (start < extent + margin && end > -margin) {
+        indices.add(page.index);
+      }
+    }
+    return indices;
+  }
+
   void dispose() {
     _onChanged = null;
     _mountedPages.clear();

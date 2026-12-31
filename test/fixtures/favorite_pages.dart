@@ -59,6 +59,7 @@ class FavoriteBrowseSite {
   String? popular;
   String? ranklist;
   String Function(GalleryUrl)? detail;
+  int expectedDetailPage = 0;
   FutureOr<String> Function(HttpRequest)? imagePage;
   FutureOr<String> Function(HttpRequest)? settingsPage;
   void Function(HttpRequest)? prepareDetailResponse;
@@ -189,7 +190,7 @@ class FavoriteBrowseSite {
       } else if (request.uri.path.startsWith('/s/') && imagePage != null) {
         request.response.write(await imagePage!(request));
       } else {
-        expectSync(request.uri.queryParameters, {'p': '0', 'hc': '0'});
+        expectSync(request.uri.queryParameters, {'p': '$expectedDetailPage', 'hc': '0'});
         final gallery = GalleryUrl.parse('https://${request.requestedUri.host}${request.uri.path}');
         details.add(gallery);
         prepareDetailResponse?.call(request);

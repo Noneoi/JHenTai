@@ -15,6 +15,7 @@ import 'package:jhentai/src/exception/eh_parse_exception.dart';
 import 'package:jhentai/src/exception/eh_site_exception.dart';
 import 'package:jhentai/src/model/gallery_image.dart';
 import 'package:jhentai/src/network/eh_request.dart';
+import 'package:jhentai/src/network/online_reader_limits.dart';
 import 'package:jhentai/src/service/isolate_service.dart';
 import 'package:jhentai/src/service/local_config_service.dart';
 import 'package:jhentai/src/service/log.dart';
@@ -100,6 +101,30 @@ void main() {
     expect(entry.cacheKey.startsWith('ehp1.'), isTrue);
     expect((await read()).reloadKey, 'sample');
     expect(site.requests, hasLength(1));
+  });
+
+  test('a paused reader reuses an owned EH page without sending on expiry or a cache miss', () async {
+    expect((await read()).reloadKey, 'sample');
+    final row = (await rows()).single;
+    expect(row.cacheKey.startsWith('ehp1.'), isTrue);
+    var now = DateTime.utc(2026);
+    final limits = OnlineReaderLimits(now: () => now)..observeHeaders(429, ['30']);
+    Future<GalleryImage> pausedRead() async {
+      final token = OnlineReaderToken(limits, ehRequest.captureSession(), () => true, address: link.url);
+      try {
+        return await token.run(() => read(token: token), allowCache: ehRequest.supportsReaderCacheOnly());
+      } finally {
+        token.finishRead();
+      }
+    }
+
+    expect((await pausedRead()).reloadKey, 'sample');
+    await ehRequest.removeCacheByUrl(link.url);
+    final miss = pausedRead();
+    now = now.add(const Duration(minutes: 1));
+    await expectLater(miss, throwsA(isA<DioException>().having(CancelToken.isCancel, 'cancelled', isTrue)));
+    expect(site.requests, hasLength(1));
+    expect(await rows(), isEmpty);
   });
 
   for (final display in [true, false]) {

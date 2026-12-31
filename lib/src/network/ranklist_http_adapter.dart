@@ -1,9 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
+
+import 'online_reader_http.dart';
+import 'online_reader_limits.dart';
 
 typedef RanklistHeaderObservation = ({String? provisionalId, Future<void>? pendingWrite});
 typedef _ResponseHeaders = RanklistHeaderObservation? Function(int status, List<String>? retryAfter);
@@ -42,6 +46,9 @@ class RanklistHttpAdapter extends IOHttpClientAdapter {
     final searchResumeGuard = options.extra[searchResumeGuardExtraKey] as ({void Function() beforeSend, _ResponseHeaders observeHeaders})?;
     final tagSuggestionHeaders = options.extra[tagSuggestionHeadersExtraKey] as _ResponseHeaders?;
     final detailGuard = options.extra[externalDetailGuardExtraKey] as bool Function()?;
+    if (options.cancelToken case final OnlineReaderToken reader) {
+      return _fetchReader(options, reader, detailGuard);
+    }
     final managed = isRanklist || isGalleryMetadata || favoriteSendGuard != null || searchResumeGuard != null || tagSuggestionHeaders != null || detailGuard != null;
     final token = managed ? options.cancelToken : null;
     if (token == null) {
@@ -68,6 +75,44 @@ class RanklistHttpAdapter extends IOHttpClientAdapter {
                 ? _onGalleryMetadataResponseHeaders
                 : _onResponseHeaders);
     return _fetchWithEarlyHeaders(options, requestStream, token, observeHeaders, searchResumeGuard?.beforeSend ?? favoriteSendGuard);
+  }
+
+  Future<ResponseBody> _fetchReader(RequestOptions options, OnlineReaderToken reader, bool Function()? detailGuard) async {
+    DioException? blocked() => reader.canSend && (detailGuard?.call() ?? true)
+        ? null
+        : reader.cancelError ?? DioException.requestCancelled(requestOptions: options, reason: null);
+
+    final redirects = ReaderRedirects();
+    var hop = options.copyWith(followRedirects: false);
+    while (true) {
+      if (blocked() case final error?) {
+        throw error;
+      }
+      final response = await _fetchWithEarlyHeaders(hop, null, reader, (status, headers) {
+        reader.observeHeaders(status, headers);
+        return null;
+      }, null, beforeClose: blocked);
+      if (response.statusCode >= 300) {
+        // Observe the refusal before Dio can translate a 403 or discard a
+        // malformed error document. Replay only this bounded prefix to Dio.
+        final bytes = await readerErrorPrefix(response.stream, cancelled: reader.whenCancel, timeout: options.receiveTimeout);
+        reader.observeWarning(utf8.decode(bytes, allowMalformed: true));
+        response.stream = Stream.value(bytes);
+      }
+      if (!response.isRedirect || !options.followRedirects || reader.limited) {
+        if (redirects.records.isNotEmpty) {
+          response.redirects = redirects.records;
+        }
+        return response;
+      }
+      final next = redirects.next(hop.uri, response.statusCode, response.headers[HttpHeaders.locationHeader]?.singleOrNull, options.maxRedirects);
+      reader.redirect(next);
+      hop = hop.copyWith(
+        path: next.toString(),
+        queryParameters: {},
+        headers: ReaderRedirects.headers(hop.headers, hop.uri, next),
+      );
+    }
   }
 
   Future<ResponseBody> _fetchWithEarlyHeaders(

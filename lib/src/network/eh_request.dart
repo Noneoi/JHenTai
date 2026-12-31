@@ -19,6 +19,7 @@ import 'package:jhentai/src/enum/config_enum.dart';
 import 'package:jhentai/src/enum/ranklist_type.dart';
 import 'package:jhentai/src/exception/eh_parse_exception.dart';
 import 'package:jhentai/src/exception/eh_site_exception.dart';
+import 'package:jhentai/src/model/detail_page_info.dart';
 import 'package:jhentai/src/model/gallery_detail.dart';
 import 'package:jhentai/src/model/gallery_image.dart';
 import 'package:jhentai/src/model/gallery_image_page_url.dart';
@@ -50,6 +51,7 @@ import '../setting/network_setting.dart';
 import 'eh_cache_manager.dart';
 import 'eh_cookie_manager.dart';
 import 'favorite_popup.dart';
+import 'online_reader_limits.dart';
 import 'ranklist_cooldown_store.dart';
 import 'ranklist_http_adapter.dart';
 import 'ranklist_request_gate.dart';
@@ -109,6 +111,21 @@ class EHRequest with JHLifeCircleBeanErrorCatch implements JHLifeCircleBean {
       ),
   };
   final _searchResumeCooldownRestores = <SearchResumeSite, Future<void>>{};
+  // A paused reader may use the normal cache path only on a client that
+  // enforces the send guard at the transport boundary.
+  bool supportsReaderCacheOnly({String? detailUrl}) {
+    if (detailUrl != null && Uri.tryParse(detailUrl)?.host == 'exhentai.org' && !EHCacheManager.requiresDetailSession(detailUrl)) {
+      return false;
+    }
+    return _accountCookies != null && _dio.httpClientAdapter is RanklistHttpAdapter;
+  }
+
+  final _readerLimits = <String, OnlineReaderLimits>{};
+  OnlineReaderLimits readerLimits(String? galleryUrl) {
+    final host = Uri.tryParse(galleryUrl ?? '')?.host ?? '';
+    return _readerLimits.putIfAbsent(host, () => OnlineReaderLimits(sites: _readerLimits));
+  }
+
   final _tagSuggestionCooldowns = <SearchResumeSite, DateTime>{};
   late final _favoriteCooldownRestore = _favoriteGate.restoreCooldown();
   late final favoriteTotals = GalleryFavoriteTotals();
@@ -465,10 +482,12 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
     uri = uri.replace(queryParameters: {'p': pageIndex.toString()});
 
     List<Future> futures = [];
-    futures.add(removeCacheByUrlPrefix(uri.toString()));
+    // The hc parameter follows p. Include its separator so p=1 cannot
+    // clear p=10 or retire a pending read of that different page.
+    futures.add(removeCacheByUrlPrefix('$uri&'));
 
     NetworkSetting.host2IPs[uri.host]?.forEach((ip) {
-      futures.add(removeCacheByUrlPrefix(uri.replace(host: ip).toString()));
+      futures.add(removeCacheByUrlPrefix('${uri.replace(host: ip)}&'));
     });
 
     return Future.wait(futures);
@@ -694,6 +713,8 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
     }
   }
 
+  String detailPageAddress(String url, int page) => RequestOptions(path: url, queryParameters: _detailPageQuery(page)).uri.toString();
+
   Map<String, int> _detailPageQuery(int page) => {'p': page, 'hc': preferenceSetting.showAllComments.isTrue ? 1 : 0};
 
   /// Outside apps can only request a GET on the canonical site. Never follow
@@ -772,30 +793,48 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
     if (trackAge) {
       options.extra![CacheResponse.lifetimeKey] = true;
     }
+    final validate = cancelToken is OnlineReaderToken ? cancelToken.cacheGroup : null;
+    final fetch = validate == null ? null : _cacheManager.imagePageFetch();
+    if (fetch != null) {
+      options.extra![EHCacheManager.imagePageFetchKey] = fetch;
+    }
     late final Response response;
+    late final T result;
     try {
-      response = await _getWithErrorHandler(
-        galleryUrl,
-        queryParameters: _detailPageQuery(thumbnailsPageIndex),
-        cancelToken: cancelToken,
-        options: options,
-      );
-    } on DioException {
-      if (cancelToken?.isCancelled != true && !current()) {
+      try {
+        response = await _getWithErrorHandler(
+          galleryUrl,
+          queryParameters: _detailPageQuery(thumbnailsPageIndex),
+          cancelToken: cancelToken,
+          options: options,
+        );
+      } on DioException {
+        if (cancelToken?.isCancelled != true && !current()) {
+          throw _sessionChanged();
+        }
+        rethrow;
+      }
+      checkSession();
+      final parsing = response.extra[EHCacheManager.detailGuardKey] as SessionGuard? ?? current;
+      if (!parsing()) {
         throw _sessionChanged();
       }
-      rethrow;
+      var valid = false;
+      try {
+        result = await _parseResponse(response, parser);
+        valid = validate != null && result is DetailPageInfo && validate(result);
+      } finally {
+        if (fetch != null) {
+          await _cacheManager.finishImagePage(response, parsed: valid);
+        }
+      }
+      if (!parsing() || fetch?.current == false) {
+        throw _sessionChanged();
+      }
+      checkSession();
+    } finally {
+      fetch?.close();
     }
-    checkSession();
-    final parsing = response.extra[EHCacheManager.detailGuardKey] as SessionGuard? ?? current;
-    if (!parsing()) {
-      throw _sessionChanged();
-    }
-    final result = await _parseResponse(response, parser);
-    if (!parsing()) {
-      throw _sessionChanged();
-    }
-    checkSession();
     _identifyCovers(result, response, coverSession, detailAddress: galleryUrl);
     if (result case (galleryDetails: final GalleryDetail detail, apikey: _) when trackAge) {
       if (response.extra[CacheResponse.lifetimeKey] case final PageLifetime lifetime) {
@@ -1166,11 +1205,11 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
     final pages = _pages;
     final trusted = parser == EHSpiderParser.imagePage2GalleryImage || parser == EHSpiderParser.imagePage2LinkTarget;
     final tracked = pages != null && trusted && _ImagePageSession.canonical(href) && ehSetting.site.value == 'EH';
-    final read = tracked ? ImagePageRead(href) : null;
-    String? temporarySalt;
+    final read = ImagePageRead(tracked ? href : EHCacheManager.withoutQuery(Uri.parse(href)));
+    ImagePageFetch? fetch;
     try {
-      if (read != null) {
-        final lease = await pages!.acquire(owner);
+      if (tracked) {
+        final lease = await pages.acquire(owner);
         checkSession();
         if (lease != null) {
           return await pages.load<T>(lease, href, parser, owner, cancelToken, reloadKey, useCacheIfAvailable, read);
@@ -1179,11 +1218,12 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
       // Even a temporary page must not refill an address cleared during
       // the claim or the network fetch.
       final Options options = useCacheIfAvailable ? CacheOptions.cacheOptionsIgnoreParams.toOptions() : CacheOptions.noCacheOptionsIgnoreParams.toOptions();
-      temporarySalt = _imagePageSalt(owner);
+      fetch = _cacheManager.imagePageFetch();
       options.extra!.addAll({
-        EHCacheManager.detailSessionKey: temporarySalt,
+        EHCacheManager.detailSessionKey: _imagePageSalt(owner),
         EHCacheManager.imagePageGuardKey: current,
-        if (read != null) EHCacheManager.imagePageReadKey: read,
+        EHCacheManager.imagePageReadKey: read,
+        EHCacheManager.imagePageFetchKey: fetch,
         EHCookieManager.sessionGuardKey: current,
         RanklistHttpAdapter.externalDetailGuardExtraKey: current,
       });
@@ -1194,33 +1234,33 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
         options: options,
       );
       checkSession();
-      final result = await _parseResponse(response, parser);
+      final T result;
+      try {
+        result = await _parseResponse(response, parser);
+      } catch (_) {
+        await _cacheManager.finishImagePage(response, parsed: false);
+        rethrow;
+      }
       checkSession();
-      if (read?.cleared == true && response.extra[EHCacheManager.imagePageReadKey] == true) {
+      await _cacheManager.finishImagePage(response, parsed: true);
+      checkSession();
+      if ((read.cleared && response.extra[EHCacheManager.imagePageReadKey] == true) ||
+          (cancelToken is OnlineReaderToken && !fetch.current)) {
         throw _sessionChanged();
       }
       return result;
     } on EHParseException catch (error, stack) {
       checkSession();
-      if (temporarySalt == null || pages == null || !_ImagePageSession.canonical(href)) {
+      if (fetch == null || pages == null || !_ImagePageSession.canonical(href)) {
         rethrow;
       }
-      // Even a temporary partition must not let a failed download remove
-      // an owned page by URL after the client has changed.
-      if (read?.cleared != true) {
-        try {
-          await _cacheManager.removeCacheByUrl(href, detailSession: temporarySalt);
-        } catch (e) {
-          log.warning('Temporary image page cleanup failed: ${e.runtimeType}');
-        }
-      }
-      checkSession();
       Error.throwWithStackTrace(ImagePageParseException(error), stack);
     } catch (_) {
       checkSession();
       rethrow;
     } finally {
-      read?.close();
+      fetch?.close();
+      read.close();
     }
   }
 
@@ -1780,6 +1820,10 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
       _emitEHExceptionIfFailed(response);
     } on EHSiteException catch (_) {
       final extra = response.requestOptions.extra;
+      if (extra.containsKey(EHCacheManager.imagePageFetchKey)) {
+        await _cacheManager.finishImagePage(response, parsed: false);
+        rethrow;
+      }
       if (extra.containsKey(_ImagePageSession.guarded) || (extra[EHCacheManager.imagePageReadKey] as ImagePageRead?)?.cleared == true) {
         // This reply hasn't been published. An older success still belongs
         // to its own snapshot and must not be removed by this failed fetch.

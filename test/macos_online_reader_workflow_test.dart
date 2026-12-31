@@ -11,16 +11,20 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
+import 'package:integral_isolates/integral_isolates.dart';
+import 'package:jhentai/src/enum/loading_state.dart';
 import 'package:jhentai/src/l18n/locale_text.dart';
 import 'package:jhentai/src/model/gallery_image.dart';
 import 'package:jhentai/src/model/gallery_thumbnail.dart';
 import 'package:jhentai/src/model/read_action.dart';
 import 'package:jhentai/src/model/read_page_info.dart';
 import 'package:jhentai/src/network/eh_request.dart';
+import 'package:jhentai/src/pages/read/layout/base/list_layout_logic_mixin.dart';
 import 'package:jhentai/src/pages/read/layout/base/online_reader_body.dart';
 import 'package:jhentai/src/pages/read/read_page.dart';
 import 'package:jhentai/src/pages/read/read_page_logic.dart';
 import 'package:jhentai/src/service/gallery_download/gallery_download_service.dart';
+import 'package:jhentai/src/service/isolate_service.dart';
 import 'package:jhentai/src/service/macos_reader_page_files.dart';
 import 'package:jhentai/src/service/macos_reader_super_resolution.dart';
 import 'package:jhentai/src/service/super_resolution_service.dart';
@@ -28,8 +32,11 @@ import 'package:jhentai/src/service/path_service.dart';
 import 'package:jhentai/src/setting/keyboard_shortcut_setting.dart';
 import 'package:jhentai/src/setting/read_setting.dart';
 import 'package:jhentai/src/utils/eh_spider_parser.dart' show HtmlParser;
+import 'package:jhentai/src/widget/eh_image.dart';
 import 'package:path/path.dart' as p;
 
+import 'fixtures/favorite_pages.dart';
+import 'fixtures/linked_gallery_pages.dart';
 import 'fixtures/pump_io.dart';
 import 'fixtures/reader_file_channel.dart';
 import 'fixtures/reader_image_server.dart';
@@ -401,6 +408,219 @@ void main() {
     });
   }
 
+  for (final direction in [
+    ReadDirection.top2bottomList,
+    ReadDirection.left2rightList,
+    ReadDirection.right2leftList,
+    ReadDirection.right2leftDoubleColumn,
+  ]) {
+    testReader('$direction preload zero keeps cold bodies inside the painted window and can be enabled in place', (tester) async {
+      readSetting.readDirection.value = direction;
+      readSetting.preloadDistance.value = 0;
+      readSetting.preloadPageCount.value = 0;
+      readSetting.enablePageTurnAnime.value = false;
+      await mount(tester, (reader) {
+        for (var i = 0; i < fixture.pageCount; i++) {
+          reader.state.images[i] = GalleryImage(url: server.url('/body-$i.png'));
+        }
+      });
+      final reader = await open(tester, 2);
+      final visible = reader.state.visibleImageIndices.value;
+      expect(visible, contains(2));
+      expect(tester.widgetList<OnlineReaderBody>(find.byType(OnlineReaderBody, skipOffstage: false)).length, greaterThan(visible.length));
+      await pumpUntil(tester, () => server.targets.length >= visible.length);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(server.targets, unorderedEquals(visible.map((i) => '/body-$i.png')));
+      readSetting.preloadPageCount.value = 1;
+      readSetting.preloadDistance.value = 1;
+      await pumpUntil(tester, () => server.targets.length > visible.length);
+      expect(server.targets.toSet(), hasLength(server.targets.length));
+      if (reader.isInDoubleColumnReadDirection) {
+        expect(server.targets, everyElement(isIn(['/body-1.png', '/body-2.png', '/body-3.png', '/body-4.png'])));
+      }
+      expect(site.calls, isEmpty);
+      await close(tester);
+    });
+  }
+
+  for (final (direction, preload, back) in [
+    (ReadDirection.top2bottomList, 1, false),
+    (ReadDirection.top2bottomList, 1, true),
+    (ReadDirection.left2rightList, 1, false),
+    (ReadDirection.right2leftList, 1, false),
+    (ReadDirection.right2leftList, 1, true),
+    (ReadDirection.top2bottomList, 0, false),
+    (ReadDirection.left2rightList, 0, true),
+  ]) {
+    testReader('$direction resolves an arriving URL before continuous scrolling stops with preload $preload, back=$back', (tester) async {
+      readSetting.readDirection.value = direction;
+      readSetting.preloadDistance.value = preload;
+      readSetting.imageSpace.value = 0;
+      // Six half-screen cells. The incoming URL belongs either to the
+      // first newly visible page or to its nearest permitted neighbor.
+      int page(int offset) => back ? fixture.pageCount - 1 - offset : offset;
+      final count = preload == 0 ? 2 : 4;
+      final target = page(count);
+      site.url = server.url('/body-$target.png');
+      await mount(tester, (reader) {
+        for (var i = 0; i < fixture.pageCount; i++) {
+          reader.state.images[i] = i == target ? null : GalleryImage(url: server.url('/body-$i.png'));
+        }
+      });
+      tester.view.devicePixelRatio = 2;
+      tester.view.physicalSize = const Size(1800, 1360);
+      await tester.pump();
+      final reader = await open(tester, back ? 4 : 0);
+      await pumpUntil(tester, () => server.targets.length >= count);
+      expect(site.calls, isEmpty);
+      expect(server.targets, unorderedEquals([for (var i = 0; i < count; i++) '/body-${page(i)}.png']));
+
+      final controller = (reader.layoutLogic as ListLayoutLogicMixin).scrollOffsetController;
+      final position = controller.position;
+      final delta = position.viewportDimension * (back ? -1.6 : 1.6);
+      final destination = position.pixels + delta;
+      final move = controller.animateScroll(offset: delta, duration: const Duration(milliseconds: 400));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(reader.state.visibleImageIndices.value, back ? [2, 3, 4] : [1, 2, 3]);
+      await pumpUntil(tester, () => server.targets.contains('/body-$target.png') || !position.isScrollingNotifier.value);
+      expect(site.calls.map((call) => call.$1), [target]);
+      expect(position.isScrollingNotifier.value, isTrue);
+      expect(server.targets, isNot(contains('/body-${page(5)}.png')));
+      if (preload == 0) {
+        expect(server.targets, isNot(contains('/body-${page(4)}.png')));
+      }
+      await pumpOperation(tester, (await getRequest(tester, '/body-$target.png', 1)).complete(_blue));
+      await pumpUntil(tester, () => reader.state.imageContainerSizes[target] != null);
+      expect(position.isScrollingNotifier.value, isTrue);
+      final size = reader.state.imageContainerSizes[target]!;
+      expect(size.width, size.height);
+      expect(size.height, greaterThan(position.viewportDimension / 2));
+      await tester.pump(const Duration(milliseconds: 400));
+      await move;
+      expect(position.pixels, closeTo(destination, 0.01));
+      expect(server.targets.where((path) => path == '/body-$target.png'), hasLength(1));
+      await close(tester);
+    });
+  }
+
+  testReader('a failed unseen body waits for visibility and reopens its URL without a metadata refresh', (tester) async {
+    readSetting.readDirection.value = ReadDirection.left2rightSinglePage;
+    readSetting.preloadPageCount.value = 1;
+    readSetting.enablePageTurnAnime.value = false;
+    await mount(tester, (reader) => reader.state.images[1] = GalleryImage(url: server.url('/neighbor.png')));
+    final reader = await open(tester, 0);
+    final request = await getRequest(tester, '/neighbor.png', 1);
+    request.headers(0, status: '503 Unavailable');
+    await pumpUntil(tester, () {
+      final original = find.descendant(of: body(1), matching: find.byType(EHImage, skipOffstage: false), skipOffstage: false);
+      return tester.widgetList<EHImage>(original).any((image) => image.onlineReaderLoad?.isCancelled == true);
+    });
+    reader.update(['${reader.onlineImageId}::1']);
+    await tester.pump();
+    expect(server.targets, ['/neighbor.png']);
+    reader.jump2ImageIndex(1);
+    await pumpOperation(tester, (await getRequest(tester, '/neighbor.png', 2)).complete(_blue));
+    expect(await pixels(tester, 1), [42, 77, 209, 255]);
+    expect(site.calls, isEmpty);
+    expect(server.targets, ['/neighbor.png', '/neighbor.png']);
+  });
+
+  testReader('repeated access changes stop at a retry button and a simultaneous refusal stops all cold reads', (tester) async {
+    readSetting.readDirection.value = ReadDirection.left2rightSinglePage;
+    readSetting.preloadPageCount.value = 0;
+    readSetting.enablePageTurnAnime.value = false;
+    final previous = isolateService;
+    isolateService = _InlineParser();
+    // Initialize the image client before installing the metadata-only transport.
+    HttpOverrides.runWithHttpOverrides(() => ExtendedNetworkImageProvider.httpClient, ReaderSocketAccess());
+    final metadata = (await tester.runAsync(() => FavoriteBrowseSite.start(allowEx: true)))!;
+    final attempts = [0, 0];
+    metadata.imagePage = (request) {
+      final index = request.uri.path.endsWith('-1') ? 0 : 1;
+      final count = ++attempts[index];
+      if (index == 1 || count <= 2) {
+        request.response.headers.add(HttpHeaders.setCookieHeader, 'igneous=test-$index-$count');
+      }
+      if (index == 1) {
+        return 'This IP address has been temporarily banned. Your ban expires in 60 minutes.';
+      }
+      return imagePageHtml(imageLink(1, isEH: false)).replaceFirst('https://example.invalid/image-1.png', server.url('/stable.png'));
+    };
+    try {
+      await mount(tester, (reader) {
+        reader.state.readPageInfo.galleryUrl = 'https://exhentai.org/g/42/$galleryToken/';
+        for (var index = 0; index < 2; index++) {
+          reader.state.thumbnails[index] = GalleryThumbnail(href: imageLink(index + 1, isEH: false).url, thumbUrl: '', isLarge: true);
+          reader.state.images[index] = null;
+        }
+      });
+      final reader = await open(tester, 0);
+      await pumpUntil(tester, () => reader.state.parseImageUrlStates[0] == LoadingState.error);
+      reader.update(['${reader.onlineImageId}::0']);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(attempts, [2, 0]);
+      expect(server.targets, isEmpty);
+      await tester.tap(find.text('parseURLFailed'.tr).hitTestable());
+      await pumpOperation(tester, (await getRequest(tester, '/stable.png', 1)).complete(_blue));
+      expect(await pixels(tester, 0), [42, 77, 209, 255]);
+      reader.jump2ImageIndex(1);
+      await pumpUntil(tester, () => reader.state.parseImageUrlStates[1] == LoadingState.error);
+      expect(reader.readerLimits.until, isNotNull);
+      expect(attempts, [3, 1]);
+      expect(server.targets, ['/stable.png']);
+      await close(tester);
+    } finally {
+      await tester.runAsync(metadata.close);
+      isolateService = previous;
+    }
+  });
+
+  testReader('a visible page recovers once if its account changes during a body transfer', (tester) async {
+    readSetting.readDirection.value = ReadDirection.left2rightSinglePage;
+    readSetting.preloadPageCount.value = 0;
+    site.url = server.url('/before.png');
+    await mount(tester, (reader) => reader.state.images[0] = null);
+    final reader = await open(tester, 0);
+    final old = await getRequest(tester, '/before.png', 1);
+    await startBody(tester, old, 0);
+    site.url = server.url('/after.png');
+    site.ranklistAccountRevision.value++;
+    await pumpOperation(tester, old.write(_gray.sublist(8)));
+    final replacement = await getRequest(tester, '/after.png', 1);
+    await pumpOperation(tester, replacement.complete(_blue));
+    expect(await pixels(tester, 0), [42, 77, 209, 255]);
+    expect(reader.state.visibleImageIndices.value, [0]);
+    expect(site.calls, [(0, null, true), (0, null, false)]);
+    expect(server.targets, ['/before.png', '/after.png']);
+    expect(cacheFile(server.url('/before.png')).existsSync(), isFalse);
+  });
+
+  testReader('a limited body stops later reader GETs while cached originals can still paint', (tester) async {
+    readSetting.readDirection.value = ReadDirection.left2rightSinglePage;
+    readSetting.preloadPageCount.value = 0;
+    readSetting.enablePageTurnAnime.value = false;
+    await mount(tester, (reader) {
+      reader.state.images[0] = GalleryImage(url: server.url('/limited.png'));
+      reader.state.images[1] = GalleryImage(url: server.url('/blocked.png'));
+      reader.state.images[2] = null;
+    });
+    final reader = await open(tester, 0);
+    final request = await getRequest(tester, '/limited.png', 1);
+    request.headers(0, status: '429 Too Many Requests', extra: 'Retry-After: 60\r\n');
+    await pumpUntil(tester, () => reader.readerLimits.until != null);
+    reader.reloadCurrentOnlinePage();
+    reader.jump2ImageIndex(1);
+    await pumpUntil(tester, () => reader.isOnlinePageVisible(1));
+    reader.jump2ImageIndex(2);
+    await pumpUntil(tester, () => reader.isOnlinePageVisible(2) && reader.executor.scheduledCount == 0);
+    reader.jump2ImageIndex(3);
+    await pumpUntil(tester, () => reader.state.imageContainerSizes[3] != null);
+    expect(site.calls, isEmpty);
+    expect(server.targets, ['/limited.png']);
+    expect(cacheFile(server.url('/limited.png')).existsSync(), isFalse);
+  });
+
   testReader('jumping away closes the visible transfer, a hot return paints, and closing releases the final body', (tester) async {
     readSetting.readDirection.value = ReadDirection.left2rightSinglePage;
     readSetting.preloadPageCount.value = 0;
@@ -631,6 +851,11 @@ class _ReaderUpscaler {
       }
     });
   }
+}
+
+class _InlineParser extends IsolateService {
+  @override
+  Future<R> run<Q, R>(IsolateCallback<Q, R> callback, Q message, {String? debugLabel}) async => await callback(message);
 }
 
 class _ImagePages extends EHRequest {

@@ -3,10 +3,12 @@ import 'package:flutter/material.dart';
 import 'package:jhentai/src/model/gallery_thumbnail.dart';
 
 import '../model/gallery_image.dart';
+import '../network/online_reader_image.dart';
 import 'eh_image.dart';
 
 class EHThumbnail extends StatelessWidget {
   final GalleryThumbnail thumbnail;
+  final OnlineReaderImageLoad? onlineReaderLoad;
   final double? containerHeight;
   final double? containerWidth;
   final BorderRadius borderRadius;
@@ -14,6 +16,7 @@ class EHThumbnail extends StatelessWidget {
   const EHThumbnail({
     Key? key,
     required this.thumbnail,
+    this.onlineReaderLoad,
     this.containerHeight,
     this.containerWidth,
     this.borderRadius = BorderRadius.zero,
@@ -27,6 +30,7 @@ class EHThumbnail extends StatelessWidget {
   Widget _buildLargeThumbnail() {
     return EHImage(
       galleryImage: GalleryImage(url: thumbnail.thumbUrl),
+      onlineReaderLoad: onlineReaderLoad,
       containerHeight: containerHeight,
       containerWidth: containerWidth,
       borderRadius: borderRadius,
@@ -36,6 +40,7 @@ class EHThumbnail extends StatelessWidget {
   Widget _buildSmallThumbnail() {
     return EHImage(
       galleryImage: GalleryImage(url: thumbnail.thumbUrl),
+      onlineReaderLoad: onlineReaderLoad,
       containerHeight: containerHeight,
       containerWidth: containerWidth,
       borderRadius: borderRadius,

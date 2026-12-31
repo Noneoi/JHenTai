@@ -9,6 +9,30 @@ import 'package:jhentai/src/service/log.dart';
 
 import '../config/ui_config.dart';
 import '../database/database.dart';
+import 'online_reader_limits.dart';
+
+/// Temporary image pages and reader thumbnail groups are published after parsing.
+/// Keep only the latest miss per salted key. A hit never replaces a writer.
+class ImagePageFetch {
+  ImagePageFetch._(this._writers);
+
+  final Map<String, ImagePageFetch> _writers;
+  String? _key;
+  DioCacheSnapshot? _hit;
+
+  void _start(String key) {
+    _key = key;
+    _writers[key] = this;
+  }
+
+  bool get current => _key == null || identical(_writers[_key], this);
+
+  void close() {
+    if (_key != null && current) {
+      _writers.remove(_key);
+    }
+  }
+}
 
 class EHCacheManager extends Interceptor {
   final CacheOptions _options;
@@ -30,11 +54,22 @@ class EHCacheManager extends Interceptor {
   ];
 
   static const String realUriExtraKey = 'realUri';
+  static const imagePageFetchKey = '@jh.imagePageFetch@';
+  final _imageWriters = <String, ImagePageFetch>{};
+  ImagePageFetch imagePageFetch() => ImagePageFetch._(_imageWriters);
+
   static const detailSessionKey = '@jh.detailSession@';
   static const imagePageGuardKey = '@jh.imagePageGuard@';
   static const imagePageReadKey = '@jh.imagePageRead@';
   static const detailGuardKey = '@jh.detailGuard@';
-  static bool acceptsDetail(RequestOptions options) => (options.extra[detailGuardKey] as bool Function()?)?.call() ?? true;
+  static bool acceptsDetail(RequestOptions options) {
+    if (options.cancelToken case final OnlineReaderToken reader) {
+      if (reader.cleared || !reader.current() || (options.extra[imagePageFetchKey] as ImagePageFetch?)?.current == false) {
+        return false;
+      }
+    }
+    return (options.extra[detailGuardKey] as bool Function()?)?.call() ?? true;
+  }
 
   // Only image pages supply this guard. The session salt also isolates an
   // already admitted SQLite operation if the account changes during the await.
@@ -62,6 +97,7 @@ class EHCacheManager extends Interceptor {
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) async {
     final token = options.cancelToken;
     final read = options.extra[imagePageReadKey] as ImagePageRead?;
+    final fetch = options.extra[imagePageFetchKey] as ImagePageFetch?;
     Response? hit;
     try {
       final cacheOptions = _getCacheOptions(options);
@@ -73,10 +109,19 @@ class EHCacheManager extends Interceptor {
           if (entry.data.expired()) {
             await store.deleteExpired(entry);
           } else {
-            // Decode before renewing. A failed renewal still leaves a usable hit.
-            hit = entry.data.toResponse(options);
-            log.trace('Page cache hit');
-            await store.renew(entry, DateTime.now().add(cacheOptions.expire));
+            final cached = entry.data.toResponse(options);
+            if (token is OnlineReaderToken && OnlineReaderLimits.warning(cached.data) != null) {
+              // A stale warning is neither a page nor a new site restriction.
+              await store.deleteExpired(entry);
+            } else {
+              hit = cached;
+              log.trace('Page cache hit');
+              if (fetch != null) {
+                fetch._hit = entry;
+              } else {
+                await store.renew(entry, DateTime.now().add(cacheOptions.expire));
+              }
+            }
           }
         }
       }
@@ -98,7 +143,40 @@ class EHCacheManager extends Interceptor {
       }
       return handler.resolve(hit, true);
     }
+    if (token is OnlineReaderToken && !token.canSend) {
+      token.cacheMiss = ReaderCacheMiss.absent;
+      return handler.reject(DioException.requestCancelled(requestOptions: options, reason: 'Reader request paused'), true);
+    }
+    if (fetch != null && read?.cleared != true) {
+      fetch._start(CacheOptions.defaultCacheKeyBuilder(options));
+    }
     handler.next(options);
+  }
+
+  Future<void> finishImagePage(Response response, {required bool parsed}) async {
+    final options = response.requestOptions;
+    final fetch = options.extra[imagePageFetchKey] as ImagePageFetch;
+    if (!fetch.current || !_current(options) || !acceptsDetail(options) || options.cancelToken?.isCancelled == true ||
+        (options.extra[imagePageReadKey] as ImagePageRead?)?.cleared == true) {
+      return;
+    }
+    try {
+      final cacheOptions = _getCacheOptions(options);
+      if (fetch._hit case final hit?) {
+        if (parsed) {
+          await _store.renew(hit, DateTime.now().add(cacheOptions.expire));
+        } else {
+          final removed = await _store.deleteExpired(hit);
+          if (options.cancelToken case final OnlineReaderToken reader) {
+            reader.cacheMiss = removed == 0 ? ReaderCacheMiss.snapshotChanged : ReaderCacheMiss.absent;
+          }
+        }
+      } else if (parsed && response.redirects.isEmpty && !_shouldSkipResponse(response, cacheOptions)) {
+        await _saveResponse(response, cacheOptions);
+      }
+    } catch (error) {
+      log.warning('Image page cache update failed: ${error.runtimeType}');
+    }
   }
 
   @override
@@ -108,7 +186,8 @@ class EHCacheManager extends Interceptor {
       final cacheOptions = _getCacheOptions(response.requestOptions);
       // A live reply can itself change access. Keep its cookie but do not
       // publish the previous session's page under the resulting account.
-      if (token?.isCancelled != true && _current(response.requestOptions) && !_shouldSkipResponse(response, cacheOptions) && acceptsDetail(response.requestOptions)) {
+      if (!response.requestOptions.extra.containsKey(imagePageFetchKey) && token?.isCancelled != true &&
+          _current(response.requestOptions) && !_shouldSkipResponse(response, cacheOptions) && acceptsDetail(response.requestOptions)) {
         await _saveResponse(response, cacheOptions);
       }
     } catch (e) {
@@ -209,7 +288,7 @@ class EHCacheManager extends Interceptor {
 
     final store = _getCacheStore(cacheOptions);
     final options = response.requestOptions;
-    if (options.extra.containsKey(detailGuardKey)) {
+    if (options.extra.containsKey(detailGuardKey) || options.extra.containsKey(imagePageFetchKey)) {
       // A detail can share a URL with a replacement session. If identity
       // changes during the insert, roll back this write instead of deleting
       // the replacement's page by URL. Never hold the transaction over I/O
@@ -218,7 +297,9 @@ class EHCacheManager extends Interceptor {
         if (options.cancelToken?.cancelError case final cancelled?) {
           throw cancelled;
         }
-        if (!acceptsDetail(options)) {
+        if (!acceptsDetail(options) || !_current(options) ||
+            (options.extra[imagePageFetchKey] as ImagePageFetch?)?.current == false ||
+            (options.extra[imagePageReadKey] as ImagePageRead?)?.cleared == true) {
           throw DioException.requestCancelled(requestOptions: options, reason: 'Detail session changed');
         }
       }
@@ -412,7 +493,7 @@ class SqliteCacheStore {
   }
 
   Future<void> deleteWithUrlPrefix(String urlPrefix) {
-    return DioCacheDao.deleteCacheLikeUrl(urlPrefix + '%');
+    return DioCacheDao.deleteCacheWithUrlPrefix(urlPrefix);
   }
 
   Future<DioCacheSnapshot?> get(String key) => DioCacheDao.readSnapshot(key);
@@ -421,5 +502,5 @@ class SqliteCacheStore {
 
   Future<void> renew(DioCacheSnapshot entry, DateTime expiresAt) => DioCacheDao.renew(entry, expiresAt);
 
-  Future<void> deleteExpired(DioCacheSnapshot entry) => DioCacheDao.deleteExpired(entry);
+  Future<int> deleteExpired(DioCacheSnapshot entry) => DioCacheDao.deleteExpired(entry);
 }

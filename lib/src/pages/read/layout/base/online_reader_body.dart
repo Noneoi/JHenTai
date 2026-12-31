@@ -23,7 +23,9 @@ class _OnlineReaderBodyState extends State<OnlineReaderBody> {
 
   @override
   Widget build(BuildContext context) {
-    if (load.isCancelled && widget.reader.isOnlinePageVisible(widget.index) && identical(widget.reader.state.images[widget.index], widget.image)) {
+    if (load.isCancelled &&
+        (widget.reader.isOnlinePageVisible(widget.index) || (load.isDeferred && widget.reader.allowOnlinePreload(widget.index))) &&
+        identical(widget.reader.state.images[widget.index], widget.image)) {
       widget.reader.detachOnlineBody(widget.index, load);
       load = widget.reader.attachOnlineBody(widget.index, widget.image);
     }
@@ -33,6 +35,37 @@ class _OnlineReaderBodyState extends State<OnlineReaderBody> {
   @override
   void dispose() {
     widget.reader.detachOnlineBody(widget.index, load);
+    super.dispose();
+  }
+}
+
+/// A strip preview has its own lifetime and never owns the original's GET.
+class OnlineReaderPreview extends StatefulWidget {
+  const OnlineReaderPreview({super.key, required this.reader, required this.index, required this.builder});
+
+  final ReadPageLogic reader;
+  final int index;
+  final Widget Function(OnlineReaderImageLoad) builder;
+
+  @override
+  State<OnlineReaderPreview> createState() => _OnlineReaderPreviewState();
+}
+
+class _OnlineReaderPreviewState extends State<OnlineReaderPreview> {
+  late OnlineReaderImageLoad load = widget.reader.attachOnlinePreview(widget.index);
+
+  @override
+  Widget build(BuildContext context) {
+    if (load.isCancelled) {
+      widget.reader.detachOnlinePreview(load);
+      load = widget.reader.attachOnlinePreview(widget.index);
+    }
+    return widget.builder(load);
+  }
+
+  @override
+  void dispose() {
+    widget.reader.detachOnlinePreview(load);
     super.dispose();
   }
 }

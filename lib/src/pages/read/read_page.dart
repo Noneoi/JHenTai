@@ -39,6 +39,7 @@ import '../../widget/eh_thumbnail.dart';
 import '../../widget/loading_state_indicator.dart';
 import 'layout/horizontal_double_column/horizontal_double_column_layout.dart';
 import 'layout/base/reader_upscale_image.dart';
+import 'layout/base/online_reader_body.dart';
 import 'layout/base/reader_original_pages.dart';
 import 'layout/vertical_list/vertical_list_layout.dart';
 
@@ -744,19 +745,46 @@ class _ReadPageBodyState extends State<_ReadPageBody> with ScrollStatusListener,
       id: '${logic.onlineImageId}::$index',
       builder: (_) {
         if (state.thumbnails[index] == null) {
-          if (state.parseImageHrefsStates[index] == LoadingState.idle) {
-            logic.beginToParseImageHref(index);
-          }
-
-          return Center(child: UIConfig.loadingAnimation(context));
+          return GetBuilder<ReadPageLogic>(
+            id: logic.previewStateId(index),
+            initState: (_) => logic.beginPreview(index),
+            builder: (_) {
+              if (state.parseImageHrefsStates[index] == LoadingState.loading) {
+                return ValueListenableBuilder(
+                  valueListenable: state.thumbnailPositionsListener.itemPositions,
+                  child: Center(child: UIConfig.loadingAnimation(context)),
+                  builder: (_, items, child) => items.any((item) => item.index == index && item.itemTrailingEdge > 0 && item.itemLeadingEdge < 1)
+                      ? child!
+                      : const SizedBox.shrink(),
+                );
+              }
+              final error = logic.previewError(index);
+              if (error == null) {
+                return const SizedBox.shrink();
+              }
+              return Center(
+                child: IconButton(
+                  tooltip: error,
+                  onPressed: () => logic.beginPreview(index, retry: true),
+                  icon: const Icon(Icons.refresh, color: Colors.white70),
+                ),
+              );
+            },
+          );
         }
 
         return LayoutBuilder(
-          builder: (_, constraints) => EHThumbnail(
-            thumbnail: state.thumbnails[index]!,
-            containerHeight: constraints.maxHeight,
-            containerWidth: constraints.maxWidth,
-            borderRadius: BorderRadius.circular(8),
+          builder: (_, constraints) => OnlineReaderPreview(
+            key: ObjectKey(state.thumbnails[index]),
+            reader: logic,
+            index: index,
+            builder: (load) => EHThumbnail(
+              thumbnail: state.thumbnails[index]!,
+              onlineReaderLoad: load,
+              containerHeight: constraints.maxHeight,
+              containerWidth: constraints.maxWidth,
+              borderRadius: BorderRadius.circular(8),
+            ),
           ),
         );
       },

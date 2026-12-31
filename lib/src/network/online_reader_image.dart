@@ -15,6 +15,8 @@ import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
 import '../service/macos_reader_page_files.dart';
+import 'online_reader_http.dart';
+import 'online_reader_limits.dart';
 
 part 'online_reader_image_request.dart';
 
@@ -26,11 +28,36 @@ class OnlineReaderImageRefresh {
 
 /// The lifetime of a resolved online reader image at one original page index.
 class OnlineReaderImageLoad {
-  OnlineReaderImageLoad({bool visible = false, this.idleTimeout = const Duration(seconds: 25), this.refresh, this.onCacheReady})
+  OnlineReaderImageLoad({
+    bool visible = false,
+    this.idleTimeout = const Duration(seconds: 25),
+    this.refresh,
+    this.onCacheReady,
+    this.limits,
+    this.redirectedSite,
+    this.isCurrent,
+    this.onInvalidated,
+    this.allowNetwork,
+  })
       : assert(idleTimeout > Duration.zero),
         _visible = visible;
 
   final Duration idleTimeout;
+  final OnlineReaderLimits? limits;
+  final OnlineReaderLimits? redirectedSite;
+  final bool Function()? isCurrent;
+  final void Function()? onInvalidated;
+
+  void _checkSource() {
+    if (!_cancelled && isCurrent?.call() == false) {
+      cancel();
+      if (_visible && onInvalidated != null) {
+        scheduleMicrotask(onInvalidated!);
+      }
+    }
+  }
+
+  final bool Function()? allowNetwork;
   final OnlineReaderImageRefresh? refresh;
   final void Function(String url, File file, ReaderPageFileStamp stamp)? onCacheReady;
   bool _visible;
@@ -39,6 +66,8 @@ class OnlineReaderImageLoad {
   _ReaderImageStreamCompleter? _resolved;
 
   bool get isCancelled => _cancelled;
+  bool _deferred = false;
+  bool get isDeferred => _deferred;
 
   /// The disk file belonging to these decoded pixels. A displaced stream may
   /// keep painting its own pixels after another page refreshed the same URL.
@@ -120,6 +149,18 @@ class OnlineReaderImageProvider extends network_image_io.ExtendedNetworkImagePro
 
   final OnlineReaderImageLoad? load;
 
+  // A shared in-flight stream must have a single site's permission to send.
+  // ExtendedResizeImage uses this key as well. Disk files remain URL based.
+  @override
+  bool operator ==(covariant Object other) =>
+      other is OnlineReaderImageProvider &&
+      identical(load?.limits, other.load?.limits) &&
+      identical(load?.redirectedSite, other.load?.redirectedSite) &&
+      super == other;
+
+  @override
+  int get hashCode => Object.hash(super.hashCode, load?.limits, load?.redirectedSite);
+
   // Index only the reader's live/cache-retained streams so an explicit refresh
   // can also invalidate other decode sizes for the same on-disk image.
   static final _images = <String, Map<Object, _OnlineReaderImageEntry>>{};
@@ -157,6 +198,7 @@ class OnlineReaderImageProvider extends network_image_io.ExtendedNetworkImagePro
     ImageStreamCompleter Function(ImageDecoderCallback) create,
   ) {
     final owner = load!;
+    owner._checkSource();
     if (owner.isCancelled || stream.completer != null) {
       // ScrollAwareImageProvider may resolve a previously obtained key later.
       // An invalidated owner must never insert an error under that shared key.
@@ -180,6 +222,12 @@ class OnlineReaderImageProvider extends network_image_io.ExtendedNetworkImagePro
 
     final refresh = owner.refresh?._satisfied == false ? owner.refresh : null;
     var entry = _images[url]?[key];
+    if (entry != null && !entry._settled) {
+      entry._releaseStaleOwners();
+      if (entry._cancelled) {
+        entry = null;
+      }
+    }
     if (refresh != null && !identical(entry?.refresh, refresh)) {
       _supersede(url);
       if (entry == null) {
@@ -320,6 +368,9 @@ class _OnlineReaderImageEntry {
       owner._pending = null;
       if (succeeded) {
         owner._reportCache();
+      } else if (identical(owner._resolved?.entry, this)) {
+        // A retry on the same mounted preview needs a new completer.
+        owner._resolved = null;
       }
     }
     _owners.clear();
@@ -358,7 +409,18 @@ class _OnlineReaderImageEntry {
     }
   }
 
+  void _releaseStaleOwners() {
+    if (_owners.length == 1) {
+      _owners.first._checkSource();
+    } else {
+      for (final owner in _owners.toList()) {
+        owner._checkSource();
+      }
+    }
+  }
+
   void _checkActive() {
+    _releaseStaleOwners();
     if (_cancelled) {
       throw _cancelError;
     }
@@ -410,7 +472,7 @@ class _OnlineReaderImageEntry {
       _checkActive();
       if (codec == null) {
         final request = _request = _OnlineReaderImageRequest(
-          provider,
+          this,
           (event) {
             if (!_cancelled) {
               chunks.add(event);
@@ -451,6 +513,14 @@ class _OnlineReaderImageEntry {
       rethrow;
     } catch (error) {
       _checkActive();
+      for (final owner in _owners) {
+        // A failed unseen prefetch can try the same URL after entering the
+        // viewport, without forcing a page refresh or bypassing disk.
+        if (!owner._visible && owner.allowNetwork != null) {
+          owner._cancelled = true;
+          owner._resolved = null;
+        }
+      }
       _log(error);
       throw StateError('Failed to load ${provider.url}.');
     } finally {
@@ -491,6 +561,7 @@ class _OnlineReaderImageEntry {
     required bool decoded,
   }) async {
     final staging = prepared.file;
+    _releaseStaleOwners();
     if (!_cancelled && _canPublishCache && decoded) {
       try {
         // A cancellation cannot interleave with this same-volume atomic rename.

@@ -396,7 +396,7 @@ final class _ImagePageSession {
             log.warning('Image page cache decode failed: ${e.runtimeType}');
           }
         }
-        if (hit != null) {
+        if (hit != null && !(token is OnlineReaderToken && OnlineReaderLimits.warning(hit.data) != null)) {
           final T parsed;
           try {
             client._emitEHExceptionIfFailed(hit);

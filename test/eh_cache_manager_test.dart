@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:jhentai/src/database/dao/dio_cache_dao.dart';
 import 'package:jhentai/src/database/database.dart';
 import 'package:jhentai/src/network/eh_cache_manager.dart';
+import 'package:jhentai/src/network/online_reader_limits.dart';
 import 'package:jhentai/src/service/log.dart';
 
 void main() {
@@ -199,6 +200,9 @@ void main() {
     final token = CancelToken()..cancel('stop');
     store.afterRead = () async => throw token.cancelError!;
     await expectLater(client.get(url), throwsA(same(token.cancelError)));
+    final probe = OnlineReaderToken(OnlineReaderLimits(), () => true, () => true, cacheOnly: true);
+    await expectLater(client.get(url, cancelToken: probe), throwsA(same(token.cancelError)));
+    expect(probe.cacheMiss, isNull);
     expect(adapter.requests, isEmpty);
   });
 

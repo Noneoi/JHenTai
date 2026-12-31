@@ -40,11 +40,15 @@ import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../../config/ui_config.dart';
+import '../../database/dao/dio_cache_dao.dart';
 import '../../model/detail_page_info.dart';
 import '../../model/gallery_image.dart';
 import '../../model/read_page_info.dart';
+import '../../model/thumbnail_group.dart';
+import '../../network/eh_cache_manager.dart';
 import '../../network/eh_request.dart';
 import '../../network/online_reader_image.dart';
+import '../../network/online_reader_limits.dart';
 import '../../routes/routes.dart';
 import '../../service/local_config_service.dart';
 import '../../service/macos_reader_language.dart';
@@ -64,6 +68,23 @@ import '../setting/read/setting_read_page.dart';
 import '../setting/read/tap_zone/setting_tap_zone_page.dart';
 import '../setting/keyboard_shortcuts/setting_keyboard_shortcuts_page.dart';
 
+enum _GroupLookup { normal, cachedOnly, refresh }
+
+typedef _GroupKey = (Object, int, int, _GroupLookup);
+
+class _PreviewFailure implements Exception {
+  const _PreviewFailure(this.message);
+
+  final String message;
+}
+
+class _ThumbnailRequest {
+  final owners = <OnlineReaderToken>{};
+  ThumbnailGroup? cachedGroup;
+  late final OnlineReaderToken token;
+  late final Future<DetailPageInfo?> result;
+}
+
 class _SliderJump {
   _SliderJump(this.destination);
 
@@ -75,6 +96,8 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   final String pageId = 'pageId';
   final String layoutId = 'layoutId';
   final String onlineImageId = 'onlineImageId';
+  static const _previewStateId = 'previewState';
+  String previewStateId(int index) => '$_previewStateId::$index';
   final String parseImageHrefsStateId = 'parseImageHrefsStateId';
   final String parseImageUrlStateId = 'parseImageUrlStateId';
   final String autoModeId = 'autoModeId';
@@ -167,10 +190,17 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   final _waitingParses = <CancelToken, ({int index, Future<void> Function() run})>{};
   final _parseSlots = <Future<void> Function()>[];
   int _nextParseSlot = 0;
-  final _hrefParses = <int, CancelToken>{};
-  final _thumbnailResponses = <(int, int, bool), Future<DetailPageInfo?>>{};
-  final _urlParses = <int, CancelToken>{};
+  final _hrefParses = <int, OnlineReaderToken>{};
+  final _thumbnailResponses = <_GroupKey, _ThumbnailRequest>{};
+  final _previewErrors = <String, String>{};
+  final _previewParses = <OnlineReaderToken>{};
+  Object? _previewRecovery;
+  final _previewGroups = <_GroupKey, ({ImagePageRead read, String? reason})>{};
+  final _urlParses = <int, OnlineReaderToken>{};
   final _urlSessions = <int, Object>{};
+  // Keep the supplying site only on objects from a cross-site redirect.
+  // Replacing an image or a preview also retires its association.
+  final _redirectedSites = Expando<OnlineReaderLimits>();
   final _freshUrls = <int>{};
   final _refreshMissingHrefs = <int>{};
   // A parse may resume after leaving the viewport. The body refresh survives
@@ -178,7 +208,11 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   final _reloadKeys = <int, String?>{};
   final _bodyRefreshes = <int, OnlineReaderImageRefresh>{};
   final _onlineBodies = <int, Set<OnlineReaderImageLoad>>{};
+  final _onlinePreviews = <OnlineReaderImageLoad, int>{};
   final _suspendedPages = <int>{};
+  final _recoveringPages = <int>{};
+  final _waitingForPreload = <int>{};
+  Set<int> _listPreload = const {};
   Set<int> _visibleOnlinePages = const {};
   bool _onlineRouteCurrent = true;
   bool _appShowsReader = true;
@@ -390,7 +424,12 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
 
     preloadListener = everAll(
       [readSetting.preloadPageCountLocal, readSetting.preloadPageCount, readSetting.preloadDistanceLocal, readSetting.preloadDistance],
-      (_) => updateSafely([layoutId]),
+      (_) {
+        updateSafely([layoutId]);
+        if (state.readPageInfo.mode == ReadMode.online) {
+          syncOnlinePreload();
+        }
+      },
     );
 
     _syncDisplayFirstPageAloneToState();
@@ -518,14 +557,53 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
 
   bool isOnlinePageVisible(int index) => !_onlineReaderClosed && _visibleOnlinePages.contains(index);
 
+  OnlineReaderImageLoad attachOnlinePreview(int index) {
+    final source = ehRequest.imagePageSession;
+    final load = OnlineReaderImageLoad(
+      visible: true,
+      limits: readerLimits,
+      redirectedSite: _redirectedSite(state.thumbnails[index]),
+      isCurrent: () => source == ehRequest.imagePageSession,
+    );
+    if (_onlineReaderClosed || !_appShowsReader || !_onlineRouteCurrent) {
+      load.cancel();
+    }
+    if (!_onlineReaderClosed) {
+      _onlinePreviews[load] = index;
+    }
+    return load;
+  }
+
+  void detachOnlinePreview(OnlineReaderImageLoad load) {
+    _onlinePreviews.remove(load);
+    load.cancel();
+  }
+
   OnlineReaderImageLoad attachOnlineBody(int index, GalleryImage image) {
     final refresh = _bodyRefreshes[index];
+    final source = _urlSession(index);
     final load = OnlineReaderImageLoad(
+      limits: readerLimits.forAddress(_pageAddress(index)),
+      redirectedSite: _redirectedSite(image),
+      isCurrent: () => !_onlineReaderClosed && identical(state.images[index], image) && source == _urlSession(index),
+      onInvalidated: () {
+        if (!isOnlinePageVisible(index) || !identical(state.images[index], image) || source == _urlSession(index)) {
+          return;
+        }
+        // The visible set can stay unchanged while a body is in flight.
+        // Invalidate the old URL before its replacement widget is built.
+        if (!_discardStaleUrl(index)) {
+          return;
+        }
+        updateSafely(['$onlineImageId::$index']);
+      },
+      allowNetwork: () => allowOnlinePreload(index),
       visible: isOnlinePageVisible(index),
       refresh: refresh,
       onCacheReady: ReaderOriginalPages.isSupported
           ? (url, file, stamp) {
               if (!_onlineReaderClosed && identical(_bodyRefreshes[index], refresh)) {
+                _recoveringPages.remove(index);
                 originalPages.rememberOnline(index, image, url, file, stamp);
               }
             }
@@ -536,6 +614,9 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
     }
     // The session can also change between viewport entry and widget build.
     final ownsImage = identical(state.images.elementAtOrNull(index), image);
+    if (ownsImage) {
+      _urlSessions[index] ??= source;
+    }
     if (ownsImage && _discardStaleUrl(index)) {
       if (isOnlinePageVisible(index)) {
         _updateReaderAfterFrame('$onlineImageId::$index');
@@ -558,7 +639,7 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
     }
   }
 
-  // Follow the public subscriptions for the online item and its two
+  // Follow the public subscriptions for the online item and its
   // placeholders. During a list jump two copies can subscribe to the same id.
   @override
   VoidCallback addListenerId(Object? key, VoidCallback listener) {
@@ -568,7 +649,8 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
     }
     final shared = key.startsWith('$onlineImageId::');
     final url = key.startsWith('$parseImageUrlStateId::');
-    if (!shared && !url && !key.startsWith('$parseImageHrefsStateId::')) {
+    final preview = key.startsWith('$_previewStateId::');
+    if (!shared && !url && !preview && !key.startsWith('$parseImageHrefsStateId::')) {
       return remove;
     }
     _parseListeners[key] = (_parseListeners[key] ?? 0) + 1;
@@ -585,20 +667,25 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
         return;
       }
       _parseListeners.remove(key);
-      if ((!shared && !url) || (_waitingParses.isEmpty && _urlParses.isEmpty)) {
+      if (preview) {
+        _previewErrors.remove(key);
+        return;
+      }
+      if ((!shared && !url) || (_waitingParses.isEmpty && _urlParses.isEmpty && _waitingForPreload.isEmpty)) {
         return;
       }
       final index = int.tryParse(key.substring(key.lastIndexOf('::') + 2));
       if (index == null) {
         return;
       }
+      if (shared) {
+        _waitingForPreload.remove(index);
+      }
       if (shared && _waitingParses.containsKey(_hrefParses[index])) {
         _cancelParse(index, href: true);
       }
-      // A reload may not have built its indicator yet. A preview alone
-      // cannot keep an original's lookup alive after the last copy leaves.
       if (_urlParses.containsKey(index) && !_hasUrlOwner(index)) {
-        _cancelParse(index, href: false);
+        _releaseUrl(index);
       }
     };
   }
@@ -660,12 +747,19 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
       return;
     }
     token.cancel();
+    token.finishRead();
+    if (href) {
+      _releasePreview(token);
+    }
     if (_waitingParses.remove(token) != null && executor.waitingCount > 0) {
       // Slots are admitted in order. Remove the newest one, leaving any
       // already signalled slot available for the remaining pages.
       executor.cancelTask(_parseSlots.removeLast());
     }
     (href ? state.parseImageHrefsStates : state.parseImageUrlStates)[index] = LoadingState.idle;
+    if (href && !_onlineReaderClosed && state.isMenuOpen) {
+      _notifyIndicator(previewStateId(index));
+    }
   }
 
   void _syncOnlineViewport({bool resuming = false}) {
@@ -676,6 +770,41 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
     final showing = _onlineRouteCurrent && _appShowsReader;
     final visible = _visibleOnlinePages = showing ? state.visibleImageIndices.value.toSet() : const {};
     final refresh = <String>[];
+    // Only a painted turn ends an attempt. A transient empty layout,
+    // route cover or replacement widget for the same page does not.
+    if (visible.isNotEmpty && _recoveringPages.isNotEmpty) {
+      _recoveringPages.removeWhere((index) {
+        if (visible.contains(index) || _parseListeners.containsKey(previewStateId(index))) {
+          return false;
+        }
+        for (final states in [state.parseImageHrefsStates, state.parseImageUrlStates]) {
+          if (states[index] == LoadingState.error) {
+            states[index] = LoadingState.idle;
+            _suspendedPages.add(index);
+          }
+        }
+        return true;
+      });
+    }
+    for (final entry in _hrefParses.entries.toList()) {
+      if (!entry.value.current()) {
+        _restartDiscovery(entry.key, entry.value, resume: true);
+      }
+    }
+
+    // An admitted lookup can stay mounted across a turn. Redraw only
+    // its indicator, without rebuilding the owner or restarting discovery.
+    void refreshIndicator(int index) {
+      if (!UIConfig.isMacOS || (state.thumbnails[index] != null && state.images[index] != null)) {
+        return;
+      }
+      final kind = state.thumbnails[index] == null ? parseImageHrefsStateId : parseImageUrlStateId;
+      final id = '$kind::$index';
+      if (_parseListeners.containsKey(id)) {
+        refresh.add(id);
+      }
+    }
+
     // Mark entering owners first. Two visible originals can share an in-flight URL.
     for (final index in visible) {
       final expired = _discardStaleUrl(index);
@@ -684,30 +813,149 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
       }
       final owners = _onlineBodies[index];
       owners?.forEach((load) => load.setVisible(true));
-      if (_suspendedPages.remove(index) || expired || (owners?.any((load) => load.isCancelled) ?? false)) {
+      final returning = _suspendedPages.remove(index);
+      if (returning && state.parseImageHrefsStates[index] == LoadingState.error) {
+        state.parseImageHrefsStates[index] = LoadingState.idle;
+      }
+      if (returning || expired || (owners?.any((load) => load.isCancelled) ?? false)) {
         refresh.add('$onlineImageId::$index');
+      } else {
+        refreshIndicator(index);
       }
     }
     // A hidden reader can still have mounted offscreen pages and queued parses.
     final leaving = showing ? previous : {..._onlineBodies.keys, ..._hrefParses.keys, ..._urlParses.keys};
     for (final index in leaving) {
       if (!visible.contains(index)) {
+        if (previous.contains(index)) {
+          refreshIndicator(index);
+        }
         _suspendOnlinePage(index);
       }
     }
+    for (final request in _thumbnailResponses.values) {
+      if (!showing || !request.token.current()) {
+        request.token.cancel();
+      }
+    }
+    if (!showing) {
+      for (final preview in _onlinePreviews.keys) {
+        preview.cancelUnfinished();
+      }
+    }
     if (resuming && showing && state.isMenuOpen) {
-      for (final index in _suspendedPages) {
-        if (state.thumbnails[index] == null && _hasPreview(index)) {
-          refresh.add('$onlineImageId::$index');
+      for (final preview in _onlinePreviews.entries) {
+        if (preview.key.isCancelled) {
+          refresh.add('$onlineImageId::${preview.value}');
         }
       }
+      for (final index in _suspendedPages) {
+        if (state.thumbnails[index] == null && _hasPreview(index)) {
+          if (_parseListeners.containsKey(previewStateId(index))) {
+            if (previewError(index) == null) {
+              beginPreview(index);
+            }
+          } else {
+            refresh.add('$onlineImageId::$index');
+          }
+        }
+      }
+    }
+    if (showing) {
+      syncOnlinePreload();
     }
     if (refresh.isNotEmpty) {
       updateSafely(refresh);
     }
   }
 
+  // Layout caches serve scrolling, zoom and positioning. Only a painted
+  // original and its configured neighbors may initiate a cold request.
+  bool _inOnlineWindow(int index) {
+    if (isOnlinePageVisible(index)) {
+      return true;
+    }
+    if (_visibleOnlinePages.isEmpty || _suspendedPages.contains(index)) {
+      return false;
+    }
+    if (isInListReadDirection) {
+      final screens = readSetting.preloadDistance.value;
+      return screens > 0 && _listPreload.contains(index);
+    }
+    final pages = readSetting.preloadPageCount.value;
+    return pages > 0 && _visibleOnlinePages.any((page) => (page - index).abs() <= pages);
+  }
+
+  // ScrollAwareImageProvider can ask on every frame. Inspect the existing
+  // window without registering new demand or choosing between jump owners.
+  bool isOnlineBodyInWindow(int index) => _onlineBodies[index]?.length == 1 && _inOnlineWindow(index);
+
+  bool allowOnlinePreload(int index) {
+    if (_inOnlineWindow(index)) {
+      return true;
+    }
+    if (!_onlineReaderClosed && !_suspendedPages.contains(index)) {
+      _waitingForPreload.add(index);
+    }
+    return false;
+  }
+
+  void syncOnlinePreload() {
+    if (_onlineReaderClosed || !_appShowsReader || !_onlineRouteCurrent || readerViewport.key.currentContext == null) {
+      return;
+    }
+    if (isInListReadDirection && readSetting.preloadDistance.value > 0) {
+      // Fully warm lists publish positions on every scroll tick. Only
+      // measure cells while a cold request could enter or leave the window.
+      if (_waitingForPreload.isEmpty && _urlParses.isEmpty && _hrefParses.isEmpty &&
+          !_onlineBodies.values.any((owners) => owners.any((load) => !load.isCancelled && !load.hasSingleFrame && !load.hasMultipleFrames))) {
+        return;
+      }
+      // Both lists use screen height for their existing layout extent. The
+      // horizontal list can therefore mount more than requested in portrait.
+      final vertical = effectiveReadDirection == ReadDirection.top2bottomList;
+      if (vertical ? !Get.isRegistered<VerticalListLayoutLogic>() : !Get.isRegistered<HorizontalListLayoutLogic>()) {
+        // The previous layout can still report positions as it is replaced.
+        return;
+      }
+      _listPreload = (layoutLogic as ListLayoutLogicMixin).onlinePreloadWindow(readSetting.preloadDistance.value);
+    }
+    for (final entry in _waitingParses.entries.toList()) {
+      final index = entry.value.index;
+      final href = identical(_hrefParses[index], entry.key);
+      if (_inOnlineWindow(index) || (href && state.isMenuOpen && _hasPreview(index))) {
+        continue;
+      }
+      _cancelParse(index, href: href);
+      _waitingForPreload.add(index);
+    }
+    for (final index in _waitingForPreload.toList()) {
+      if (!_inOnlineWindow(index)) {
+        continue;
+      }
+      _waitingForPreload.remove(index);
+      if (!_parseListeners.containsKey('$onlineImageId::$index')) {
+        continue;
+      }
+      if (state.thumbnails[index] == null && state.parseImageHrefsStates[index] == LoadingState.idle) {
+        beginToParseImageHref(index);
+      } else if (_hasUrlOwner(index) && state.images[index] == null && state.parseImageUrlStates[index] == LoadingState.idle && state.thumbnails[index] != null) {
+        // A strip preview can outlive the original's placeholder. Only
+        // an original can start the next lookup for its body.
+        beginToParseImageUrl(index, false);
+      } else {
+        updateSafely(['$onlineImageId::$index']);
+      }
+    }
+  }
+
   void _suspendOnlinePage(int index) {
+    // After a real page turn, recheck a displayed gap locally on return.
+    if (_visibleOnlinePages.isNotEmpty && _refreshMissingHrefs.contains(index) && state.parseImageHrefsStates[index] == LoadingState.error) {
+      _refreshMissingHrefs.remove(index);
+      state.parseImageHrefsStates[index] = LoadingState.idle;
+      _suspendedPages.add(index);
+    }
     final owners = _onlineBodies[index];
     if (owners != null) {
       for (final load in owners) {
@@ -719,18 +967,26 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
       }
     }
     if (_hrefParses.containsKey(index)) {
-      if (!_appShowsReader || !_onlineRouteCurrent || !_hasPreview(index)) {
+      if (!_appShowsReader || !_onlineRouteCurrent || (_waitingParses.containsKey(_hrefParses[index]) && !_hasPreview(index))) {
         _cancelParse(index, href: true);
       }
       _suspendedPages.add(index);
     }
-    final url = _urlParses[index];
-    if (url != null) {
-      // A turn can leave the original in the layout's preload window.
-      // Finish only an already started lookup, never its suspended body.
-      if (_visibleOnlinePages.isEmpty || !_hasUrlOwner(index) || _waitingParses.containsKey(url) || _reloadKeys.containsKey(index)) {
-        _cancelParse(index, href: false);
-      }
+    _releaseUrl(index, leaving: true);
+  }
+
+  // Dropping a placeholder or even the entire layout does not undo a GET.
+  // The reader can still use its result on return. Never start a new attempt
+  // for a departed owner, or let the reply start an offscreen body.
+  void _releaseUrl(int index, {bool leaving = false}) {
+    final token = _urlParses[index];
+    if (token == null) {
+      return;
+    }
+    if (!_appShowsReader || !_onlineRouteCurrent || _waitingParses.containsKey(token) || _reloadKeys.containsKey(index)) {
+      _cancelParse(index, href: false);
+    }
+    if ((leaving || !token.isCancelled) && !isOnlinePageVisible(index)) {
       _suspendedPages.add(index);
     }
   }
@@ -761,7 +1017,16 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
         load.cancel(evictCompleted: true);
       }
     }
+    for (final request in _thumbnailResponses.values) {
+      request.token.cancel();
+    }
+    _thumbnailResponses.clear();
     _onlineBodies.clear();
+    for (final preview in _onlinePreviews.keys) {
+      preview.cancel();
+    }
+    _onlinePreviews.clear();
+    _previewErrors.clear();
     _parseListeners.clear();
     _parseSlots.clear();
     _urlSessions.clear();
@@ -770,6 +1035,9 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
     _reloadKeys.clear();
     _bodyRefreshes.clear();
     _suspendedPages.clear();
+    _recoveringPages.clear();
+    _waitingForPreload.clear();
+    _listPreload = const {};
     _visibleOnlinePages = const {};
   }
 
@@ -784,32 +1052,95 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
     return !_suspendedPages.contains(index) || (href && state.isMenuOpen && _hasPreview(index));
   }
 
-  void beginToParseImageHref(int index) {
+  bool _wantsLookup(int index, {bool href = false}) {
+    if (href && state.isMenuOpen && _hasPreview(index)) {
+      return true;
+    }
+    if (_suspendedPages.contains(index)) {
+      return false;
+    }
+    if (isOnlinePageVisible(index) || _reloadKeys.containsKey(index)) {
+      return true;
+    }
+    if (readerViewport.key.currentContext != null) {
+      return _inOnlineWindow(index);
+    }
+    return (isInListReadDirection ? readSetting.preloadDistance.value : readSetting.preloadPageCount.value) > 0;
+  }
+
+  String? previewError(int index) => _previewErrors[previewStateId(index)];
+
+  // Only a new cell joins the batch. An explicit retry is independent of
+  // previous failures even if other cells are still queued.
+  void beginPreview(int index, {bool retry = false}) {
+    if (state.isMenuOpen && _hasPreview(index)) {
+      _beginHref(index, preview: true, retry: retry);
+    }
+  }
+
+  void beginToParseImageHref(int index) => _beginHref(index);
+
+  void _beginHref(int index, {bool preview = false, bool retry = false}) {
     if (!_canLoadOnlinePage(index, href: true) ||
+        !_wantsLookup(index, href: true) ||
         state.parseImageHrefsStates[index] == LoadingState.loading ||
-        (_suspendedPages.contains(index) && _refreshMissingHrefs.contains(index))) {
+        (!preview && _suspendedPages.contains(index) && _refreshMissingHrefs.contains(index))) {
       return;
     }
 
-    final token = _hrefParses[index] = CancelToken();
-    final retryMissing = state.parseImageHrefsStates[index] == LoadingState.error || _refreshMissingHrefs.contains(index);
+    if (retry || (!preview && state.parseImageHrefsStates[index] == LoadingState.error)) {
+      _recoveringPages.remove(index);
+    }
+    final source = _gallerySession;
+    final token = _hrefParses[index] = OnlineReaderToken(
+      readerLimits,
+      () => source == _gallerySession,
+      () => _wantsLookup(index, href: true),
+    );
+    if (preview && !retry) {
+      _previewParses.add(token);
+    }
+    // Only a known gap needs a layout recheck. A rejected document or
+    // transport failure can use the existing ranges to resume at this group.
+    final retryMissing = _refreshMissingHrefs.contains(index);
     state.parseImageHrefsStates[index] = LoadingState.loading;
 
     _scheduleParse(index, token, () async {
       try {
         await _parseImageHref(index, token, retryMissing: retryMissing);
       } finally {
+        token.finishRead();
+        _releasePreview(token);
         if (identical(_hrefParses[index], token)) {
           _hrefParses.remove(index);
         }
       }
     });
-    _notifyParseStarted('$parseImageHrefsStateId::$index');
+    _notifyIndicator('$parseImageHrefsStateId::$index');
+    if (state.isMenuOpen) {
+      _previewErrors.remove(previewStateId(index));
+      _notifyIndicator(previewStateId(index));
+    }
+  }
+
+  void _releasePreview(OnlineReaderToken token) {
+    if (_previewParses.remove(token) && _previewParses.isEmpty) {
+      _endPreviewBatch();
+    }
+  }
+
+  void _endPreviewBatch() {
+    _previewParses.clear();
+    _previewRecovery = null;
+    for (final group in _previewGroups.values) {
+      group.read.close();
+    }
+    _previewGroups.clear();
   }
 
   // A preview or a second copy of a page can restart a lookup during build.
   // Its existing indicator may belong to a different subtree.
-  void _notifyParseStarted(String indicator) {
+  void _notifyIndicator(String indicator) {
     if (!_parseListeners.containsKey(indicator)) {
       return;
     }
@@ -820,7 +1151,7 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _parseImageHref(int index, CancelToken token, {required bool retryMissing}) async {
+  Future<void> _parseImageHref(int index, OnlineReaderToken token, {required bool retryMissing}) async {
     if (token.isCancelled) {
       return;
     }
@@ -832,19 +1163,31 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
         state.thumbnailsCountPerPage,
         (groupIndex, {required refresh}) => _requestThumbnailGroup(groupIndex, token, refresh: refresh),
         refreshMissing: retryMissing,
+        resolveGap: (groupIndex) => _resolveThumbnailGap(index, groupIndex, token, retryMissing),
+        accept: () => !token.isCancelled && !token.cleared && token.current(),
         onLoaded: (group, _) {
-          if (!token.isCancelled) {
-            state.addThumbnails(group.images);
-            if (_waitingParses.isEmpty) {
-              return;
-            }
-            // A single response can satisfy neighbors still waiting for a
-            // slot. Let those widgets advance without a second lookup.
+          if (!token.isCancelled && token.current()) {
+            // Only notify newly supplied pages. Other active lookups
+            // still own their completion and any explicit refresh.
             final resolved = <String>[];
             for (final image in group.images) {
-              if (_waitingParses.containsKey(_hrefParses[image.imageIndex])) {
-                _cancelParse(image.imageIndex, href: true);
-                resolved.add('$onlineImageId::${image.imageIndex}');
+              final page = image.imageIndex;
+              if (page == index || state.thumbnails[page] != null || _reloadKeys.containsKey(page)) {
+                continue;
+              }
+              state.thumbnails[page] = image.thumbnail;
+              _refreshMissingHrefs.remove(page);
+              final active = _hrefParses[page];
+              if (active != null) {
+                if (!_waitingParses.containsKey(active)) {
+                  continue;
+                }
+                _cancelParse(page, href: true);
+              }
+              state.parseImageHrefsStates[page] = LoadingState.idle;
+              final id = '$onlineImageId::$page';
+              if (_parseListeners.containsKey(id)) {
+                resolved.add(id);
               }
             }
             if (resolved.isNotEmpty) {
@@ -856,71 +1199,268 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
       if (token.isCancelled) {
         return;
       }
-      state.thumbnails[index] ??= thumbnail;
-      if (state.thumbnails[index] != null) {
-        _refreshMissingHrefs.remove(index);
-        state.parseImageHrefsStates[index] = LoadingState.idle;
-        updateSafely(['$onlineImageId::$index']);
+      if (!token.current()) {
+        _restartDiscovery(index, token);
         return;
+      }
+      if (token.cleared) {
+        throw DioException.requestCancelled(requestOptions: RequestOptions(), reason: 'Thumbnail page cleared');
+      }
+      state.thumbnails[index] ??= thumbnail;
+      if (state.thumbnails[index] == null) {
+        _refreshMissingHrefs.add(index);
       }
       message = 'parsePageFailed'.tr;
     } catch (error, stack) {
       if (token.isCancelled) {
         return;
       }
-      log.error('Get thumbnails error!', error, stack);
-      message = error is EHSiteException ? error.message : 'parsePageFailed'.tr;
+      if (!token.current()) {
+        _restartDiscovery(index, token);
+        return;
+      }
+      if (error is _PreviewFailure) {
+        message = error.message;
+      } else {
+        log.error('Get thumbnails error!', error, stack);
+        message = error is EHSiteException ? error.message : 'parsePageFailed'.tr;
+      }
     }
-    if (_suspendedPages.contains(index)) {
-      // A preview may have kept discovery alive. Recheck a missing entry
-      // when the original returns, without a retry loop in the strip.
-      _refreshMissingHrefs.add(index);
+    // A different lookup may have supplied this page while ours failed.
+    if (state.thumbnails[index] != null) {
+      _refreshMissingHrefs.remove(index);
       state.parseImageHrefsStates[index] = LoadingState.idle;
+      updateSafely(['$onlineImageId::$index']);
       return;
     }
-    state.parseImageHrefErrorMsg = message;
+    final reason = token.limits.until == null ? message : token.limits.message;
+    final preview = state.isMenuOpen && _hasPreview(index);
+    if (preview && _parseListeners.containsKey(previewStateId(index))) {
+      _previewErrors[previewStateId(index)] = reason;
+    }
+    if (_suspendedPages.contains(index) || (!isOnlinePageVisible(index) && !preview)) {
+      _suspendedPages.add(index);
+      // A preview may have kept discovery alive. Recheck a missing entry
+      // when the original returns, without a retry loop in the strip.
+      state.parseImageHrefsStates[index] = LoadingState.idle;
+      _notifyIndicator(previewStateId(index));
+      return;
+    }
+    if (isOnlinePageVisible(index)) {
+      state.parseImageHrefErrorMsg = reason;
+    } else {
+      _suspendedPages.add(index);
+      state.parseImageHrefErrorMsg ??= reason;
+    }
     state.parseImageHrefsStates[index] = LoadingState.error;
-    updateSafely(['$parseImageHrefsStateId::$index']);
+    updateSafely(['$parseImageHrefsStateId::$index', previewStateId(index)]);
   }
 
-  Future<DetailPageInfo?> _requestThumbnailGroup(int groupIndex, CancelToken token, {required bool refresh}) async {
-    // Adjacent original pages often discover the same thumbnail group in one frame.
-    while (!token.isCancelled) {
-      final key = (groupIndex, state.thumbnailGroups.layoutRevision, refresh);
-      final pending = _thumbnailResponses.putIfAbsent(key, () {
-        final response = retry(
-          () {
-            if (token.isCancelled) {
-              throw token.cancelError!;
-            }
-            return ehRequest.requestDetailPage<DetailPageInfo>(
-              galleryUrl: state.readPageInfo.galleryUrl!,
-              thumbnailsPageIndex: groupIndex,
-              useCacheIfAvailable: !refresh,
-              cancelToken: token,
-              parser: EHSpiderParser.detailPage2RangeAndThumbnails,
-            );
-          },
-          maxAttempts: 3,
-          retryIf: (e) => !token.isCancelled && e is DioException,
-          onRetry: (e) => log.error('Get thumbnails error!', (e as DioException).errorMsg),
-        );
-        return Future.any<DetailPageInfo?>([response, token.whenCancel.then((_) => null)]).onError<DioException>((error, stack) {
-          if (token.isCancelled) {
-            return null;
-          }
-          Error.throwWithStackTrace(error, stack);
-        }).whenComplete(() {
-          _thumbnailResponses.remove(key);
-        });
-      });
-      final info = await pending;
-      if (info != null) {
-        return token.isCancelled ? null : info;
-      }
-      // The first caller left. A still-active page can start its own request.
+  // Discovery, URL parsing and body loading are one visible attempt.
+  // A new token, a second mount or a rebuild cannot reset this allowance.
+  bool _allowSourceRecovery(int index, OnlineReaderToken? token, {required bool href}) {
+    final limits = token?.limits ?? limitsForPage(index);
+    final paused = token?.limited == true || limits.until != null;
+    if (!paused && _recoveringPages.add(index)) {
+      return true;
     }
-    return null;
+    if (href) {
+      state.parseImageHrefsStates[index] = LoadingState.error;
+      state.parseImageHrefErrorMsg = paused ? limits.message : 'parsePageFailed'.tr;
+      if (_parseListeners.containsKey(previewStateId(index))) {
+        _previewErrors[previewStateId(index)] = state.parseImageHrefErrorMsg!;
+      }
+    } else {
+      state.parseImageUrlStates[index] = LoadingState.error;
+      state.parseImageUrlErrorMsg[index] = paused ? limits.message : 'parseURLFailed'.tr;
+    }
+    return false;
+  }
+
+  void _restartDiscovery(int index, OnlineReaderToken token, {bool resume = false}) {
+    if (!identical(_hrefParses[index], token)) {
+      return;
+    }
+    final preview = state.isMenuOpen && _parseListeners.containsKey(previewStateId(index));
+    if (preview && _previewParses.contains(token)) {
+      // The whole strip can follow one access renewal. A second change
+      // also exhausts the recovery of cells still waiting for admission.
+      final source = _gallerySession;
+      if ((_previewRecovery ??= source) != source) {
+        _recoveringPages.add(index);
+      }
+    }
+    _cancelParse(index, href: true);
+    if (!isOnlinePageVisible(index) && !preview) {
+      _suspendedPages.add(index);
+      return;
+    }
+    if (_allowSourceRecovery(index, token, href: true) && (resume || preview)) {
+      _beginHref(index, preview: preview);
+    } else {
+      updateSafely(['$onlineImageId::$index']);
+    }
+  }
+
+  OnlineReaderLimits get readerLimits => ehRequest.readerLimits(state.readPageInfo.galleryUrl);
+
+  Uri? _pageAddress(int index) {
+    try {
+      final href = state.thumbnails[index]?.replacedMPVHref(index + 1, galleryUrl: state.readPageInfo.galleryUrl);
+      return href == null ? null : Uri.tryParse(href);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  OnlineReaderLimits? _redirectedSite(Object? item) => item == null ? null : _redirectedSites[item];
+
+  OnlineReaderLimits limitsForPage(int index) {
+    final origin = readerLimits.forAddress(_pageAddress(index));
+    return origin.until == null ? _redirectedSite(state.images[index]) ?? origin : origin;
+  }
+
+  Object get _gallerySession => (ehRequest.imagePageSession, state.readPageInfo.galleryUrl, state.readPageInfo.token);
+
+  Future<DetailPageInfo?> _resolveThumbnailGap(int index, int groupIndex, OnlineReaderToken owner, bool retryMissing) async {
+    // The original response was incomplete. A different consumer may have
+    // since filled the gap under the same key. Never let a probe send a GET.
+    final manual = _reloadKeys.containsKey(index);
+    final canRefresh = (retryMissing || manual) && owner.limits.until == null;
+    final revision = state.thumbnailGroups.layoutRevision;
+    if (!manual && ehRequest.supportsReaderCacheOnly(detailUrl: state.readPageInfo.galleryUrl)) {
+      var cached = await _requestThumbnailGroup(groupIndex, owner, cachedPage: index);
+      if (owner.cacheMiss == ReaderCacheMiss.snapshotChanged) {
+        // A conditional eviction lost its snapshot during parsing. Check
+        // once for a replacement, even if the site has since paused.
+        cached = await _requestThumbnailGroup(groupIndex, owner, cachedPage: index);
+      }
+      if (cached != null) {
+        return cached;
+      }
+    }
+    if (!canRefresh || owner.limited || state.thumbnails[index] != null || revision != state.thumbnailGroups.layoutRevision) {
+      return null;
+    }
+    return _requestThumbnailGroup(groupIndex, owner, refresh: true);
+  }
+
+  Future<DetailPageInfo?> _requestThumbnailGroup(int groupIndex, OnlineReaderToken owner, {bool refresh = false, int? cachedPage}) async {
+    if (owner.isCancelled || owner.cleared || !owner.current() || !owner.wanted()) {
+      return null;
+    }
+    // A group can outlive the page that first requested it. Cancellation
+    // belongs to the shared exchange, never to a particular placeholder.
+    final source = _gallerySession;
+    final address = ehRequest.detailPageAddress(state.readPageInfo.galleryUrl!, groupIndex);
+    owner.watchAddress(address);
+    final lookup = cachedPage != null
+        ? _GroupLookup.cachedOnly
+        : refresh
+            ? _GroupLookup.refresh
+            : _GroupLookup.normal;
+    final key = (source, groupIndex, state.thumbnailGroups.layoutRevision, lookup);
+    var pending = _thumbnailResponses[key];
+    if (pending != null && (pending.token.isCancelled || !pending.token.current())) {
+      pending = null;
+    }
+    // The rate limiter can admit the next preview after the previous GET
+    // already ended. Share that attempt only while this strip queue drains.
+    // Use the resolved group, never a guess based on the page number.
+    final preview = cachedPage == null && _previewParses.contains(owner);
+    if (preview) {
+      final previous = _previewGroups[key];
+      if (previous == null || previous.read.cleared) {
+        _previewGroups[key] = (read: ImagePageRead(address), reason: null);
+      } else if (pending == null) {
+        throw _PreviewFailure(previous.reason ?? 'parsePageFailed'.tr);
+      }
+    }
+    if (pending == null) {
+      final request = _ThumbnailRequest();
+      _thumbnailResponses[key] = pending = request;
+      request.owners.add(owner);
+      final token = request.token = OnlineReaderToken(
+        readerLimits,
+        () => source == _gallerySession && request.owners.any((o) => !o.isCancelled && !o.cleared),
+        () => request.owners.any((o) => !o.isCancelled && !o.cleared && o.wanted()),
+        cacheOnly: cachedPage != null,
+        cacheGroup: (info) {
+          // A partial group can still resolve some originals in memory.
+          // Do not publish it under a different group or replay its gaps.
+          if (info.pageCount <= 0 || info.imageNoFrom < 0) {
+            throw const FormatException('Invalid reader thumbnail range');
+          }
+          if (groupIndex >= info.pageCount) {
+            return false;
+          }
+          final group = ThumbnailGroup.fromResponse(groupIndex, state.thumbnailGroups.gid, state.thumbnailGroups.imageCount, info);
+          if (cachedPage != null) {
+            request.cachedGroup = group;
+          }
+          return group.images.isNotEmpty && group.images.length == info.imageNoTo - info.imageNoFrom + 1;
+        },
+      );
+      final response = retry(
+        () => token.run(
+          () => ehRequest.requestDetailPage<DetailPageInfo>(
+            galleryUrl: state.readPageInfo.galleryUrl!,
+            thumbnailsPageIndex: groupIndex,
+            useCacheIfAvailable: !refresh,
+            cancelToken: token,
+            parser: EHSpiderParser.detailPage2RangeAndThumbnails,
+          ),
+          allowCache: !refresh && ehRequest.supportsReaderCacheOnly(detailUrl: state.readPageInfo.galleryUrl),
+        ),
+        maxAttempts: 3,
+        retryIf: (e) => token.canRetry(e) &&
+            _hrefParses.entries.any((entry) => request.owners.contains(entry.value) &&
+                (isOnlinePageVisible(entry.key) || (state.isMenuOpen && _hasPreview(entry.key)))),
+        onRetry: (e) => log.error('Get thumbnails error!', (e as DioException).errorMsg),
+      );
+      request.result = Future.any<DetailPageInfo?>([response, token.whenCancel.then((_) => null)]).whenComplete(() {
+        if (identical(_thumbnailResponses[key], request)) {
+          _thumbnailResponses.remove(key);
+        }
+      });
+    } else {
+      pending.owners.add(owner);
+    }
+    try {
+      final info = await pending.result;
+      if (info == null || owner.isCancelled || owner.cleared || !owner.current()) {
+        return null;
+      }
+      // A shared cache read may fill only one of several owners' gaps.
+      if (cachedPage != null && pending.cachedGroup?.imageAt(cachedPage) == null) {
+        return null;
+      }
+      if (pending.token.redirectedSite case final site?) {
+        for (final thumbnail in info.thumbnails) {
+          _redirectedSites[thumbnail] = site;
+        }
+      }
+      return info;
+    } catch (error) {
+      if (preview && _previewParses.contains(owner) && !owner.isCancelled && !owner.cleared && owner.current()) {
+        final previous = _previewGroups[key]!;
+        final reason = pending.token.limits.until != null
+            ? pending.token.limits.message
+            : error is EHSiteException
+                ? error.message
+                : null;
+        _previewGroups[key] = (read: previous.read, reason: reason);
+      }
+      if (cachedPage != null && pending.token.cacheMiss != null) {
+        return null;
+      }
+      rethrow;
+    } finally {
+      if (cachedPage != null) {
+        owner.cacheMiss = pending.token.cacheMiss;
+      }
+      owner.inheritRestriction(pending.token);
+    }
   }
 
   Object _urlSession(int index) {
@@ -933,9 +1473,10 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   // its source again before using it or any reload key from that source.
   bool _discardStaleUrl(int index) {
     final session = _urlSessions[index];
-    if (session == null || session == _urlSession(index)) {
+    if (session == null || (session == _urlSession(index) && _urlParses[index]?.cleared != true)) {
       return false;
     }
+    final token = _urlParses[index];
     _urlSessions.remove(index);
     _reloadKeys.remove(index);
     _bodyRefreshes.remove(index);
@@ -944,6 +1485,9 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
       _suspendedPages.add(index);
     }
     _clearOnlineUrl(index);
+    if (isOnlinePageVisible(index)) {
+      _allowSourceRecovery(index, token, href: false);
+    }
     return true;
   }
 
@@ -962,17 +1506,33 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
 
   void beginToParseImageUrl(int index, bool reParse) {
     _discardStaleUrl(index);
-    if (!_canLoadOnlinePage(index) || state.parseImageUrlStates[index] == LoadingState.loading) {
+    if (!_canLoadOnlinePage(index) || !_wantsLookup(index) || state.parseImageUrlStates[index] == LoadingState.loading ||
+        (!reParse && (state.images[index] != null || state.parseImageUrlStates[index] == LoadingState.error))) {
       return;
     }
-    final token = _urlParses[index] = CancelToken();
-    _urlSessions[index] = _urlSession(index);
+    if (reParse) {
+      _recoveringPages.remove(index);
+    }
+    final source = _urlSessions[index] = _urlSession(index);
+    final address = _pageAddress(index);
+    if (address == null && state.thumbnails[index] != null) {
+      state.parseImageUrlStates[index] = LoadingState.error;
+      state.parseImageUrlErrorMsg[index] = 'parseURLFailed'.tr;
+      _notifyIndicator('$parseImageUrlStateId::$index');
+      return;
+    }
+    final token = _urlParses[index] = OnlineReaderToken(
+      readerLimits.forAddress(address),
+      () => source == _urlSession(index),
+      () => _wantsLookup(index),
+      address: address == null ? null : EHCacheManager.withoutQuery(address),
+    );
     state.parseImageUrlStates[index] = LoadingState.loading;
     _scheduleParse(index, token, () => _parseImageUrl(index, reParse, token));
-    _notifyParseStarted('$parseImageUrlStateId::$index');
+    _notifyIndicator('$parseImageUrlStateId::$index');
   }
 
-  Future<void> _parseImageUrl(int index, bool reParse, CancelToken token) async {
+  Future<void> _parseImageUrl(int index, bool reParse, OnlineReaderToken token) async {
     if (token.isCancelled) {
       return;
     }
@@ -990,10 +1550,14 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
             _retryUrlOnReturn(index);
             return null;
           }
-          return requestImage(index, reParse || manual || _freshUrls.contains(index), reloadKey, cancelToken: token);
+          final fresh = reParse || manual || _freshUrls.contains(index);
+          return token.run(
+            () => requestImage(index, fresh, reloadKey, cancelToken: token),
+            allowCache: !fresh && ehRequest.supportsReaderCacheOnly(),
+          );
         },
         maxAttempts: 3,
-        retryIf: (e) => e is DioException && isOnlinePageVisible(index) && _ownsUrlParse(index, token),
+        retryIf: (e) => isOnlinePageVisible(index) && _ownsUrlParse(index, token) && token.canRetry(e),
         onRetry: (e) => log.error('Parse gallery image failed, index: $index', (e as DioException).errorMsg),
       );
       if (image == null || !_ownsUrlParse(index, token)) {
@@ -1002,6 +1566,9 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
       _freshUrls.remove(index);
       _reloadKeys.remove(index);
       state.parseImageUrlErrorMsg[index] = null;
+      if (token.redirectedSite case final site?) {
+        _redirectedSites[image] = site;
+      }
       state.images[index] = image;
       state.parseImageUrlStates[index] = LoadingState.success;
       if (!_suspendedPages.contains(index)) {
@@ -1010,7 +1577,7 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
     } on DioException {
       _showParseUrlError(index, token, 'parseURLFailed'.tr);
     } on EHParseException catch (e) {
-      _showParseUrlError(index, token, e.message.tr);
+      _showParseUrlError(index, token, e.message.tr, invalidPage: true);
     } on EHSiteException catch (e) {
       _showParseUrlError(index, token, e.message.tr);
     } catch (error, stack) {
@@ -1020,28 +1587,36 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
       }
     } finally {
       if (identical(_urlParses[index], token)) {
+        token.finishRead();
         _urlParses.remove(index);
       }
     }
   }
 
-  void _retryUrlOnReturn(int index) {
+  void _retryUrlOnReturn(int index, {bool invalidPage = false}) {
     _suspendedPages.add(index);
-    _freshUrls.add(index);
+    // Guarded readers only publish parsed pages and retire the exact bad
+    // snapshot. A later cache hit may already be a valid replacement.
+    if (invalidPage && !ehRequest.supportsReaderCacheOnly()) {
+      _freshUrls.add(index);
+    }
     state.parseImageUrlErrorMsg[index] = null;
     _cancelParse(index, href: false);
   }
 
-  void _showParseUrlError(int index, CancelToken token, String message) {
+  void _showParseUrlError(int index, OnlineReaderToken token, String message, {bool invalidPage = false}) {
+    // A rejected temporary entry may have been purged by the parser
+    // itself. Surface the error instead of automatically requesting it again.
+    token.finishRead();
     if (!_ownsUrlParse(index, token)) {
       return;
     }
     if (!isOnlinePageVisible(index)) {
-      _retryUrlOnReturn(index);
+      _retryUrlOnReturn(index, invalidPage: invalidPage && !token.limited);
       return;
     }
     state.parseImageUrlStates[index] = LoadingState.error;
-    state.parseImageUrlErrorMsg[index] = message;
+    state.parseImageUrlErrorMsg[index] = token.limited || token.limits.until != null ? token.limits.message : message;
     updateSafely(['$parseImageUrlStateId::$index']);
   }
 
@@ -1067,6 +1642,12 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
       return;
     }
     _discardStaleUrl(index);
+    _recoveringPages.remove(index);
+    final limits = limitsForPage(index);
+    if (limits.until != null) {
+      toast(limits.message, isShort: false);
+      return;
+    }
     if (_reloadKeys.containsKey(index) && (_hrefParses.containsKey(index) || _urlParses.containsKey(index))) {
       return;
     }
@@ -1571,6 +2152,10 @@ class ReadPageLogic extends GetxController with WidgetsBindingObserver {
   }
 
   void resetThumbnailScroll() {
+    // Already sent lookups remain shareable. A new menu owns a new batch.
+    if (_previewParses.isNotEmpty) {
+      _endPreviewBatch();
+    }
     _browsingThumbnails = false;
     _thumbnailDestination = null;
     _thumbnailLayoutPixels = null;

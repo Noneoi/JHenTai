@@ -4,15 +4,17 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:get/get.dart';
+import 'package:get/get.dart' hide Response;
 import 'package:jhentai/src/enum/loading_state.dart';
 import 'package:jhentai/src/exception/eh_parse_exception.dart';
+import 'package:jhentai/src/exception/eh_site_exception.dart';
 import 'package:jhentai/src/l18n/locale_text.dart';
 import 'package:jhentai/src/model/detail_page_info.dart';
 import 'package:jhentai/src/model/gallery_image.dart';
 import 'package:jhentai/src/model/gallery_thumbnail.dart';
 import 'package:jhentai/src/model/read_page_info.dart';
 import 'package:jhentai/src/network/eh_request.dart';
+import 'package:jhentai/src/network/online_reader_limits.dart';
 import 'package:jhentai/src/pages/read/layout/base/online_reader_body.dart';
 import 'package:jhentai/src/pages/read/layout/base/reader_viewport.dart';
 import 'package:jhentai/src/pages/read/read_page.dart';
@@ -22,6 +24,8 @@ import 'package:jhentai/src/setting/eh_setting.dart';
 import 'package:jhentai/src/setting/read_setting.dart';
 import 'package:jhentai/src/setting/user_setting.dart';
 import 'package:jhentai/src/utils/eh_spider_parser.dart' show HtmlParser;
+import 'package:jhentai/src/widget/loading_state_indicator.dart' show LoadingStateIndicator;
+import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
 import 'fixtures/gallery_selection.dart' show GallerySelectionFixture;
 import 'fixtures/pump_io.dart';
@@ -84,7 +88,7 @@ void main() {
       build();
     }
 
-    for (final change in ['cookie revision', 'same member login', 'site round trip', 'request replacement', 'gallery source']) {
+    for (final change in ['cookie revision', 'same member login', 'site round trip', 'request replacement', 'gallery source', 'image href', 'origin hash']) {
       for (final completed in [false, true]) {
         test('$change invalidates an offscreen URL ${completed ? 'after success' : 'before completion'}', () async {
           final reader = open();
@@ -116,6 +120,10 @@ void main() {
               ehRequest = _Site()..release();
             case 'gallery source':
               state.readPageInfo.galleryUrl = 'https://e-hentai.org/g/42/0123456789/';
+            case 'image href':
+              state.thumbnails[6]!.href = 'https://one.invalid/new/6';
+            case 'origin hash':
+              state.thumbnails[6]!.originImageHash = '0123456789abcdef0123456789abcdef01234567';
           }
           if (!completed) {
             site.release();
@@ -345,7 +353,7 @@ void main() {
     });
 
     for (final failure in ['parse', 'transport', 'unexpected']) {
-      test('a suspended $failure failure waits for one fresh visible lookup across two mounts', () async {
+      test('a suspended $failure failure waits for one visible lookup across two mounts', () async {
         final reader = open();
         final state = reader.state;
         state.updateVisibleImageIndices([6]);
@@ -370,7 +378,7 @@ void main() {
         state.updateVisibleImageIndices([6]);
         await reader.executor.join(withWaiting: true);
         expect(site.indices, [6, 6]);
-        expect(site.calls.last.cache, isFalse);
+        expect(site.calls.last.cache, failure != 'parse');
         expect(state.parseImageUrlStates[6], LoadingState.success);
         expect(state.images[6], isNotNull);
       });
@@ -441,18 +449,18 @@ void main() {
     reader.state.updateVisibleImageIndices([6]);
     reader.state.updateVisibleImageIndices([8, 9]);
     reader.beginToParseImageUrl(8, false);
-    expect(site.calls.first.token.isCancelled, isTrue);
+    expect(site.calls.first.token.isCancelled, isFalse);
     expect(reader.executor.waitingCount, 6);
 
     site.release();
     await reader.executor.join(withWaiting: true);
     expect(site.indices, [6, 8, 9, 7, 5, 4, 3]);
-    expect(reader.state.images[6], isNull);
+    expect(reader.state.images[6], isNotNull);
     expect(reader.state.images[8], isNotNull);
     expect(reader.executor.scheduledCount, 0);
   });
 
-  test('a rapid reversal requeues the original once while its cancelled response is still outstanding', () async {
+  test('a rapid reversal rejoins the sent lookup without reserving another slot', () async {
     final reader = open();
     reader.state.updateVisibleImageIndices([6]);
     for (final page in [6, 7, 8, 9]) {
@@ -463,11 +471,11 @@ void main() {
       reader.state.updateVisibleImageIndices([page]);
       reader.beginToParseImageUrl(page, false);
     }
-    expect(site.calls.single.token.isCancelled, isTrue);
-    expect(reader.executor.waitingCount, 1);
+    expect(site.calls.single.token.isCancelled, isFalse);
+    expect(reader.executor.waitingCount, 0);
     site.release();
     await reader.executor.join(withWaiting: true);
-    expect(site.indices, [6, 6]);
+    expect(site.indices, [6]);
     expect(site.calls.last.token.isCancelled, isFalse);
     expect(reader.state.parseImageUrlStates[6], LoadingState.success);
     expect(reader.state.parseImageUrlStates.skip(7), everyElement(LoadingState.idle));
@@ -494,7 +502,35 @@ void main() {
     original();
   });
 
-  for (final exit in ['unmount', 'hide', 'reload']) {
+  for (final completed in [false, true]) {
+    test('unmount and return reuse a ${completed ? 'completed' : 'pending'} page without fetching its suspended body', () async {
+      final reader = open();
+      reader.state.updateVisibleImageIndices([6]);
+      final remove = reader.addListenerId('${reader.parseImageUrlStateId}::6', () {});
+      reader.beginToParseImageUrl(6, false);
+      await site.started.future;
+      reader.state.updateVisibleImageIndices([]);
+      remove();
+      reader.state.updateVisibleImageIndices([12]);
+      if (completed) {
+        site.release();
+        await reader.executor.join(withWaiting: true);
+        expect(reader.state.parseImageUrlStates[6], LoadingState.success);
+        expect(reader.attachOnlineBody(6, reader.state.images[6]!).isCancelled, isTrue);
+      }
+      reader.state.updateVisibleImageIndices([6]);
+      reader.beginToParseImageUrl(6, false);
+      reader.beginToParseImageUrl(6, false);
+      expect(reader.executor.waitingCount, 0);
+      site.release();
+      await reader.executor.join(withWaiting: true);
+      expect(site.indices, [6]);
+      expect(site.calls.single.token.isCancelled, isFalse);
+      expect(reader.attachOnlineBody(6, reader.state.images[6]!).isCancelled, isFalse);
+    });
+  }
+
+  for (final exit in ['hide', 'reload']) {
     test('a late URL cannot publish after $exit while turning away from a mounted page', () async {
       final reader = open();
       reader.state.updateVisibleImageIndices([6]);
@@ -507,9 +543,7 @@ void main() {
       }
       await site.started.future;
       reader.state.updateVisibleImageIndices([7]);
-      if (exit == 'unmount') {
-        indicator();
-      } else if (exit == 'hide') {
+      if (exit == 'hide') {
         reader.setOnlineRouteCurrent(false);
       }
       expect(site.calls.single.token.isCancelled, isTrue);
@@ -522,7 +556,7 @@ void main() {
     });
   }
 
-  test('a never-visible URL stops when its last original leaves the preload window', () async {
+  test('a sent prefetch can finish for the reader after its last original leaves the preload window', () async {
     final reader = open();
     reader.state.updateVisibleImageIndices([6]);
     final id = '${reader.parseImageUrlStateId}::7';
@@ -534,11 +568,12 @@ void main() {
     first();
     expect(site.calls.single.token.isCancelled, isFalse);
     second();
-    expect(site.calls.single.token.isCancelled, isTrue);
+    expect(site.calls.single.token.isCancelled, isFalse);
     site.release();
     await reader.executor.join(withWaiting: true);
-    expect(reader.state.images[7], isNull);
-    expect(reader.state.parseImageUrlStates[7], LoadingState.idle);
+    expect(reader.state.images[7], isNotNull);
+    expect(reader.state.parseImageUrlStates[7], LoadingState.success);
+    expect(reader.attachOnlineBody(7, reader.state.images[7]!).isCancelled, isTrue);
     preview();
   });
 
@@ -727,6 +762,240 @@ void main() {
     expect(reader.state.images[8], isNull);
   });
 
+  test('a zero preload admits only visible lookups, explicit reloads and the open preview strip', () async {
+    final previous = readSetting;
+    readSetting = ReadSetting();
+    addTearDown(() => readSetting = previous);
+    readSetting.preloadDistance.value = 0;
+    readSetting.preloadPageCount.value = 0;
+    final reader = open();
+    reader.state.updateVisibleImageIndices([6]);
+    reader.state.thumbnails[1] = null;
+    reader.beginToParseImageHref(1);
+    reader.beginToParseImageUrl(7, false);
+    expect(reader.executor.scheduledCount, 0);
+    reader.beginToParseImageUrl(6, false);
+    await site.started.future;
+    reader.state.isMenuOpen = true;
+    final preview = reader.addListenerId('${reader.onlineImageId}::1', () {});
+    reader.beginToParseImageHref(1);
+    site.release();
+    await reader.executor.join(withWaiting: true);
+    expect(site.indices, [6]);
+    expect(site.groups, [0]);
+    expect(reader.state.thumbnails[1], isNotNull);
+    reader.beginToParseImageUrl(1, false);
+    reader.reloadCurrentOnlinePage();
+    await reader.executor.join(withWaiting: true);
+    expect(site.indices, [6, 6]);
+    expect(site.calls.last.cache, isFalse);
+    preview();
+  });
+
+  testWidgets('a strip shares one transport retry budget and can repair a failed visible original', (tester) async {
+    final reader = open();
+    final state = reader.state;
+    state.thumbnails.fillRange(0, 3, null);
+    state.updateVisibleImageIndices([0]);
+    var repaired = 0;
+    final id = reader.onlineImageId;
+    addTearDown(reader.addListenerId('$id::0', () {
+      if (state.thumbnails[0] != null) {
+        repaired++;
+      }
+    }));
+    addTearDown(reader.addListenerId('${reader.parseImageHrefsStateId}::0', () {}));
+    site.groupError = const FormatException('Invalid thumbnail page');
+    site.release();
+    reader.beginToParseImageHref(0);
+    await tester.pump();
+    expect(state.parseImageHrefsStates[0], LoadingState.error);
+
+    state.isMenuOpen = true;
+    site.groupError = DioException(requestOptions: RequestOptions());
+    for (final page in [1, 2]) {
+      addTearDown(reader.addListenerId('$id::$page', () {}));
+      reader.beginPreview(page);
+    }
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 5));
+    expect(reader.executor.scheduledCount, 0);
+    expect(site.groups, [0, 0, 0, 0]);
+    expect(state.parseImageHrefsStates.take(3), everyElement(LoadingState.error));
+    expect(repaired, 0);
+
+    site.groupError = null;
+    site.includeFirst = true;
+    reader.beginPreview(2);
+    await tester.pump();
+    expect(site.groups, [0, 0, 0, 0, 0]);
+    expect(state.parseImageHrefsStates.take(3), everyElement(LoadingState.idle));
+    expect(state.thumbnails[0]?.href, '/s/0123456789/42-1');
+    expect(repaired, 1);
+    expect(site.calls, isEmpty);
+  });
+
+  for (final stable in [true, false]) {
+    testWidgets('the strip follows one access change without publishing the old group, stable=$stable', (tester) async {
+      final reader = open();
+      final state = reader.state;
+      state.isMenuOpen = true;
+      state.thumbnails.fillRange(0, 3, null);
+      state.updateVisibleImageIndices([6]);
+      for (final page in [1, 2]) {
+        addTearDown(reader.addListenerId('${reader.onlineImageId}::$page', () {}));
+        addTearDown(reader.addListenerId(reader.previewStateId(page), () {}));
+        reader.beginPreview(page);
+      }
+      await tester.pump();
+      expect(site.groups, [0]);
+      // Only the retired client supplies the first page.
+      site.includeFirst = true;
+      final replacement = _Site()
+        ..changeAccess = !stable
+        ..release();
+      ehRequest = replacement;
+      site.release();
+      await tester.pump();
+      expect(reader.executor.scheduledCount, 0);
+      expect(replacement.groups, [0]);
+      expect(state.thumbnails[0], isNull);
+      if (!stable) {
+        expect(state.thumbnails.sublist(1, 3), everyElement(isNull));
+        expect(state.parseImageHrefsStates.sublist(1, 3), everyElement(LoadingState.error));
+        replacement.changeAccess = false;
+        reader.beginPreview(2, retry: true);
+        await tester.pump();
+        expect(replacement.groups, [0, 0]);
+      }
+      expect(state.thumbnails.sublist(1, 3), everyElement(isNotNull));
+      expect([...site.calls, ...replacement.calls], isEmpty);
+    });
+  }
+
+  test('a thumbnail restriction stops the group, adjacent lookups and pending retries', () async {
+    final reader = open();
+    reader.state.updateVisibleImageIndices([1, 6]);
+    reader.state.thumbnails[1] = null;
+    site.groupError = EHSiteException(type: EHSiteExceptionType.exceedLimit, message: 'quota');
+    reader.beginToParseImageHref(1);
+    await site.started.future;
+    reader.beginToParseImageUrl(6, false);
+    site.release();
+    await reader.executor.join(withWaiting: true);
+    expect(site.indices, isEmpty);
+    expect(site.groups, [0]);
+    expect(reader.readerLimits.until, isNotNull);
+    expect(reader.state.parseImageHrefsStates[1], LoadingState.error);
+    expect(reader.state.parseImageUrlStates[6], LoadingState.error);
+  });
+
+  test('the latest valid deadline wins, expires without a timer and ignores quotes and invalid headers', () {
+    final start = DateTime.utc(2026, 1, 1);
+    var now = start;
+    final limits = OnlineReaderLimits(now: () => now);
+    expect(limits.observeHeaders(503, ['-1', 'not a date']), isFalse);
+    expect(limits.observeWarning('Your IP address has changed. Please reload the image.'), isFalse);
+    expect(limits.observeWarning('<h1>You have exceeded your image limit</h1><blockquote>You are opening pages too fast.</blockquote>'), isFalse);
+    expect(limits.observeWarning('<h1>You are opening pages too fast</h1><div id="cdiv">Your IP address is temporarily banned</div>'), isFalse);
+    expect(limits.until, isNull);
+    final end = start.add(const Duration(minutes: 3));
+    expect(limits.observeHeaders(503, ['0', HttpDate.format(end)]), isTrue);
+    expect(limits.observeHeaders(429, ['15']), isTrue);
+    expect(limits.until, end);
+    now = end;
+    expect(limits.until, isNull);
+    expect(limits.observeWarning('Your IP address is temporarily banned. Your ban expires in 42 minutes.'), isTrue);
+    expect(limits.until, end.add(const Duration(minutes: 42)));
+    final quota = OnlineReaderLimits(now: () => now);
+    expect(quota.observeWarning('<html><img id="img" src="https://exhentai.org/img/509.gif"></html>'), isTrue);
+    expect(quota.until, now.add(const Duration(minutes: 5)));
+  });
+
+  for (final restriction in ['429', 'retry-after', 'quota', 'ban', '509 page', 'warning']) {
+    test('a $restriction response blocks queued hrefs, URLs, reloads and reopens on the same site only', () async {
+      final reader = open();
+      final request = RequestOptions(path: '/page');
+      site.unexpected = switch (restriction) {
+        'quota' => EHSiteException(type: EHSiteExceptionType.exceedLimit, message: 'quota'),
+        'ban' => EHSiteException(type: EHSiteExceptionType.banned, message: 'Your IP address is temporarily banned'),
+        '509 page' => EHParseException(type: EHParseExceptionType.exceedLimit, message: 'quota'),
+        _ => DioException.badResponse(
+            statusCode: restriction == '429' ? 429 : 503,
+            requestOptions: request,
+            response: Response<String>(
+              requestOptions: request,
+              statusCode: restriction == '429' ? 429 : 503,
+              headers: Headers.fromMap({if (restriction == 'retry-after') HttpHeaders.retryAfterHeader: ['45']}),
+              data: restriction == 'warning' ? '<p>You are opening pages too fast</p>' : '',
+            ),
+          ),
+      };
+      reader.state.updateVisibleImageIndices([6, 7]);
+      reader.beginToParseImageUrl(6, false);
+      await site.started.future;
+      reader.beginToParseImageUrl(7, false);
+      reader.state.thumbnails[1] = null;
+      reader.beginToParseImageHref(1);
+      site.release();
+      await reader.executor.join(withWaiting: true);
+      expect(reader.readerLimits.until, isNotNull);
+      expect(reader.state.parseImageUrlStates[6], LoadingState.error);
+      expect(reader.state.parseImageUrlStates[7], LoadingState.error);
+      reader.reloadCurrentOnlinePage();
+      reader.beginToParseImageUrl(7, true);
+      await reader.executor.join(withWaiting: true);
+      reader.closeOnlineReader();
+      final again = open();
+      again.state.updateVisibleImageIndices([6]);
+      again.beginToParseImageUrl(6, false);
+      await again.executor.join(withWaiting: true);
+      expect(site.indices, [6]);
+      expect(site.groups, isEmpty);
+      final other = open(host: 'two.invalid');
+      other.state.updateVisibleImageIndices([6]);
+      other.beginToParseImageUrl(6, false);
+      await other.executor.join(withWaiting: true);
+      expect(site.indices, [6, 6]);
+      expect(site.calls.last.href, contains('two.invalid'));
+    });
+  }
+
+  test('same-source discovery remains shared when the first original leaves', () async {
+    final reader = open(serial: false);
+    reader.executor.rate = null;
+    reader.state.thumbnails.fillRange(0, 3, null);
+    reader.state.updateVisibleImageIndices([1, 2]);
+    reader.beginToParseImageHref(1);
+    await site.started.future;
+    reader.beginToParseImageHref(2);
+    await Future<void>.delayed(Duration.zero);
+    reader.state.updateVisibleImageIndices([2]);
+    expect(site.groupToken!.isCancelled, isFalse);
+    site.release();
+    await reader.executor.join(withWaiting: true);
+    expect(site.groups, [0]);
+    expect(reader.state.thumbnails[2]?.href, endsWith('42-3'));
+    expect(reader.state.thumbnails[1]?.href, endsWith('42-2'));
+  });
+
+  test('an invalid page address leaves a recoverable indicator without scheduling a GET', () async {
+    final reader = open();
+    reader.state.updateVisibleImageIndices([6]);
+    final thumbnail = reader.state.thumbnails[6]!;
+    final valid = thumbnail.href;
+    thumbnail.href = 'https://[invalid/6';
+    reader.beginToParseImageUrl(6, false);
+    expect(reader.state.parseImageUrlStates[6], LoadingState.error);
+    expect(reader.executor.scheduledCount, 0);
+    thumbnail.href = valid;
+    site.release();
+    reader.beginToParseImageUrl(6, true);
+    await reader.executor.join(withWaiting: true);
+    expect(site.indices, [6]);
+    expect(reader.state.images[6], isNotNull);
+  });
+
   test('closing immediately drains reserved and waiting slots without invoking the site', () async {
     final reader = open(serial: false);
     for (final page in [4, 5, 6, 7]) {
@@ -782,6 +1051,64 @@ void main() {
   group('mounted online originals', () {
     final fixture = ReaderWorkflowFixture(42, _count);
     setUp(fixture.install);
+
+    testWidgets('a rejected strip group goes quiet until a new menu demand', (tester) async {
+      readSetting.readDirection.value = ReadDirection.left2rightSinglePage;
+      readSetting.preloadPageCount.value = 0;
+      readSetting.showThumbnails.value = true;
+      site.cached = fixture.images;
+      site.groupError = const FormatException('Invalid thumbnail page');
+      final info = _info()
+        ..initialIndex = 0
+        ..currentImageIndex = 0;
+      final reader = ReadPageLogic(readPageInfo: info);
+      _seed(reader, cached: fixture.images);
+      final state = reader.state;
+      state.images[0] = GalleryImage(url: fixture.images.first.url);
+      state.thumbnails.fillRange(1, 3, null);
+      try {
+        await tester.pumpWidget(GetMaterialApp(
+          home: const Scaffold(),
+          getPages: [
+            GetPage(name: '/reader', page: () => const ReadPage(), binding: BindingsBuilder(() => Get.put<ReadPageLogic>(reader))),
+          ],
+        ));
+        Get.toNamed<void>('/reader', arguments: info);
+        await pumpUntil(tester, () => state.imageContainerSizes[0] != null);
+        reader.toggleMenu();
+        await pumpUntil(tester, () => site.groups.isNotEmpty && reader.executor.waitingCount > 0);
+        await tester.pump(const Duration(milliseconds: 600));
+        expect(state.parseImageHrefsStates[1], LoadingState.loading);
+        expect(binding.transientCallbackCount, greaterThan(0));
+        site.release();
+        await pumpUntil(tester, () => reader.executor.scheduledCount == 0 && binding.imageCache.pendingImageCount == 0);
+        reader.update([reader.thumbnailNoId]);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 600));
+        await tester.pump(const Duration(milliseconds: 600));
+        await tester.pump();
+        expect(state.parseImageHrefsStates.sublist(1, 3), everyElement(LoadingState.error));
+        expect(site.groups, [0]);
+        expect(binding.transientCallbackCount, 0);
+        expect(binding.hasScheduledFrame, isFalse);
+        final retry = find.byTooltip('parsePageFailed'.tr).hitTestable();
+        expect(retry, findsNWidgets(2));
+        await tester.tap(retry.first);
+        await pumpUntil(tester, () => site.groups.length == 2 && reader.executor.scheduledCount == 0);
+        expect(state.visibleImageIndices.value, [0]);
+        reader.toggleMenu();
+        await tester.pump();
+        site.groupError = null;
+        reader.toggleMenu();
+        await pumpUntil(tester, () => state.thumbnails[1] != null && state.thumbnails[2] != null);
+        expect(site.groups, [0, 0, 0]);
+        expect(state.parseImageHrefsStates.sublist(1, 3), everyElement(LoadingState.idle));
+        expect(site.calls, isEmpty);
+      } finally {
+        site.release();
+        await fixture.close(tester);
+      }
+    }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
 
     for (final outcome in ['visible error', 'offscreen error', 'same session', 'changed session']) {
       testWidgets('the original widget handles $outcome without duplicating a lookup', (tester) async {
@@ -854,6 +1181,161 @@ void main() {
       }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
     }
 
+    for (final (direction, preload, action, target) in [
+      (ReadDirection.left2rightList, 1, 'idle URL', 10),
+      (ReadDirection.top2bottomList, 0, 'idle href', 5),
+      (ReadDirection.right2leftList, 1, 'withdrawn queue', 8),
+      (ReadDirection.top2bottomList, 1, 'offscreen completion', 6),
+      (ReadDirection.left2rightList, 0, 'route cover', 8),
+    ]) {
+      testWidgets('mounted placeholders stop ticking after $action and resume on demand', (tester) async {
+        tester.view.devicePixelRatio = 2;
+        tester.view.physicalSize = const Size(2000, 1200);
+        addTearDown(tester.view.reset);
+        readSetting.readDirection.value = direction;
+        readSetting.preloadDistance.value = preload;
+        readSetting.enablePageTurnAnime.value = false;
+        readSetting.showThumbnails.value = true;
+        site.cached = fixture.images;
+        late ReadPageLogic reader;
+        Future<void> settled() async {
+          final state = reader.state;
+          await pumpUntil(tester, () =>
+              reader.executor.scheduledCount == 0 &&
+              binding.imageCache.pendingImageCount == 0 &&
+              state.visibleImageIndices.value.isNotEmpty &&
+              state.visibleImageIndices.value.every((i) => state.imageContainerSizes[i] != null));
+          // Let the fitted layout and the finite image fades finish.
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 600));
+          await tester.pump(const Duration(milliseconds: 600));
+          await tester.pump();
+          expect(binding.transientCallbackCount, 0);
+          expect(binding.hasScheduledFrame, isFalse);
+        }
+
+        try {
+          await tester.pumpWidget(GetMaterialApp(
+            home: const Scaffold(),
+            getPages: [
+              GetPage(
+                name: '/reader',
+                page: () => const ReadPage(),
+                binding: BindingsBuilder(() {
+                  reader = ReadPageLogic(readPageInfo: Get.arguments as ReadPageInfo);
+                  _seed(reader, cached: fixture.images);
+                  if (action == 'idle href') {
+                    reader.state.thumbnails[3] = null;
+                  }
+                  Get.put<ReadPageLogic>(reader);
+                }),
+              ),
+            ],
+          ));
+          Get.toNamed<void>('/reader', arguments: _info());
+          await pumpUntil(tester, () => site.calls.isNotEmpty && reader.isOnlinePageVisible(6));
+          await tester.pump(const Duration(milliseconds: 600));
+          expect(site.indices, [6]);
+          final spinner = find.descendant(
+            of: find.byWidgetPredicate((w) => w is ReaderPageRegion && w.index == 6),
+            matching: find.byType(LoadingStateIndicator),
+          );
+          expect(tester.widget<LoadingStateIndicator>(spinner).loadingState, LoadingState.loading);
+          expect(binding.transientCallbackCount, greaterThan(0));
+          if (action == 'route cover') {
+            reader.setOnlineRouteCurrent(false);
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 600));
+            expect(site.calls.single.token.isCancelled, isTrue);
+            expect(binding.transientCallbackCount, 0);
+            reader.setOnlineRouteCurrent(true);
+            await tester.pump();
+            expect(tester.widget<LoadingStateIndicator>(spinner).loadingState, LoadingState.loading);
+            expect(binding.transientCallbackCount, greaterThan(0));
+          } else if (action == 'withdrawn queue') {
+            final waiting = reader.executor.waitingCount;
+            readSetting.preloadDistance.value = 0;
+            await tester.pump();
+            expect(reader.executor.waitingCount, lessThan(waiting));
+          } else if (action == 'offscreen completion') {
+            reader.jump2ImageIndex(7);
+            await pumpUntil(tester, () => reader.isOnlinePageVisible(7) && !reader.isOnlinePageVisible(6));
+            expect(site.calls.single.token.isCancelled, isFalse);
+          }
+          site.release();
+          await settled();
+          final state = reader.state;
+          final mounted = tester.widgetList<ReaderPageRegion>(find.byType(ReaderPageRegion, skipOffstage: false)).map((page) => page.index).toSet();
+          if (action == 'idle href') {
+            expect(mounted, contains(3));
+            expect(site.groups, isEmpty);
+          }
+          expect(mounted, contains(target));
+          expect(reader.isOnlinePageVisible(target), isFalse);
+          reader.jump2ImageIndex(target);
+          await pumpUntil(tester, () => reader.isOnlinePageVisible(target) && state.imageContainerSizes[target] != null);
+          await settled();
+          expect(site.indices.where((i) => i == target), hasLength(1));
+        } finally {
+          site.release();
+          await fixture.close(tester);
+        }
+      }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
+    }
+
+    for (final size in [const Size(960, 650), const Size(650, 960)]) {
+      testWidgets('horizontal three-screen preloading respects both layout and network extents at $size', (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = size;
+        addTearDown(tester.view.reset);
+        readSetting.readDirection.value = ReadDirection.left2rightList;
+        readSetting.preloadDistance.value = 3;
+        readSetting.showThumbnails.value = false;
+        site.cached = fixture.images;
+        late ReadPageLogic reader;
+        try {
+          await tester.pumpWidget(GetMaterialApp(
+            home: const Scaffold(),
+            getPages: [
+              GetPage(
+                name: '/reader',
+                page: () => const ReadPage(),
+                binding: BindingsBuilder(() {
+                  reader = ReadPageLogic(readPageInfo: Get.arguments as ReadPageInfo);
+                  _seed(reader, cached: fixture.images);
+                  Get.put<ReadPageLogic>(reader);
+                }),
+              ),
+            ],
+          ));
+          Get.toNamed<void>('/reader', arguments: _info());
+          await pumpUntil(tester, () => site.calls.isNotEmpty && reader.isOnlinePageVisible(6));
+          await tester.pump(const Duration(milliseconds: 400));
+          final list = tester.widget<ScrollablePositionedList>(find.byType(ScrollablePositionedList).first);
+          expect(list.minCacheExtent, 3 * size.height);
+          final frame = tester.getRect(find.byKey(reader.readerViewport.key));
+          final within = <int>{};
+          final mounted = find.byType(ReaderPageRegion, skipOffstage: false).evaluate();
+          for (final element in mounted) {
+            final box = element.renderObject! as RenderBox;
+            if (frame.inflate(3 * frame.width).overlaps(box.localToGlobal(Offset.zero) & box.size)) {
+              within.add((element.widget as ReaderPageRegion).index);
+            }
+          }
+          if (size.width < size.height) {
+            expect(mounted.length, greaterThan(within.length));
+          }
+          expect(within.length, greaterThan(reader.state.visibleImageIndices.value.length));
+          site.release();
+          await reader.executor.join(withWaiting: true);
+          expect(site.indices, unorderedEquals(within));
+        } finally {
+          site.release();
+          await fixture.close(tester);
+        }
+      }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !Platform.isMacOS);
+    }
+
     for (final direction in [
       ReadDirection.left2rightSinglePage,
       ReadDirection.right2leftDoubleColumn,
@@ -861,7 +1343,7 @@ void main() {
       ReadDirection.right2leftList,
       ReadDirection.top2bottomList,
     ]) {
-      testWidgets('$direction drops unmounted lookups and starts visible originals before retained prefetch', (tester) async {
+      testWidgets('$direction drops obsolete queued lookups and starts visible originals before retained prefetch', (tester) async {
         tester.view.devicePixelRatio = 1;
         tester.view.physicalSize = const Size(960, 650);
         addTearDown(tester.view.reset);
@@ -910,15 +1392,44 @@ void main() {
           }
           await tester.pump();
           final visible = reader.state.visibleImageIndices.value;
-          final window = mountedPages();
+          final mounted = mountedPages();
           expect(visible, contains(16));
+          expect(mounted.length, greaterThan(visible.length));
+          final sent = site.indices.single;
+          expect(site.calls.single.token.isCancelled, isFalse);
+          final window = <int>{...visible};
+          if (reader.isInListReadDirection) {
+            final frame = tester.getRect(find.byKey(reader.readerViewport.key));
+            final distance = direction == ReadDirection.top2bottomList ? frame.height : frame.width;
+            for (final element in find.byType(ReaderPageRegion, skipOffstage: false).evaluate()) {
+              final box = element.renderObject! as RenderBox;
+              if (frame.inflate(distance).overlaps(box.localToGlobal(Offset.zero) & box.size)) {
+                window.add((element.widget as ReaderPageRegion).index);
+              }
+            }
+          } else {
+            window.addAll(mounted.where((i) => visible.any((page) => (page - i).abs() <= readSetting.preloadPageCount.value)));
+          }
           expect(window.length, greaterThan(visible.length));
-          expect(site.calls.single.token.isCancelled, isTrue);
           expect(reader.executor.waitingCount, window.length);
           final states = reader.state.parseImageUrlStates;
-          expect([for (var i = 0; i < _count; i++) if (states[i] == LoadingState.loading) i], unorderedEquals(window));
+          expect([for (var i = 0; i < _count; i++) if (states[i] == LoadingState.loading) i], unorderedEquals({...window, sent}));
 
-          // Hold the cancelled first call until the new layout has settled.
+          // A settings change takes effect even when the physical cache
+          // remains mounted. No sent request is restarted.
+          if (reader.isInListReadDirection || reader.isInDoubleColumnReadDirection) {
+            readSetting.preloadDistance.value = 0;
+            readSetting.preloadPageCount.value = 0;
+            await tester.pump();
+            expect(reader.executor.waitingCount, visible.length);
+            expect(site.indices, [sent]);
+            readSetting.preloadDistance.value = 1;
+            readSetting.preloadPageCount.value = 3;
+            await tester.pump();
+            expect(reader.executor.waitingCount, window.length);
+          }
+
+          // Hold the sent first call until the new layout has settled.
           // Drain metadata before the next frame can change fitted sizes.
           site.release();
           await reader.executor.join(withWaiting: true);
@@ -1011,9 +1522,11 @@ class _Site extends EHRequest {
   final groupCacheReads = <bool>[];
   List<Completer<void>> replies = const [];
   bool includeFirst = false;
+  bool changeAccess = false;
   CancelToken? groupToken;
   int? failPage;
   Object? unexpected;
+  Object? groupError;
   List<GalleryImage>? cached;
 
   Iterable<int> get indices => calls.map((call) => int.parse(Uri.parse(call.href).pathSegments.last));
@@ -1064,13 +1577,22 @@ class _Site extends EHRequest {
     groupCacheReads.add(useCacheIfAvailable);
     groupToken = cancelToken;
     await _wait();
+    if (changeAccess) {
+      favoriteSessionRevision.value++;
+    }
+    if (groupError case final error?) {
+      throw error;
+    }
     return DetailPageInfo(
       imageNoFrom: 0,
       imageNoTo: _count - 1,
       imageCount: _count,
       currentPageNo: 1,
       pageCount: 1,
-      thumbnails: [for (final number in [if (includeFirst) 1, 2, 3]) GalleryThumbnail(href: '/s/0123456789/42-$number', thumbUrl: '', isLarge: true)],
+      thumbnails: [
+        for (final number in [if (includeFirst) 1, 2, 3])
+          GalleryThumbnail(href: '/s/0123456789/42-$number', thumbUrl: cached?[number - 1].url ?? '', isLarge: true),
+      ],
     ) as T;
   }
 }

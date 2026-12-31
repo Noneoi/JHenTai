@@ -3,9 +3,14 @@ part of 'online_reader_image.dart';
 /// One logical image load, with the existing response-header retry policy on
 /// the initial request and one separate recovery for a stalled visible body.
 class _OnlineReaderImageRequest {
-  _OnlineReaderImageRequest(this.provider, this.onProgress);
+  _OnlineReaderImageRequest(this.entry, this.onProgress);
 
-  final OnlineReaderImageProvider provider;
+  final _OnlineReaderImageEntry entry;
+  OnlineReaderImageProvider get provider => entry.provider;
+  bool _limited = false;
+  OnlineReaderLimits? _target;
+  Completer<void>? _readingError;
+  Timer? _retryTimer;
   final void Function(ImageChunkEvent event) onProgress;
   final _opening = CancellationToken();
 
@@ -19,6 +24,8 @@ class _OnlineReaderImageRequest {
 
   void cancel(OperationCanceledError error) {
     _opening.cancel(error.msg);
+    _readingError?.complete();
+    _retryTimer?.cancel();
     final body = _body;
     if (body != null) {
       unawaited(body.cancel(error, StackTrace.current));
@@ -27,22 +34,40 @@ class _OnlineReaderImageRequest {
 
   Future<Uint8List> fetch() async {
     final uri = Uri.base.resolve(provider.url);
-    final response = await RetryHelper.tryRun(
-      () => _open(uri),
-      retries: provider.retries,
-      timeRetry: provider.timeRetry,
-      cancelToken: _opening,
-    );
-    if (response == null) {
-      throw HttpException('Could not open image response', uri: uri);
-    }
-
+    final response = await _openWithRetry(uri);
     try {
       return await _read(response, uri);
     } on _OnlineImageBodyIdle {
       // _read has already cancelled the previous response subscription.
       // A connection failure here consumes the one recovery attempt as well.
       return _read(await _open(uri), uri);
+    }
+  }
+
+  Future<HttpClientResponse> _openWithRetry(Uri uri) async {
+    // Keep the provider's attempt count and backoff, but own its timer so
+    // disposing the last listener can release the wait immediately.
+    for (var attempt = 0; ; attempt++) {
+      try {
+        return await _open(uri);
+      } on OperationCanceledError {
+        rethrow;
+      } catch (_) {
+        _checkAccess();
+        if (_idleTimeout == null || attempt >= provider.retries) {
+          rethrow;
+        }
+        if (attempt + 1 < provider.retries) {
+          final ready = Completer<void>();
+          _retryTimer = Timer(provider.timeRetry, ready.complete);
+          try {
+            await CancellationTokenSource.register(_opening, ready.future);
+          } finally {
+            _retryTimer?.cancel();
+            _retryTimer = null;
+          }
+        }
+      }
     }
   }
 
@@ -59,42 +84,91 @@ class _OnlineReaderImageRequest {
     );
   }
 
-  Future<HttpClientResponse> _getResponse(Uri uri) async {
-    final HttpClient client = ExtendedNetworkImageProvider.httpClient;
-    final request = await client.getUrl(uri);
-    if (_opening.isCanceled) {
-      // A shared client's getUrl exposes the request only once it is opened.
-      // Abort a late handle before writing request headers.
-      request.done.ignore();
-      request.abort(_opening.cancelError);
-      throw _opening.cancelError!;
-    }
-
-    // The SDK inherits followRedirects on each hop. Follow one at a time so a
-    // late response cannot start another request after the last owner leaves.
-    request.followRedirects = false;
-    provider.headers?.forEach(request.headers.add);
-    var response = await request.close();
-    var redirects = 0;
-    while (!_opening.isCanceled && response.isRedirect) {
-      await _drainRedirect(response);
-      _opening.throwIfCancellationRequested();
-      if (redirects >= request.maxRedirects) {
-        throw RedirectException('Redirect limit exceeded', response.redirects);
+  void _checkAccess() {
+    _opening.throwIfCancellationRequested();
+    entry._checkActive();
+    if (!entry._owners.any((owner) => owner.allowNetwork?.call() ?? true)) {
+      for (final owner in entry._owners) {
+        owner._deferred = true;
       }
-      redirects++;
-      // The SDK resolves Location and applies its own header and proxy rules.
-      response = await response.redirect();
+      entry._cancel();
+      throw entry._cancelError;
     }
-    return response;
+    if (_limited || _target?.until != null || provider.load?.limits?.until != null || provider.load?.redirectedSite?.until != null) {
+      _limited = true;
+      throw const HttpException('Reader requests paused');
+    }
   }
 
-  Future<void> _drainRedirect(HttpClientResponse response) async {
-    final body = _body = _OnlineReaderImageResponse(response, collect: false, onProgress: onProgress);
+  Future<HttpClientResponse> _getResponse(Uri uri) async {
+    final client = ExtendedNetworkImageProvider.httpClient;
+    final redirects = ReaderRedirects();
+    var headers = provider.headers ?? const <String, String>{};
+    if (_target?.until != null) {
+      _limited = true;
+    }
+    // CDN links belong to the page that supplied them. A cross-site page
+    // must still be allowed by its original source before each send.
+    _target = (provider.load?.redirectedSite ?? provider.load?.limits)?.forAddress(uri);
+    while (true) {
+      _checkAccess();
+      final request = await client.getUrl(uri);
+      try {
+        _checkAccess();
+      } catch (error) {
+        request.done.ignore();
+        request.abort(error);
+        rethrow;
+      }
+      request.followRedirects = false;
+      headers.forEach(request.headers.add);
+      var response = await request.close();
+      // Without reader access controls, leave all redirects to the SDK.
+      // Its authentication handshake can add headers that are private to
+      // the resulting response and unavailable on the original request.
+      if (_target == null && provider.load?.isCurrent == null && provider.load?.allowNetwork == null) {
+        while (!_opening.isCanceled && response.isRedirect) {
+          await _readError(response);
+          _checkAccess();
+          if (response.redirects.length >= request.maxRedirects) {
+            throw RedirectException('Redirect limit exceeded', response.redirects);
+          }
+          response = await response.redirect();
+        }
+        return response;
+      }
+      if (_opening.isCanceled) {
+        return response;
+      }
+      entry._releaseStaleOwners();
+      if (_opening.isCanceled) {
+        return response;
+      }
+      _limited = _target?.observeHeaders(response.statusCode, response.headers[HttpHeaders.retryAfterHeader]) ?? false;
+      if (!response.isRedirect || _limited) {
+        return response;
+      }
+      await _readError(response);
+      _checkAccess();
+      final next = redirects.next(uri, response.statusCode, response.headers.value(HttpHeaders.locationHeader), request.maxRedirects);
+      headers = ReaderRedirects.headers(headers, uri, next);
+      _target = _target?.forAddress(next);
+      uri = next;
+    }
+  }
+
+  Future<void> _readError(HttpClientResponse response) async {
+    final cancelled = _readingError = Completer<void>();
     try {
-      await body.bytes;
+      final source = response.compressionState == HttpClientResponseCompressionState.compressed ? gzip.decoder.bind(response) : response;
+      final bytes = await readerErrorPrefix(source, cancelled: cancelled.future);
+      _opening.throwIfCancellationRequested();
+      entry._checkActive();
+      if (_target?.observeWarning(utf8.decode(bytes, allowMalformed: true), limited: _limited) == true) {
+        _limited = true;
+      }
     } finally {
-      _body = null;
+      _readingError = null;
     }
   }
 
@@ -104,22 +178,21 @@ class _OnlineReaderImageRequest {
       throw _opening.cancelError!;
     }
 
-    final bool success = response.statusCode == HttpStatus.ok;
-    final body = _body = _OnlineReaderImageResponse(
-      response,
-      collect: success,
-      onProgress: onProgress,
-    );
+    if (response.statusCode != HttpStatus.ok) {
+      await _readError(response);
+      throw HttpException('Image response HTTP ${response.statusCode}', uri: uri);
+    }
+    final body = _body = _OnlineReaderImageResponse(response, onProgress: onProgress);
     try {
-      if (success) {
-        body.setIdleTimeout(_idleTimeout);
-      }
+      body.setIdleTimeout(_idleTimeout);
       final bytes = await body.bytes;
-      if (!success) {
-        throw HttpException('Image response HTTP ${response.statusCode}', uri: uri);
-      }
       if (bytes.isEmpty) {
         throw StateError('NetworkImage is an empty file: $uri');
+      }
+      if (body.isText) {
+        entry._checkActive();
+        _target?.observeWarning(utf8.decode(bytes, allowMalformed: true), limited: _limited);
+        throw const HttpException('Expected an image');
       }
       return bytes;
     } finally {
@@ -135,18 +208,18 @@ class _OnlineReaderImageRequest {
 class _OnlineReaderImageResponse {
   _OnlineReaderImageResponse(
     HttpClientResponse response, {
-    required this.collect,
     required this.onProgress,
   }) : _expectedBytes = response.compressionState == HttpClientResponseCompressionState.decompressed || response.contentLength < 0
             ? null
             : response.contentLength {
-    if (collect && response.compressionState == HttpClientResponseCompressionState.compressed) {
+    if (response.compressionState == HttpClientResponseCompressionState.compressed) {
       _decoder = gzip.decoder.startChunkedConversion(_output);
     }
+    _output.textLabel = response.headers[HttpHeaders.contentTypeHeader]?.firstOrNull?.toLowerCase().startsWith('text/') == true;
     _subscription = response.listen(_onData, onError: _onError, onDone: _onDone, cancelOnError: true);
   }
 
-  final bool collect;
+  bool get isText => _output.isText;
   final void Function(ImageChunkEvent event) onProgress;
   final int? _expectedBytes;
   final _ImageBytesSink _output = _ImageBytesSink();
@@ -163,7 +236,7 @@ class _OnlineReaderImageResponse {
   Future<Uint8List> get bytes => _result.future;
 
   void setIdleTimeout(Duration? timeout) {
-    if (!collect || _closed || timeout == _timeout) {
+    if (isText || _closed || timeout == _timeout) {
       return;
     }
     _timeout = timeout;
@@ -187,7 +260,7 @@ class _OnlineReaderImageResponse {
   }
 
   void _onData(List<int> chunk) {
-    if (_closed || !collect || chunk.isEmpty) {
+    if (_closed || chunk.isEmpty) {
       return;
     }
     // Record fresh wire bytes even when a gzip chunk yields no decoded bytes.
@@ -196,12 +269,30 @@ class _OnlineReaderImageResponse {
       _sinceProgress.reset();
     }
     try {
+      final wasText = isText;
       (_decoder ?? _output).add(chunk);
+      if (isText) {
+        if (!wasText) {
+          _stopObservation();
+          _timer = Timer(readerErrorTimeout, _finishText);
+        }
+        if (_output.full) {
+          _finishText();
+        }
+        return;
+      }
       _received += chunk.length;
       onProgress(ImageChunkEvent(cumulativeBytesLoaded: _received, expectedTotalBytes: _expectedBytes));
     } catch (error, stack) {
       unawaited(cancel(error, stack));
     }
+  }
+
+  void _finishText() {
+    _close();
+    _decoder = null;
+    _subscription.cancel().ignore();
+    _result.complete(_output.builder.takeBytes());
   }
 
   void _onDone() {
@@ -262,8 +353,28 @@ class _OnlineReaderImageResponse {
 class _ImageBytesSink extends ByteConversionSink {
   final builder = BytesBuilder(copy: false);
 
+  bool isText = false;
+  bool textLabel = false;
+  bool get full => builder.length >= readerErrorBytes;
+
   @override
-  void add(List<int> chunk) => builder.add(chunk);
+  void add(List<int> chunk) {
+    if (builder.isEmpty && chunk.isNotEmpty) {
+      // A refusal can be sent as 200 with an incorrect or absent MIME type.
+      // These initial bytes cover markup, whitespace and the site messages.
+      final first = chunk.first;
+      isText = const {9, 10, 13, 32, 60, 84, 89, 116, 121, 0xef}.contains(first) ||
+          (textLabel && first >= 32 && first < 127 && !const {66, 71, 82}.contains(first));
+    }
+    if (isText) {
+      final remaining = readerErrorBytes - builder.length;
+      if (remaining > 0) {
+        builder.add(chunk.length > remaining ? chunk.sublist(0, remaining) : chunk);
+      }
+    } else {
+      builder.add(chunk);
+    }
+  }
 
   @override
   void close() {}

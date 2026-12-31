@@ -9,7 +9,6 @@ import '../../../../setting/read_setting.dart';
 import '../../../../utils/screen_size_util.dart';
 import '../../../../widget/eh_wheel_speed_controller_for_read_page.dart';
 import '../base/base_layout.dart';
-import '../base/reader_list_physics.dart';
 import 'vertical_list_layout_logic.dart';
 
 class VerticalListLayout extends BaseLayout {
@@ -34,7 +33,7 @@ class VerticalListLayout extends BaseLayout {
             allowScroll: readPageLogic.allowsWheelScroll,
             onWheelScroll: logic.onWheelScroll,
             child: ScrollablePositionedList.separated(
-              physics: readerListPhysics(readPageState),
+              physics: logic.listPhysics,
               minCacheExtent: readPageState.readPageInfo.mode == ReadMode.online
                   ? readSetting.preloadDistance * screenHeight * 1
                   : readSetting.preloadDistanceLocal * screenHeight * 1,

@@ -9,6 +9,7 @@ import '../service/local_config_service.dart';
 import '../setting/network_setting.dart';
 import '../utils/cookie_util.dart';
 import 'eh_cache_manager.dart' show CacheResponse, EHCacheManager;
+import 'online_reader_limits.dart';
 
 typedef SessionGuard = bool Function();
 
@@ -213,9 +214,12 @@ class EHCookieManager extends Interceptor {
       if (!EHCacheManager.acceptsDetail(options)) {
         return handler.reject(DioException.requestCancelled(requestOptions: options, reason: 'Detail session changed'), true);
       }
-      // A cache hit re-enters this interceptor. A live 304 can set cookies.
-      if (response.extra[CacheResponse.extraKey] == null &&
-          _current(options) &&
+      // A live reply can both announce a restriction and rotate access.
+      // Observe it under its admitted identity before publishing its cookies.
+      final live = response.extra[CacheResponse.extraKey] == null && _current(options);
+      final token = options.cancelToken;
+      final refused = live && token is OnlineReaderToken && token.observeWarning(response.data);
+      if (live &&
           options.extra[anonymousRequestExtraKey] != true &&
           options.extra[preserveCookieJarExtraKey] != true &&
           response.headers[HttpHeaders.setCookieHeader] != null &&
@@ -245,6 +249,9 @@ class EHCookieManager extends Interceptor {
           // delivery guard. The cache write still uses the original guard.
           response.extra[EHCacheManager.detailGuardKey] = accepted;
         }
+      }
+      if (refused) {
+        return handler.reject(DioException(requestOptions: options, message: token.limits.message), true);
       }
       handler.next(response);
     } catch (e, s) {
