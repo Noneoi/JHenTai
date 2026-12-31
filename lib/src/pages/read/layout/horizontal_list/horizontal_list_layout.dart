@@ -9,7 +9,6 @@ import '../../../../setting/read_setting.dart';
 import '../../../../utils/screen_size_util.dart';
 import '../../../../widget/eh_wheel_speed_controller_for_read_page.dart';
 import '../base/base_layout.dart';
-import '../base/reader_list_physics.dart';
 import 'horizontal_list_layout_logic.dart';
 
 class HorizontalListLayout extends BaseLayout {
@@ -35,7 +34,7 @@ class HorizontalListLayout extends BaseLayout {
           child: ScrollablePositionedList.separated(
             scrollDirection: Axis.horizontal,
             reverse: logic.readPageLogic.isInRight2LeftDirection,
-            physics: readerListPhysics(readPageState),
+            physics: logic.listPhysics,
             minCacheExtent: readPageState.readPageInfo.mode == ReadMode.online
                 ? readSetting.preloadDistance * screenHeight * 1
                 : readSetting.preloadDistanceLocal * screenHeight * 1,

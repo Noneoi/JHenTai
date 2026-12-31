@@ -9,6 +9,7 @@ import 'package:flutter/painting.dart';
 import 'package:flutter_socks_proxy/socks_proxy.dart' show createProxyHttpClient;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jhentai/src/network/online_reader_image.dart';
+import 'package:jhentai/src/network/online_reader_limits.dart';
 import 'package:jhentai/src/service/macos_reader_page_files.dart';
 import 'package:path/path.dart' as path;
 // ignore: depend_on_referenced_packages
@@ -55,6 +56,148 @@ void main() {
   ImageProvider<Object> provider(String url, OnlineReaderImageLoad load, {bool disk = true, int? maxBytes}) =>
       OnlineReaderImageProvider(url, load: load, cache: disk, printError: false).imageProvider(maxBytes: maxBytes);
   File cacheFile(String url) => File(path.join(cache.path, cacheImageFolderName, keyToMd5(url)));
+
+  for (final status in ['429 Too Many Requests', '503 Unavailable', '302 Found']) {
+    test('$status pauses new body opens and redirects until the deadline, preserving disk hits', () async {
+      final now = DateTime.utc(2024);
+      var clock = now;
+      final limits = OnlineReaderLimits(now: () => clock);
+      _ResolvedImage open(String target) => _ResolvedImage(provider(server.url(target), OnlineReaderImageLoad(visible: true, limits: limits)));
+      final first = open('/one');
+      final failure = expectLater(first.finished, throwsStateError);
+      final request = await server.next();
+      request.headers(0, status: status, extra: 'Retry-After: 12\r\nLocation: /later\r\n');
+      await failure;
+      expect(limits.until, now.add(const Duration(seconds: 12)));
+      await expectLater(open('/two').finished, throwsStateError);
+      final disk = cacheFile(server.url('/warm'));
+      await disk.parent.create(recursive: true);
+      await disk.writeAsBytes(_png);
+      await open('/warm').finished;
+      expect(server.targets, ['/one']);
+      clock = now.add(const Duration(seconds: 12));
+      final resumed = open('/two');
+      await (await server.next()).complete(_png);
+      await resumed.finished;
+      expect(server.targets, ['/one', '/two']);
+    });
+  }
+
+  test('a pause while connecting to the redirect destination prevents its GET', () async {
+    final next = await ReaderImageServer.start();
+    addTearDown(next.close);
+    final limits = OnlineReaderLimits();
+    client.connectionFactory = (uri, _, __) async {
+      if (uri.port == next.port) {
+        limits.observeHeaders(429, ['90']);
+      }
+      return Socket.startConnect(InternetAddress.loopbackIPv4, uri.port);
+    };
+    final image = _ResolvedImage(provider(server.url('/start'), OnlineReaderImageLoad(visible: true, limits: limits)));
+    final redirect = await server.next();
+    redirect.headers(0, status: '302 Found', extra: 'Location: ${next.url('/target')}\r\n');
+    await redirect.flush();
+    await expectLater(image.finished, throwsStateError);
+    expect(limits.until, isNotNull);
+    expect(next.targets, isEmpty);
+    expect(server.targets, ['/start']);
+  });
+
+  for (final status in ['200 OK', '403 Forbidden', '429 Too Many Requests']) {
+    test('an unlabelled $status body can extend a short pause without buffering an entire error page', () async {
+      final now = DateTime.utc(2026);
+      final limits = OnlineReaderLimits(now: () => now);
+      final image = _ResolvedImage(provider(server.url('/limited'), OnlineReaderImageLoad(visible: true, limits: limits)));
+      final request = await server.next();
+      final header = status.startsWith('200') ? '' : 'Retry-After: 30\r\n';
+      request.socket.add(ascii.encode('HTTP/1.1 $status\r\nContent-Length: 10000000\r\n$header\r\n'));
+      final message = ascii.encode('This IP address has been temporarily banned. Your ban expires in 15 minutes. ');
+      await request.write([...message, ...List.filled(16384, 32)]);
+      await expectLater(image.finished, throwsStateError);
+      await request.peerClosed.timeout(_wait);
+      expect(limits.until, now.add(const Duration(minutes: 15)));
+      expect(server.targets, ['/limited']);
+    });
+  }
+
+  test('a stalled error response releases its socket after inspecting the available warning', () async {
+    final now = DateTime.utc(2026);
+    final limits = OnlineReaderLimits(now: () => now);
+    final image = _ResolvedImage(provider(server.url('/stall'), OnlineReaderImageLoad(visible: true, limits: limits)));
+    final request = await server.next();
+    request.headers(4096, status: '503 Unavailable', extra: 'Retry-After: 1200\r\n');
+    await request.write(ascii.encode('This IP address has been temporarily banned. Your ban expires in 5 minutes.'));
+    await expectLater(image.finished, throwsStateError);
+    await request.peerClosed.timeout(_wait);
+    expect(limits.until, now.add(const Duration(minutes: 20)));
+    expect(server.targets, ['/stall']);
+  });
+
+  test('guarded relative redirects preserve ordinary headers and drop private headers across domains', () async {
+    const origin = 'http://reader-fixture.invalid';
+    const destination = 'http://cdn-fixture.invalid/image.png';
+    client.findProxy = (_) => 'PROXY 127.0.0.1:${server.port}';
+    final image = _ResolvedImage(OnlineReaderImageProvider(
+      '$origin/start',
+      load: OnlineReaderImageLoad(visible: true, limits: OnlineReaderLimits()),
+      headers: const {'Cookie': 'fixture=1', 'Cookie2': 'test=2', 'Authorization': 'fixture', 'X-Test': 'yes'},
+    ));
+    final start = await server.next();
+    start.headers(0, status: '302 Found', extra: 'Location: next?ok\r\n');
+    await start.flush();
+    final within = await server.next();
+    expect(within.target, '$origin/next?ok');
+    expect(within.requestHeaders['cookie'], 'fixture=1');
+    expect(within.requestHeaders['authorization'], 'fixture');
+    within.headers(0, status: '307 Temporary Redirect', extra: 'Location: $destination\r\n');
+    await within.flush();
+    final across = await server.next();
+    expect(across.target, destination);
+    expect(across.requestHeaders['x-test'], 'yes');
+    expect(across.requestHeaders.keys, isNot(contains('cookie')));
+    expect(across.requestHeaders.keys, isNot(contains('cookie2')));
+    expect(across.requestHeaders.keys, isNot(contains('authorization')));
+    await across.complete(_png);
+    await image.finished;
+  });
+
+  for (final size in [null, 4096]) {
+    test('a paused site neither joins nor stops another site loading the same image at size $size', () async {
+      final paused = OnlineReaderLimits()..observeHeaders(429, ['60']);
+      final active = OnlineReaderLimits();
+      final url = server.url('/shared');
+      _ResolvedImage open(OnlineReaderLimits limits) =>
+          _ResolvedImage(provider(url, OnlineReaderImageLoad(visible: true, limits: limits), maxBytes: size, disk: false));
+      final ready = open(active);
+      final denied = open(paused);
+      await expectLater(denied.finished, throwsStateError);
+      final redirected = OnlineReaderImageLoad(visible: true, limits: active, redirectedSite: paused);
+      final blocked = _ResolvedImage(provider(url, redirected, maxBytes: size, disk: false));
+      await expectLater(blocked.finished, throwsStateError);
+      final sameSite = open(active);
+      await (await server.next()).complete(_png);
+      await Future.wait([ready.finished, sameSite.finished]);
+      expect(ready.stream.completer, same(sameSite.stream.completer));
+      expect(active.until, isNull);
+      expect(server.targets, ['/shared']);
+    });
+  }
+
+  test('a stale transfer cannot publish a body or cancel a replacement at the same URL', () async {
+    final url = server.url('/same');
+    var current = true;
+    final old = _ResolvedImage(provider(url, OnlineReaderImageLoad(visible: true, isCurrent: () => current)));
+    final cancelled = expectLater(old.finished, throwsA(isA<OperationCanceledError>()));
+    final first = await server.next();
+    current = false;
+    final next = _ResolvedImage(provider(url, location()));
+    await cancelled;
+    await (await server.next()).complete(_otherPng);
+    await next.finished;
+    await first.complete(_png);
+    expect(await cacheFile(url).readAsBytes(), _otherPng);
+    expect(server.targets, ['/same', '/same']);
+  });
 
   test('steady bytes keep the visible request alive beyond the idle threshold', () async {
     final url = server.url('/slow.png');

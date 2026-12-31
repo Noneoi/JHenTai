@@ -123,9 +123,11 @@ class DioCacheDao {
     return entry.generation == _generation ? _delete(_matches(entry), clear: false) : Future.value(0);
   }
 
-  static Future<int> _delete(Expression<bool>? filter, {bool clear = true, String? url}) {
+  static Future<int> _delete(Expression<bool>? filter, {bool clear = true, String? url, String? prefix}) {
     if (clear) {
-      if (url == null) {
+      if (prefix != null) {
+        ImagePageRead._active.removeWhere((read) => read._url.startsWith(prefix));
+      } else if (url == null) {
         ImagePageRead._active.clear();
       } else {
         ImagePageRead._active.removeWhere((read) => read._url == url);
@@ -148,7 +150,10 @@ class DioCacheDao {
 
   static Future<int> deleteImagePage(String url) => _delete(appDb.dioCache.url.equals(url), url: url);
 
-  static Future<int> deleteCacheLikeUrl(String url) => _delete(appDb.dioCache.url.like(url));
+  // Match the same literal prefix in SQLite and in the pending readers.
+  // Paths can contain SQL LIKE wildcards, including percent escapes.
+  static Future<int> deleteCacheWithUrlPrefix(String prefix) =>
+      _delete(appDb.dioCache.url.substr(1, prefix.runes.length).equals(prefix), prefix: prefix);
 
   static Future<int> deleteAllCache() => _delete(null);
 }

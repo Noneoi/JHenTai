@@ -155,7 +155,7 @@ abstract class BaseLayout extends StatelessWidget {
       builder: (_) {
         /// step 1: parse image href if needed. check if thumbnail's info exists, if not, [parse] one page of thumbnails to get image hrefs.
         if (readPageState.thumbnails[index] == null) {
-          if (readPageState.parseImageHrefsStates[index] == LoadingState.idle) {
+          if (readPageState.parseImageHrefsStates[index] == LoadingState.idle && readPageLogic.allowOnlinePreload(index)) {
             readPageLogic.beginToParseImageHref(index);
           }
           return _buildParsingHrefsIndicator(context, index);
@@ -163,7 +163,7 @@ abstract class BaseLayout extends StatelessWidget {
 
         /// step 2: parse image url.
         if (readPageState.images[index] == null) {
-          if (readPageState.parseImageUrlStates[index] == LoadingState.idle) {
+          if (readPageState.parseImageUrlStates[index] == LoadingState.idle && readPageLogic.allowOnlinePreload(index)) {
             readPageLogic.beginToParseImageUrl(index, false);
           }
           return _buildParsingUrlIndicator(context, index);
@@ -175,10 +175,24 @@ abstract class BaseLayout extends StatelessWidget {
     );
   }
 
+  Widget _parseIndicator(BuildContext context, int index, LoadingState state) {
+    // A mounted placeholder can outlive its request or never start one.
+    // Keep the cell and label, but only animate a painted original.
+    if (UIConfig.isMacOS && state != LoadingState.error && !readPageLogic.isOnlinePageVisible(index)) {
+      return SizedBox.square(dimension: state == LoadingState.idle ? 36 : 32);
+    }
+    final background = ReaderCanvas.backgroundOf(context);
+    return LoadingStateIndicator(
+      loadingState: state,
+      idleWidgetBuilder: () => CircularProgressIndicator(color: background.indicator),
+      loadingWidgetBuilder: () => UIConfig.loadingAnimation(context, color: background.indicator),
+      errorWidgetBuilder: () => Icon(Icons.warning, color: background.warning),
+    );
+  }
+
   /// wait for [readPageLogic] to parse image href in online mode
   Widget _buildParsingHrefsIndicator(BuildContext context, int index) {
     Size placeHolderSize = logic.getPlaceHolderSize(index);
-    final background = ReaderCanvas.backgroundOf(context);
 
     return GestureDetector(
       onTap: () => readPageLogic.beginToParseImageHref(index),
@@ -190,12 +204,7 @@ abstract class BaseLayout extends StatelessWidget {
           builder: (_) => Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              LoadingStateIndicator(
-                loadingState: readPageState.parseImageHrefsStates[index],
-                idleWidgetBuilder: () => CircularProgressIndicator(color: background.indicator),
-                loadingWidgetBuilder: () => UIConfig.loadingAnimation(context, color: background.indicator),
-                errorWidgetBuilder: () => Icon(Icons.warning, color: background.warning),
-              ),
+              _parseIndicator(context, index, readPageState.parseImageHrefsStates[index]),
               Text(
                 readPageState.parseImageHrefsStates[index] == LoadingState.error ? readPageState.parseImageHrefErrorMsg! : 'parsingPage'.tr,
               ).marginOnly(top: 8),
@@ -210,7 +219,6 @@ abstract class BaseLayout extends StatelessWidget {
   /// wait for [readPageLogic] to parse image url in online mode
   Widget _buildParsingUrlIndicator(BuildContext context, int index) {
     Size placeHolderSize = logic.getPlaceHolderSize(index);
-    final background = ReaderCanvas.backgroundOf(context);
 
     return GestureDetector(
       onTap: () => readPageLogic.beginToParseImageUrl(index, true),
@@ -222,12 +230,7 @@ abstract class BaseLayout extends StatelessWidget {
           builder: (_) => Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              LoadingStateIndicator(
-                loadingState: readPageState.parseImageUrlStates[index],
-                idleWidgetBuilder: () => CircularProgressIndicator(color: background.indicator),
-                loadingWidgetBuilder: () => UIConfig.loadingAnimation(context, color: background.indicator),
-                errorWidgetBuilder: () => Icon(Icons.warning, color: background.warning),
-              ),
+              _parseIndicator(context, index, readPageState.parseImageUrlStates[index]),
               Text(
                 readPageState.parseImageUrlStates[index] == LoadingState.error ? readPageState.parseImageUrlErrorMsg[index]! : 'parsingURL'.tr,
               ).marginOnly(top: 8),
@@ -276,7 +279,7 @@ abstract class BaseLayout extends StatelessWidget {
       children: [
         IconTextButton(
           icon: Icon(Icons.error, color: foreground),
-          text: Text('networkError'.tr, style: TextStyle(color: foreground)),
+          text: Text(readPageLogic.limitsForPage(index).until == null ? 'networkError'.tr : readPageLogic.limitsForPage(index).message, style: TextStyle(color: foreground)),
           onPressed: () => logic.readPageLogic.reloadImage(index),
         ),
         Text((index + 1).toString()),

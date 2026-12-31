@@ -318,7 +318,7 @@ class SiteRequestGate {
     }
 
     final now = _now().toUtc();
-    final ban = warning == null ? null : _parseBanExpiry(warning, now);
+    final ban = warning == null ? null : siteBanDeadline(warning, now);
     final header = retryAfterDeadline(retryAfter, now);
     final until = ban != null && ban.isAfter(now) && (header == null || ban.isAfter(header)) ? ban : header;
     final network = this is RanklistRequestGate &&
@@ -486,7 +486,7 @@ DateTime? _parseHttpDate(String value) {
   }
 }
 
-DateTime? _parseBanExpiry(String warning, DateTime now) {
+DateTime? siteBanDeadline(String warning, DateTime now) {
   final lower = warning.toLowerCase();
   final relative = RegExp(r'(?:(?:your |the )?(?:temporary )?ban (?:expires|will expire)|(?:please )?try again) in\s+').firstMatch(lower);
   if (relative != null) {

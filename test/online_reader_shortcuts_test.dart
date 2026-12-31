@@ -178,7 +178,7 @@ void main() {
     expect(reader.state.images[0]?.url, url);
   });
 
-  test('leaving, returning, refreshing and closing invalidate queued and late URL resolutions', () async {
+  test('returning reuses the sent GET while refresh and close invalidate late URL resolutions', () async {
     final reader = _Reader(ReadMode.online);
     reader.onInit();
     addTearDown(reader.finish);
@@ -186,20 +186,17 @@ void main() {
     reader.beginToParseImageUrl(0, false);
     final first = await reader.next();
     reader.state.updateVisibleImageIndices([1]);
-    expect(first.token.isCancelled, isTrue);
+    expect(first.token.isCancelled, isFalse);
     reader.beginToParseImageUrl(0, false); // A kept-alive neighbor rebuilds.
-    first.result.complete(GalleryImage(url: 'https://example.invalid/late'));
-    await reader.executor.join(withWaiting: true);
-    expect(reader.count, 1);
-    expect(reader.state.images[0], isNull);
-
     reader.state.updateVisibleImageIndices([0]);
     reader.beginToParseImageUrl(0, false);
-    final second = await reader.next();
+    expect(reader.executor.waitingCount, 0);
+    expect(reader.count, 1);
+    expect(reader.state.images[0], isNull);
     reader.reloadCurrentOnlinePage();
     final manual = await reader.next();
-    expect(second.token.isCancelled, isTrue);
-    second.result.completeError(DioException(requestOptions: RequestOptions(path: 'late')));
+    expect(first.token.isCancelled, isTrue);
+    first.result.completeError(DioException(requestOptions: RequestOptions(path: 'late')));
     manual.result.complete(GalleryImage(url: 'https://example.invalid/fresh'));
     await reader.executor.join(withWaiting: true);
     expect(reader.state.images[0]?.url, 'https://example.invalid/fresh');

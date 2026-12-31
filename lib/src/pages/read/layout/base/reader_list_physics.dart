@@ -11,20 +11,29 @@ import 'reader_viewport.dart';
 // Use that count as the cutoff for short preferences (expressed in screen heights).
 const _minimumCacheViewports = 2;
 
-ScrollPhysics readerListPhysics(ReadPageState state) {
-  if (!UIConfig.isMacOS || state.readPageInfo.mode != ReadMode.local || readSetting.preloadDistanceLocal.value > _minimumCacheViewports) {
-    return const ClampingScrollPhysics();
+ScrollPhysics readerListPhysics(ReadPageState state, {bool Function(int)? onlineWindow}) {
+  if (UIConfig.isMacOS) {
+    final mode = state.readPageInfo.mode;
+    if (mode == ReadMode.local && readSetting.preloadDistanceLocal.value <= _minimumCacheViewports) {
+      return _ReaderListPhysics(state.visibleImageIndices);
+    }
+    // The layout retains two screens, but short online windows have fewer
+    // bodies ready before scrolling. Let the active list verify each owner.
+    if (mode == ReadMode.online && onlineWindow != null && readSetting.preloadDistance.value < _minimumCacheViewports) {
+      return _ReaderListPhysics(state.visibleImageIndices, onlineWindow: onlineWindow);
+    }
   }
-  return _LocalReaderListPhysics(state.visibleImageIndices);
+  return const ClampingScrollPhysics();
 }
 
-class _LocalReaderListPhysics extends ClampingScrollPhysics {
-  const _LocalReaderListPhysics(this.visiblePages, {super.parent});
+class _ReaderListPhysics extends ClampingScrollPhysics {
+  const _ReaderListPhysics(this.visiblePages, {this.onlineWindow, super.parent});
 
   final ValueListenable<List<int>> visiblePages;
+  final bool Function(int)? onlineWindow;
 
   @override
-  _LocalReaderListPhysics applyTo(ScrollPhysics? ancestor) => _LocalReaderListPhysics(visiblePages, parent: buildParent(ancestor));
+  _ReaderListPhysics applyTo(ScrollPhysics? ancestor) => _ReaderListPhysics(visiblePages, onlineWindow: onlineWindow, parent: buildParent(ancestor));
 
   @override
   bool recommendDeferredLoading(double velocity, ScrollMetrics metrics, BuildContext context) {
@@ -51,12 +60,16 @@ class _LocalReaderListPhysics extends ClampingScrollPhysics {
     if (visible.isEmpty || index == null) {
       return true;
     }
-    if (visible.contains(index)) {
-      return false;
-    }
-
     // Increasing offsets advance page indices even in a reversed strip.
     final next = velocity > 0 ? visible.last + 1 : visible.first - 1;
-    return index != next || readSetting.preloadDistanceLocal.value == 0;
+    if (index != next && !visible.contains(index)) {
+      return true;
+    }
+    if (onlineWindow case final allowed?) {
+      // A long jump may temporarily paint two disjoint strips. A neighbor
+      // must also belong to the actual preload window (empty at distance 0).
+      return visible.last - visible.first + 1 != visible.length || !allowed(index);
+    }
+    return index == next && readSetting.preloadDistanceLocal.value == 0;
   }
 }

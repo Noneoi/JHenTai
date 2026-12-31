@@ -8,6 +8,7 @@ import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import '../../../../model/read_page_info.dart';
 import '../../../../setting/read_setting.dart';
 import 'base_layout_logic.dart';
+import 'reader_list_physics.dart';
 
 class ListLayoutState {
   final photoViewController = PhotoViewController();
@@ -31,6 +32,9 @@ mixin ListLayoutLogicMixin on BaseLayoutLogic {
   @override
   void onInit() {
     super.onInit();
+    if (readPageState.readPageInfo.mode == ReadMode.online) {
+      state.itemPositionsListener.itemPositions.addListener(_syncPreload);
+    }
     // A new automatic session can belong to another layout in this reader.
     _removeModeListener = readPageLogic.addListenerId(readPageLogic.autoModeId, closeAutoMode);
     _removeLayoutListener = readPageLogic.addListenerId(readPageLogic.layoutId, () {
@@ -40,8 +44,28 @@ mixin ListLayoutLogicMixin on BaseLayoutLogic {
     });
   }
 
+  void _syncPreload() {
+    if (_active && readSetting.preloadDistance.value > 0) {
+      readPageLogic.syncOnlinePreload();
+    }
+  }
+
+  ScrollPhysics get listPhysics => readerListPhysics(readPageState, onlineWindow: (index) {
+        if (!_active || readPageLogic.isSliderJump || !readPageLogic.isOnlineBodyInWindow(index)) {
+          return false;
+        }
+        // Magnification can crop the list's nominally visible cells.
+        return readPageLogic.isOnlinePageVisible(index) || (state.photoViewController.scale ?? 1) <= 1;
+      });
+
+  Set<int> onlinePreloadWindow(int screens) {
+    final position = _position;
+    return position == null ? const {} : readPageLogic.readerViewport.listPreloadWindow(position, screens);
+  }
+
   @override
   void onClose() {
+    state.itemPositionsListener.itemPositions.removeListener(_syncPreload);
     _removeModeListener?.call();
     _removeLayoutListener?.call();
     if (_running) {
